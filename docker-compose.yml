@@ -1,0 +1,22 @@
+services:
+  homeguard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: homeguard-ai
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "8000:8000"
+      - "2121:2121"
+      - "30000-30010:30000-30010"
+    volumes:
+      - ./data:/app/data
+      - ./storage:/app/storage
+      - ./ftp_root:/app/ftp_root
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

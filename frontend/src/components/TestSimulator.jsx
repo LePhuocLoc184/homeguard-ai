@@ -1,0 +1,478 @@
+import React, { useState, useRef, useEffect, useCallback } from 'react';
+import {
+  UploadCloud,
+  Send,
+  AlertTriangle,
+  CheckCircle2,
+  Video,
+  VideoOff,
+  Camera,
+} from 'lucide-react';
+import { api } from '../api/client';
+
+const LEVEL_BADGE = {
+  GREEN: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+  YELLOW: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+  RED: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+};
+
+export default function TestSimulator({ cameras, onEventCreated }) {
+  const [modeTab, setModeTab] = useState('webcam'); // 'upload' | 'webcam'
+  const [selectedCameraId, setSelectedCameraId] = useState(
+    cameras[0]?.id || ''
+  );
+
+  // Upload state
+  const [file, setFile] = useState(null);
+  const [previewUrl, setPreviewUrl] = useState('');
+  const [dragActive, setDragActive] = useState(false);
+
+  // Webcam state
+  const [webcamActive, setWebcamActive] = useState(false);
+  const [autoMonitor, setAutoMonitor] = useState(false);
+  const [motionSensitivity, setMotionSensitivity] = useState(18);
+  const [motionCooldown, setMotionCooldown] = useState(5);
+  const [heartbeatSec, setHeartbeatSec] = useState(0);
+  const [motionScore, setMotionScore] = useState(0);
+
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [result, setResult] = useState(null);
+
+  const videoRef = useRef(null);
+  const streamRef = useRef(null);
+  const prevFrameRef = useRef(null);
+  const lastAutoSendRef = useRef(0);
+  const lastHeartbeatRef = useRef(0);
+
+  const effectiveCameraId = cameras.some((c) => c.id === selectedCameraId)
+    ? selectedCameraId
+    : cameras[0]?.id || '';
+
+  const stopWebcam = useCallback(() => {
+    setAutoMonitor(false);
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    prevFrameRef.current = null;
+    setWebcamActive(false);
+  }, []);
+
+  useEffect(() => {
+    return () => stopWebcam();
+  }, [stopWebcam]);
+
+  const startWebcam = async () => {
+    setError('');
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+      streamRef.current = stream;
+      setWebcamActive(true);
+      setTimeout(() => {
+        if (videoRef.current) videoRef.current.srcObject = stream;
+      }, 50);
+    } catch (err) {
+      setError(`Không thể truy cập webcam: ${err.message}`);
+    }
+  };
+
+  const sendCanvasFrame = useCallback(
+    async (sourceLabel = 'webcam') => {
+      const video = videoRef.current;
+      if (!video || video.videoWidth === 0 || !effectiveCameraId) return;
+
+      const canvas = document.createElement('canvas');
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      canvas.getContext('2d').drawImage(video, 0, 0);
+
+      setLoading(true);
+      setError('');
+      canvas.toBlob(
+        async (blob) => {
+          if (!blob) {
+            setLoading(false);
+            return;
+          }
+          const imgFile = new File([blob], `webcam_${Date.now()}.jpg`, {
+            type: 'image/jpeg',
+          });
+          try {
+            const res = await api.ingestSnapshot(
+              effectiveCameraId,
+              imgFile,
+              sourceLabel
+            );
+            setResult(res);
+            if (onEventCreated) await onEventCreated();
+          } catch (err) {
+            setError(err.message);
+          } finally {
+            setLoading(false);
+          }
+        },
+        'image/jpeg',
+        0.9
+      );
+    },
+    [effectiveCameraId, onEventCreated]
+  );
+
+  // Motion Gate + optional Heartbeat loop
+  useEffect(() => {
+    if (!webcamActive || (!autoMonitor && heartbeatSec <= 0)) return;
+
+    const tinyCanvas = document.createElement('canvas');
+    tinyCanvas.width = 160;
+    tinyCanvas.height = 120;
+    const ctx = tinyCanvas.getContext('2d', { willReadFrequently: true });
+
+    const timer = setInterval(() => {
+      const video = videoRef.current;
+      if (!video || video.videoWidth === 0 || loading) return;
+
+      const now = Date.now();
+
+      if (heartbeatSec > 0 && now - lastHeartbeatRef.current >= heartbeatSec * 1000) {
+        lastHeartbeatRef.current = now;
+        sendCanvasFrame('heartbeat');
+        return;
+      }
+
+      if (!autoMonitor) return;
+
+      ctx.drawImage(video, 0, 0, 160, 120);
+      const curr = ctx.getImageData(0, 0, 160, 120).data;
+
+      if (prevFrameRef.current) {
+        let diffSum = 0;
+        const prev = prevFrameRef.current;
+        for (let i = 0; i < curr.length; i += 16) {
+          diffSum +=
+            Math.abs(curr[i] - prev[i]) +
+            Math.abs(curr[i + 1] - prev[i + 1]) +
+            Math.abs(curr[i + 2] - prev[i + 2]);
+        }
+        const avgDiff = Math.round(diffSum / (curr.length / 16) / 3);
+        setMotionScore(avgDiff);
+
+        const threshold = Math.max(4, 42 - motionSensitivity);
+        if (
+          avgDiff >= threshold &&
+          now - lastAutoSendRef.current >= motionCooldown * 1000
+        ) {
+          lastAutoSendRef.current = now;
+          sendCanvasFrame('webcam-motion');
+        }
+      }
+      prevFrameRef.current = new Uint8ClampedArray(curr);
+    }, 500);
+
+    return () => clearInterval(timer);
+  }, [
+    webcamActive,
+    autoMonitor,
+    motionSensitivity,
+    motionCooldown,
+    heartbeatSec,
+    loading,
+    sendCanvasFrame,
+  ]);
+
+  const handleFilePick = (picked) => {
+    if (!picked) return;
+    setFile(picked);
+    setResult(null);
+    setError('');
+    setPreviewUrl(URL.createObjectURL(picked));
+  };
+
+  const handleRunUploadTest = async () => {
+    if (!effectiveCameraId || !file) return;
+    setLoading(true);
+    setError('');
+    try {
+      const res = await api.ingestSnapshot(effectiveCameraId, file, 'simulator');
+      setResult(res);
+      if (onEventCreated) await onEventCreated();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+      <div className="lg:col-span-5 rounded-2xl border border-slate-800 bg-slate-900/70 p-4 space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-base font-semibold text-white">Test Simulator</h2>
+          <div className="flex rounded-lg border border-slate-700 bg-slate-950 p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setModeTab('webcam')}
+              className={`rounded-md px-2.5 py-1 font-medium ${
+                modeTab === 'webcam'
+                  ? 'bg-indigo-600 text-white'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Webcam trực tiếp
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                stopWebcam();
+                setModeTab('upload');
+              }}
+              className={`rounded-md px-2.5 py-1 font-medium ${
+                modeTab === 'upload'
+                  ? 'bg-indigo-600 text-white'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Upload ảnh
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <label className="mb-1 block text-xs font-medium text-slate-300">
+            Chọn Camera đích
+          </label>
+          <select
+            value={effectiveCameraId}
+            onChange={(e) => setSelectedCameraId(e.target.value)}
+            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+          >
+            {cameras.length === 0 ? (
+              <option value="">-- Hãy tạo ít nhất 1 camera ở tab Camera --</option>
+            ) : (
+              cameras.map((cam) => (
+                <option key={cam.id} value={cam.id}>
+                  {cam.name} ({cam.id}) {cam.is_active ? '' : '[Đã tắt]'}
+                </option>
+              ))
+            )}
+          </select>
+        </div>
+
+        {modeTab === 'webcam' ? (
+          <div className="space-y-3">
+            {!webcamActive ? (
+              <button
+                type="button"
+                disabled={!effectiveCameraId}
+                onClick={startWebcam}
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-indigo-500/40 bg-indigo-500/15 py-3 text-sm font-semibold text-indigo-300 hover:bg-indigo-500/25 disabled:opacity-40"
+              >
+                <Video className="h-4 w-4" />
+                <span>Bật Webcam Laptop</span>
+              </button>
+            ) : (
+              <>
+                <video
+                  ref={videoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className="max-h-60 w-full rounded-xl border border-slate-700 bg-black object-contain"
+                />
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => sendCanvasFrame('webcam')}
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-2 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+                  >
+                    <Camera className="h-4 w-4" />
+                    <span>{loading ? 'Đang xử lý...' : 'Chụp & Gửi ngay'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={stopWebcam}
+                    className="inline-flex items-center gap-1 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs font-medium text-rose-300 hover:bg-rose-500/20"
+                  >
+                    <VideoOff className="h-4 w-4" />
+                    <span>Tắt</span>
+                  </button>
+                </div>
+
+                <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 space-y-2.5 text-xs">
+                  <label className="flex items-center justify-between font-medium text-slate-200">
+                    <span>Giám sát tự động (Motion Gate)</span>
+                    <input
+                      type="checkbox"
+                      checked={autoMonitor}
+                      onChange={(e) => setAutoMonitor(e.target.checked)}
+                    />
+                  </label>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <span className="text-slate-400">
+                        Độ nhạy ({motionSensitivity}) • Mức: {motionScore}
+                      </span>
+                      <input
+                        type="range"
+                        min="5"
+                        max="38"
+                        value={motionSensitivity}
+                        onChange={(e) => setMotionSensitivity(Number(e.target.value))}
+                        className="w-full"
+                      />
+                    </div>
+                    <div>
+                      <span className="text-slate-400">Cooldown gửi (s)</span>
+                      <input
+                        type="number"
+                        min="2"
+                        max="120"
+                        value={motionCooldown}
+                        onChange={(e) => setMotionCooldown(Number(e.target.value))}
+                        className="mt-0.5 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <span className="text-slate-400">
+                      Heartbeat định kỳ (giây, 0 = tắt, dùng test F05)
+                    </span>
+                    <input
+                      type="number"
+                      min="0"
+                      max="3600"
+                      value={heartbeatSec}
+                      onChange={(e) => setHeartbeatSec(Number(e.target.value))}
+                      className="mt-0.5 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+                    />
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <label
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragActive(true);
+              }}
+              onDragLeave={() => setDragActive(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragActive(false);
+                handleFilePick(e.dataTransfer.files?.[0]);
+              }}
+              className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed p-6 text-center transition ${
+                dragActive
+                  ? 'border-indigo-400 bg-indigo-500/10'
+                  : 'border-slate-700 bg-slate-950/60 hover:border-slate-600'
+              }`}
+            >
+              <UploadCloud className="mb-2 h-8 w-8 text-indigo-400" />
+              <span className="text-sm font-medium text-slate-200">
+                {file ? file.name : 'Kéo-thả ảnh vào đây hoặc bấm để chọn'}
+              </span>
+              <input
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => handleFilePick(e.target.files?.[0])}
+              />
+            </label>
+
+            {previewUrl && !result && (
+              <img
+                src={previewUrl}
+                alt="Preview"
+                className="max-h-48 w-full rounded-xl border border-slate-800 bg-slate-950 object-contain"
+              />
+            )}
+
+            <button
+              type="button"
+              disabled={loading || !effectiveCameraId || !file}
+              onClick={handleRunUploadTest}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+            >
+              <Send className="h-4 w-4" />
+              <span>{loading ? 'Đang chạy YOLO + Face AI...' : 'Gửi ảnh giả lập'}</span>
+            </button>
+          </div>
+        )}
+
+        {error && (
+          <div className="flex items-center gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+      </div>
+
+      <div className="lg:col-span-7 rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
+        <h2 className="mb-3 text-base font-semibold text-white">
+          Kết quả AI Pipeline (ROI + YOLO + Face ID)
+        </h2>
+
+        {!result ? (
+          <div className="flex h-64 items-center justify-center rounded-xl border border-dashed border-slate-800 bg-slate-950/40 text-sm text-slate-500">
+            Kết quả bounding box, vùng ROI, tên người nhận diện và Telegram sẽ hiển thị tại đây.
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="inline-flex items-center gap-1 rounded-full bg-slate-800 px-2.5 py-1 text-slate-200">
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                {result.status.toUpperCase()}
+              </span>
+              {result.event && (
+                <>
+                  <span
+                    className={`rounded-full border px-2.5 py-1 font-semibold ${
+                      LEVEL_BADGE[result.event.alert_level] || LEVEL_BADGE.GREEN
+                    }`}
+                  >
+                    {result.event.alert_level}
+                  </span>
+                  <span className="rounded-full bg-slate-800 px-2.5 py-1 text-slate-200">
+                    Người trong ROI: {result.event.person_count}
+                  </span>
+                  <span className="rounded-full bg-slate-800 px-2.5 py-1 text-slate-200">
+                    Telegram: {result.event.telegram_sent ? 'Đã gửi' : 'Không gửi'}
+                  </span>
+                </>
+              )}
+            </div>
+
+            <p className="text-xs text-slate-300">{result.message}</p>
+
+            {result.event?.matched_faces?.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 text-xs">
+                {result.event.matched_faces.map((mf, i) => (
+                  <span
+                    key={i}
+                    className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-slate-200"
+                  >
+                    {mf.name || 'Chưa rõ'} ({mf.trust_level}) • {mf.reason}
+                    {mf.similarity !== undefined ? ` • sim=${mf.similarity}` : ''}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {result.event?.annotated_image_url && (
+              <img
+                src={result.event.annotated_image_url}
+                alt="AI Annotated Result"
+                className="max-h-96 w-full rounded-xl border border-slate-800 bg-slate-950 object-contain"
+              />
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Environment & local state
+.env
+data/
+storage/
+ftp_root/
+*.db
+*.sqlite3
+
+# AI weights
+*.pt
+*.onnx
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
