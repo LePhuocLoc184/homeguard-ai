@@ -42,6 +42,21 @@ class Settings(BaseSettings):
     face_match_threshold: float = 0.363
     face_detection_threshold: float = 0.60
 
+    # Phase 3 Vision LLM ("Quan gia AI")
+    vision_llm_provider: str = "mock"  # mock | gemini | openai_compatible
+    vision_llm_api_key: str = ""
+    vision_llm_model: str = "gemini-2.5-flash"
+    vision_llm_base_url: str = "https://api.openai.com/v1"
+    vision_max_image_side: int = 896
+    vision_jpeg_quality: int = 78
+    vision_llm_timeout_seconds: int = 12
+    vision_llm_cooldown_seconds: int = 30
+    vision_llm_max_daily_calls: int = 200
+    vision_enable_on_yellow: bool = False
+    fall_alert_min_confidence: float = 0.75
+    fall_cooldown_seconds: int = 120
+    snapshot_stale_minutes: int = 10
+
     # Rule Engine, Retention, Scheduler & Health Check
     default_house_mode: str = "away"
     alert_cooldown_seconds: int = 60
@@ -76,6 +91,16 @@ class Settings(BaseSettings):
             except ValueError:
                 continue
         return ids
+
+    @property
+    def masked_vision_api_key(self) -> str:
+        """Return a masked representation of VISION_LLM_API_KEY for UI display."""
+        key = self.vision_llm_api_key.strip()
+        if not key:
+            return ""
+        if len(key) <= 8:
+            return "*" * len(key)
+        return f"{key[:4]}...{key[-4:]}"
 
     @property
     def snapshots_dir(self) -> Path:

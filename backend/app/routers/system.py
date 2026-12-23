@@ -1,4 +1,4 @@
-"""System status, house-mode, and Phase 2 global settings endpoints."""
+"""System status, house-mode, and Phase 2/3 global settings endpoints."""
 
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
@@ -27,6 +27,9 @@ def _get_or_create_state(db: Session) -> SystemState:
             house_mode=settings.default_house_mode,
             face_match_threshold=settings.face_match_threshold,
             schedule_notify_telegram=settings.schedule_notify_telegram,
+            vision_provider=settings.vision_llm_provider,
+            vision_model=settings.vision_llm_model,
+            vision_enable_on_yellow=settings.vision_enable_on_yellow,
             updated_by="system",
         )
         db.add(state)
@@ -61,6 +64,13 @@ def _build_status(db: Session) -> SystemStatusResponse:
         face_models_ready=get_face_engine().is_ready,
         face_match_threshold=state.face_match_threshold,
         schedule_notify_telegram=state.schedule_notify_telegram,
+        vision_provider=state.vision_provider or settings.vision_llm_provider,
+        vision_model=state.vision_model or settings.vision_llm_model,
+        vision_api_key_configured=bool(settings.vision_llm_api_key.strip()),
+        vision_api_key_masked=settings.masked_vision_api_key,
+        vision_enable_on_yellow=bool(state.vision_enable_on_yellow),
+        vision_daily_calls=state.vision_daily_calls,
+        vision_max_daily_calls=settings.vision_llm_max_daily_calls,
     )
 
 
@@ -86,11 +96,17 @@ def set_house_mode(
 def update_system_settings(
     payload: SystemSettingsUpdate, db: Session = Depends(get_db)
 ) -> SystemStatusResponse:
-    """Update Phase 2 global settings (face threshold, schedule notifications)."""
+    """Update Phase 2 & Phase 3 global settings."""
     state = _get_or_create_state(db)
     if payload.face_match_threshold is not None:
         state.face_match_threshold = payload.face_match_threshold
     if payload.schedule_notify_telegram is not None:
         state.schedule_notify_telegram = payload.schedule_notify_telegram
+    if payload.vision_provider is not None:
+        state.vision_provider = payload.vision_provider
+    if payload.vision_model is not None:
+        state.vision_model = payload.vision_model
+    if payload.vision_enable_on_yellow is not None:
+        state.vision_enable_on_yellow = payload.vision_enable_on_yellow
     db.commit()
     return _build_status(db)

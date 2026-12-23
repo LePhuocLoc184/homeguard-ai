@@ -23,6 +23,7 @@ const EMPTY_FORM = {
   cooldown_seconds: 60,
   heartbeat_enabled: true,
   offline_timeout_minutes: 15,
+  fall_detection_enabled: false,
 };
 
 export default function CameraManager({ cameras, onRefresh }) {
@@ -56,6 +57,7 @@ export default function CameraManager({ cameras, onRefresh }) {
           cooldown_seconds: Number(form.cooldown_seconds),
           heartbeat_enabled: Boolean(form.heartbeat_enabled),
           offline_timeout_minutes: Number(form.offline_timeout_minutes),
+          fall_detection_enabled: Boolean(form.fall_detection_enabled),
         };
         if (form.ftp_password.trim()) {
           payload.ftp_password = form.ftp_password.trim();
@@ -69,6 +71,7 @@ export default function CameraManager({ cameras, onRefresh }) {
           cooldown_seconds: Number(form.cooldown_seconds),
           heartbeat_enabled: Boolean(form.heartbeat_enabled),
           offline_timeout_minutes: Number(form.offline_timeout_minutes),
+          fall_detection_enabled: Boolean(form.fall_detection_enabled),
         };
         if (form.id.trim()) payload.id = form.id.trim();
         if (form.ftp_password.trim()) payload.ftp_password = form.ftp_password.trim();
@@ -95,6 +98,7 @@ export default function CameraManager({ cameras, onRefresh }) {
       cooldown_seconds: cam.cooldown_seconds,
       heartbeat_enabled: cam.heartbeat_enabled ?? true,
       offline_timeout_minutes: cam.offline_timeout_minutes ?? 15,
+      fall_detection_enabled: cam.fall_detection_enabled ?? false,
     });
     setError('');
   };
@@ -234,7 +238,7 @@ export default function CameraManager({ cameras, onRefresh }) {
                 onChange={(e) =>
                   setForm({ ...form, confidence_threshold: e.target.value })
                 }
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
               />
             </div>
             <div>
@@ -249,7 +253,7 @@ export default function CameraManager({ cameras, onRefresh }) {
                 onChange={(e) =>
                   setForm({ ...form, cooldown_seconds: e.target.value })
                 }
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
               />
             </div>
           </div>
@@ -262,7 +266,6 @@ export default function CameraManager({ cameras, onRefresh }) {
                 onChange={(e) =>
                   setForm({ ...form, heartbeat_enabled: e.target.checked })
                 }
-                className="rounded border-slate-700 bg-slate-950 text-indigo-600"
               />
               <span>Cảnh báo mất kết nối</span>
             </label>
@@ -278,9 +281,25 @@ export default function CameraManager({ cameras, onRefresh }) {
                 onChange={(e) =>
                   setForm({ ...form, offline_timeout_minutes: e.target.value })
                 }
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-sm text-white focus:border-indigo-500 focus:outline-none"
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-sm text-white"
               />
             </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-2.5 space-y-1">
+            <label className="flex items-center gap-2 text-xs font-medium text-slate-200">
+              <input
+                type="checkbox"
+                checked={form.fall_detection_enabled}
+                onChange={(e) =>
+                  setForm({ ...form, fall_detection_enabled: e.target.checked })
+                }
+              />
+              <span>F10: Phát hiện nghi vấn té ngã (Vision LLM)</span>
+            </label>
+            <p className="text-[11px] text-slate-400">
+              Lưu ý: Phân tích từ ảnh đơn có thể báo nhầm ở một số góc chụp, chỉ mang tính hỗ trợ cảnh báo sớm.
+            </p>
           </div>
 
           <button
@@ -334,6 +353,11 @@ export default function CameraManager({ cameras, onRefresh }) {
                           }`}
                         >
                           {cam.is_offline ? 'OFFLINE' : 'ONLINE'}
+                        </span>
+                      )}
+                      {cam.fall_detection_enabled && (
+                        <span className="rounded-full bg-purple-500/15 px-2 py-0.5 text-xs font-medium text-purple-300">
+                          F10 Té ngã ON
                         </span>
                       )}
                       {isSnoozed && (

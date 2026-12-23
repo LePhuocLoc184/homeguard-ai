@@ -146,4 +146,12 @@ export const api = {
     request(`/api/schedules/${scheduleId}`, {
       method: 'DELETE',
     }),
+
+  // Phase 3: Quản gia AI
+  askAssistant: (question, cameraId = null) =>
+    request('/api/assistant/ask', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question, camera_id: cameraId || null }),
+    }),
 };

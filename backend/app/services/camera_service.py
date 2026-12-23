@@ -68,6 +68,7 @@ def to_camera_response(camera: Camera) -> CameraResponse:
         cooldown_seconds=camera.cooldown_seconds,
         heartbeat_enabled=camera.heartbeat_enabled,
         offline_timeout_minutes=camera.offline_timeout_minutes,
+        fall_detection_enabled=camera.fall_detection_enabled,
         roi_polygons=parse_roi_polygons(camera.roi_polygons_json),
         last_seen_at=camera.last_seen_at,
         is_offline=camera.is_offline,
@@ -119,6 +120,7 @@ def create_camera(db: Session, payload: CameraCreate) -> Camera:
         cooldown_seconds=payload.cooldown_seconds,
         heartbeat_enabled=payload.heartbeat_enabled,
         offline_timeout_minutes=payload.offline_timeout_minutes,
+        fall_detection_enabled=payload.fall_detection_enabled,
     )
     db.add(camera)
     db.commit()

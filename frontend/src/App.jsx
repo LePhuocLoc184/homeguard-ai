@@ -7,6 +7,7 @@ import FaceManager from './components/FaceManager';
 import ScheduleManager from './components/ScheduleManager';
 import TestSimulator from './components/TestSimulator';
 import EventTimeline from './components/EventTimeline';
+import AssistantChat from './components/AssistantChat';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('simulator');
@@ -75,6 +76,10 @@ export default function App() {
               loadAll();
             }}
           />
+        )}
+
+        {activeTab === 'assistant' && (
+          <AssistantChat cameras={cameras} onModeConfirmed={loadAll} />
         )}
 
         {activeTab === 'cameras' && (

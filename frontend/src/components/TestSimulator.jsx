@@ -399,7 +399,7 @@ export default function TestSimulator({ cameras, onEventCreated }) {
               className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
             >
               <Send className="h-4 w-4" />
-              <span>{loading ? 'Đang chạy YOLO + Face AI...' : 'Gửi ảnh giả lập'}</span>
+              <span>{loading ? 'Đang chạy YOLO + Face + Vision...' : 'Gửi ảnh giả lập'}</span>
             </button>
           </div>
         )}
@@ -414,12 +414,12 @@ export default function TestSimulator({ cameras, onEventCreated }) {
 
       <div className="lg:col-span-7 rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
         <h2 className="mb-3 text-base font-semibold text-white">
-          Kết quả AI Pipeline (ROI + YOLO + Face ID)
+          Kết quả AI Pipeline (ROI + YOLO + Face ID + Vision LLM)
         </h2>
 
         {!result ? (
           <div className="flex h-64 items-center justify-center rounded-xl border border-dashed border-slate-800 bg-slate-950/40 text-sm text-slate-500">
-            Kết quả bounding box, vùng ROI, tên người nhận diện và Telegram sẽ hiển thị tại đây.
+            Kết quả bounding box, vùng ROI, khuôn mặt, mô tả tiếng Việt và Telegram sẽ hiển thị tại đây.
           </div>
         ) : (
           <div className="space-y-4">
@@ -437,6 +437,11 @@ export default function TestSimulator({ cameras, onEventCreated }) {
                   >
                     {result.event.alert_level}
                   </span>
+                  {result.event.fall_detected && (
+                    <span className="rounded-full border border-rose-500 bg-rose-600/20 px-2.5 py-1 font-semibold text-rose-200">
+                      ⚠️ NGHI VẤN TÉ NGÃ ({Math.round((result.event.fall_confidence || 0) * 100)}%)
+                    </span>
+                  )}
                   <span className="rounded-full bg-slate-800 px-2.5 py-1 text-slate-200">
                     Người trong ROI: {result.event.person_count}
                   </span>
@@ -448,6 +453,14 @@ export default function TestSimulator({ cameras, onEventCreated }) {
             </div>
 
             <p className="text-xs text-slate-300">{result.message}</p>
+
+            {result.event?.ai_description && (
+              <div className="rounded-xl border border-purple-500/30 bg-purple-500/10 px-3 py-2 text-xs text-purple-100">
+                <strong>Mô tả AI ({result.event.vision_provider}):</strong>{' '}
+                {result.event.ai_description}
+                {result.event.fall_reason_vi ? ` • Té ngã: ${result.event.fall_reason_vi}` : ''}
+              </div>
+            )}
 
             {result.event?.matched_faces?.length > 0 && (
               <div className="flex flex-wrap gap-1.5 text-xs">

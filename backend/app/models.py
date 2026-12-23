@@ -1,4 +1,4 @@
-"""SQLAlchemy ORM models for HomeGuard AI (Phase 1 + Phase 2)."""
+"""SQLAlchemy ORM models for HomeGuard AI (Phase 1 + Phase 2 + Phase 3)."""
 
 from datetime import datetime, timezone
 from typing import List, Optional
@@ -15,7 +15,7 @@ def utcnow() -> datetime:
 
 
 class SystemState(Base):
-    """Singleton row storing global house mode and Phase 2 settings."""
+    """Singleton row storing global house mode, Phase 2 & Phase 3 settings/quota."""
 
     __tablename__ = "system_state"
 
@@ -27,6 +27,14 @@ class SystemState(Base):
     schedule_notify_telegram: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True
     )
+
+    # Phase 3: Vision LLM overrides & daily quota tracking
+    vision_provider: Mapped[str] = mapped_column(String(32), nullable=False, default="mock")
+    vision_model: Mapped[str] = mapped_column(String(120), nullable=False, default="gemini-2.5-flash")
+    vision_enable_on_yellow: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    vision_daily_date: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    vision_daily_calls: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )
@@ -34,7 +42,7 @@ class SystemState(Base):
 
 
 class Camera(Base):
-    """Registered camera configuration, ROI, health-check, and FTP/HTTP credentials."""
+    """Registered camera configuration, ROI, health-check, fall detection, and credentials."""
 
     __tablename__ = "cameras"
 
@@ -61,6 +69,15 @@ class Camera(Base):
         DateTime(timezone=True), nullable=True
     )
     snoozed_until: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    # Phase 3: F10 Fall Detection & F11 Vision LLM per-camera cooldown
+    fall_detection_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    last_fall_alert_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_vision_call_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
 
@@ -108,6 +125,17 @@ class Event(Base):
         DateTime(timezone=True), nullable=True
     )
     acknowledged_by: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+
+    # Phase 3: Vision LLM (F10 + F11)
+    ai_description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    risk_hint: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    fall_detected: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    fall_confidence: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    fall_reason_vi: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    vision_provider: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    vision_model: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    vision_latency_ms: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+
     source: Mapped[str] = mapped_column(String(20), default="http", nullable=False)
     notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
 

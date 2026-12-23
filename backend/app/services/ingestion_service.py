@@ -1,4 +1,4 @@
-"""Unified snapshot ingestion pipeline shared by HTTP and FTP (Phase 1 + Phase 2)."""
+"""Unified snapshot ingestion pipeline shared by HTTP and FTP (Phase 1 + 2 + 3)."""
 
 import json
 import logging
@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.ai_pipeline import get_ai_pipeline
 from app.ai_pipeline.interfaces import PipelineContext
+from app.ai_pipeline.vision_llm import get_vision_llm_service
 from app.config import get_settings
 from app.database import db_session
 from app.models import Camera, Event, SystemState
@@ -32,6 +33,12 @@ def _validate_extension(filename: str) -> str:
     return ext
 
 
+def _ensure_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
 def process_snapshot_bytes(
     db: Session,
     camera_id: str,
@@ -39,7 +46,7 @@ def process_snapshot_bytes(
     original_filename: str,
     source: str = "http",
 ) -> Tuple[str, str, Optional[Event]]:
-    """Save uploaded bytes and run the AI + Rule Engine + Telegram pipeline."""
+    """Save uploaded bytes and run the AI + Rule Engine + Vision LLM + Telegram pipeline."""
     if not image_bytes:
         raise ValueError("Uploaded image file is empty")
 
@@ -99,7 +106,7 @@ def _execute_pipeline(
     source: str,
     now: datetime,
 ) -> Tuple[str, str, Optional[Event]]:
-    """Run AI detection, evaluate rules, persist Event, and notify Telegram."""
+    """Run AI detection, rules, Vision LLM (F10/F11), persist Event, and notify Telegram."""
     camera = db.query(Camera).filter(Camera.id == camera_id).first()
     if camera is None:
         raw_path.unlink(missing_ok=True)
@@ -123,16 +130,30 @@ def _execute_pipeline(
         logger.info("Camera '%s' is disabled; heartbeat updated, skipping AI.", camera_id)
         return "skipped", f"Camera '{camera.name}' is disabled", None
 
+    settings = get_settings()
     state = db.query(SystemState).filter(SystemState.id == 1).first()
-    house_mode = state.house_mode if state else "away"
-    face_threshold = state.face_match_threshold if state else get_settings().face_match_threshold
+    if state is None:
+        state = SystemState(
+            id=1,
+            house_mode=settings.default_house_mode,
+            face_match_threshold=settings.face_match_threshold,
+            schedule_notify_telegram=settings.schedule_notify_telegram,
+            vision_provider=settings.vision_llm_provider,
+            vision_model=settings.vision_llm_model,
+            vision_enable_on_yellow=settings.vision_enable_on_yellow,
+            updated_by="system",
+        )
+        db.add(state)
+        db.flush()
+
+    house_mode = state.house_mode
+    face_threshold = state.face_match_threshold
 
     try:
         roi_polygons = json.loads(camera.roi_polygons_json or "[]")
     except (ValueError, TypeError):
         roi_polygons = []
 
-    settings = get_settings()
     annotated_dir = settings.snapshots_dir / camera_id / "annotated"
     annotated_path = annotated_dir / f"{raw_path.stem}.jpg"
 
@@ -165,6 +186,50 @@ def _execute_pipeline(
         notify_on_green=result.notify_on_green,
     )
 
+    # Phase 3: F11 (Vietnamese description) & F10 (Fall detection)
+    vision_analysis = None
+    is_fall_alert = False
+    should_call_vision = result.person_count > 0 and (
+        camera.fall_detection_enabled
+        or alert_level == "RED"
+        or (alert_level == "YELLOW" and state.vision_enable_on_yellow)
+    )
+
+    if should_call_vision:
+        vision_analysis = get_vision_llm_service().analyze_event_snapshot(
+            db=db,
+            state=state,
+            camera=camera,
+            image_path=raw_path,
+            person_count=result.person_count,
+            house_mode=house_mode,
+            now=now,
+        )
+
+    if (
+        vision_analysis is not None
+        and camera.fall_detection_enabled
+        and vision_analysis.fall_detected
+        and vision_analysis.fall_confidence >= settings.fall_alert_min_confidence
+    ):
+        alert_level = "RED"
+        reason = (
+            f"CẢNH BÁO NGHI VẤN TÉ NGÃ ({vision_analysis.fall_confidence:.0%})"
+        )
+        snoozed = (
+            camera.snoozed_until is not None
+            and now < _ensure_utc(camera.snoozed_until)
+        )
+        fall_cd_ok = True
+        if camera.last_fall_alert_at is not None:
+            elapsed_fall = (now - _ensure_utc(camera.last_fall_alert_at)).total_seconds()
+            fall_cd_ok = elapsed_fall >= settings.fall_cooldown_seconds
+
+        if not snoozed and fall_cd_ok:
+            should_notify = True
+            is_fall_alert = True
+            camera.last_fall_alert_at = now
+
     notes_parts = [reason] + result.notes
     notes = "; ".join(part for part in notes_parts if part)
 
@@ -182,12 +247,20 @@ def _execute_pipeline(
         raw_image_path=str(raw_path),
         annotated_image_path=str(annotated_path),
         telegram_sent=False,
+        ai_description=vision_analysis.summary_vi if vision_analysis else "",
+        risk_hint=vision_analysis.risk_hint if vision_analysis else None,
+        fall_detected=vision_analysis.fall_detected if vision_analysis else False,
+        fall_confidence=vision_analysis.fall_confidence if vision_analysis else None,
+        fall_reason_vi=vision_analysis.fall_reason_vi if vision_analysis else None,
+        vision_provider=vision_analysis.provider if vision_analysis else None,
+        vision_model=vision_analysis.model if vision_analysis else None,
+        vision_latency_ms=vision_analysis.latency_ms if vision_analysis else None,
         source=source,
         notes=notes,
     )
     db.add(camera)
     db.add(event)
-    db.flush()  # Populate event.id for Telegram InlineKeyboard buttons
+    db.flush()
 
     if should_notify:
         telegram_sent = get_telegram_service().send_alert_sync(
@@ -200,19 +273,24 @@ def _execute_pipeline(
             timestamp=now,
             annotated_image_path=annotated_path,
             notes=notes,
+            ai_description=event.ai_description,
+            is_fall_alert=is_fall_alert,
+            fall_reason=event.fall_reason_vi or "",
         )
         event.telegram_sent = telegram_sent
-        camera.last_alert_at = now
+        if not is_fall_alert:
+            camera.last_alert_at = now
 
     db.commit()
     db.refresh(event)
 
     logger.info(
-        "Processed %s snapshot for camera=%s: persons=%d, level=%s, telegram=%s",
+        "Processed %s snapshot for camera=%s: persons=%d, level=%s, fall=%s, telegram=%s",
         source,
         camera_id,
         result.person_count,
         alert_level,
+        event.fall_detected,
         event.telegram_sent,
     )
     return "processed", reason, event

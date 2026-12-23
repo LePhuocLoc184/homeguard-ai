@@ -1,4 +1,4 @@
-"""Pydantic schemas for API request/response validation (Phase 1 + Phase 2)."""
+"""Pydantic schemas for API request/response validation (Phase 1 + Phase 2 + Phase 3)."""
 
 from datetime import datetime
 from enum import Enum
@@ -51,10 +51,13 @@ class SystemModeUpdate(BaseModel):
 
 
 class SystemSettingsUpdate(BaseModel):
-    """Payload to update global Phase 2 settings."""
+    """Payload to update global Phase 2 & Phase 3 settings."""
 
     face_match_threshold: Optional[float] = Field(default=None, ge=0.1, le=0.95)
     schedule_notify_telegram: Optional[bool] = None
+    vision_provider: Optional[str] = Field(default=None, pattern=r"^(mock|gemini|openai_compatible)$")
+    vision_model: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    vision_enable_on_yellow: Optional[bool] = None
 
 
 class SystemStatusResponse(BaseModel):
@@ -73,6 +76,14 @@ class SystemStatusResponse(BaseModel):
     face_models_ready: bool
     face_match_threshold: float
     schedule_notify_telegram: bool
+    # Phase 3 Vision LLM status (never exposes raw API key)
+    vision_provider: str
+    vision_model: str
+    vision_api_key_configured: bool
+    vision_api_key_masked: str
+    vision_enable_on_yellow: bool
+    vision_daily_calls: int
+    vision_max_daily_calls: int
 
 
 class CameraBase(BaseModel):
@@ -85,6 +96,7 @@ class CameraBase(BaseModel):
     cooldown_seconds: int = Field(default=60, ge=0, le=86400)
     heartbeat_enabled: bool = True
     offline_timeout_minutes: int = Field(default=15, ge=1, le=1440)
+    fall_detection_enabled: bool = False
 
 
 class CameraCreate(CameraBase):
@@ -111,6 +123,7 @@ class CameraUpdate(BaseModel):
     cooldown_seconds: Optional[int] = Field(default=None, ge=0, le=86400)
     heartbeat_enabled: Optional[bool] = None
     offline_timeout_minutes: Optional[int] = Field(default=None, ge=1, le=1440)
+    fall_detection_enabled: Optional[bool] = None
 
 
 class ConnectionInfo(BaseModel):
@@ -164,6 +177,14 @@ class EventResponse(BaseModel):
     acknowledged: bool = False
     acknowledged_at: Optional[datetime] = None
     acknowledged_by: Optional[str] = None
+    ai_description: str = ""
+    risk_hint: Optional[str] = None
+    fall_detected: bool = False
+    fall_confidence: Optional[float] = None
+    fall_reason_vi: Optional[str] = None
+    vision_provider: Optional[str] = None
+    vision_model: Optional[str] = None
+    vision_latency_ms: Optional[int] = None
     source: str
     notes: str
 
@@ -268,3 +289,21 @@ class ScheduleResponse(BaseModel):
     last_triggered_date: Optional[str] = None
     created_at: datetime
     updated_at: datetime
+
+
+# --- Phase 3: "Quản gia AI" Assistant ---
+
+class AssistantQueryRequest(BaseModel):
+    """Natural-language Vietnamese question for Quản gia AI."""
+
+    question: str = Field(..., min_length=1, max_length=500)
+    camera_id: Optional[str] = None
+
+
+class AssistantQueryResponse(BaseModel):
+    """Structured response from Quản gia AI."""
+
+    answer_vi: str
+    intent: str  # live_snapshot | event_history | mode_control | general
+    snapshot_urls: List[str] = Field(default_factory=list)
+    pending_action: Optional[Dict[str, Any]] = None

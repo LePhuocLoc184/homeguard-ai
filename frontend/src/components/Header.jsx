@@ -6,13 +6,15 @@ import {
   FlaskConical,
   Users,
   CalendarClock,
+  MessageSquareText,
 } from 'lucide-react';
 
 const TABS = [
   { id: 'simulator', label: 'Simulator', icon: FlaskConical },
+  { id: 'assistant', label: 'Quản gia AI', icon: MessageSquareText },
   { id: 'cameras', label: 'Camera & ROI', icon: Camera },
   { id: 'faces', label: 'Khuôn mặt', icon: Users },
-  { id: 'schedules', label: 'Lịch tự động', icon: CalendarClock },
+  { id: 'schedules', label: 'Lịch & Vision', icon: CalendarClock },
   { id: 'timeline', label: 'Sự kiện', icon: History },
 ];
 
@@ -30,7 +32,7 @@ export default function Header({ status, activeTab, onTabChange }) {
                 HomeGuard AI
               </h1>
               <p className="text-xs text-slate-400">
-                Phase 2 • ROI, Face ID & Health Check
+                Phase 3 • Quản gia AI & Vision LLM
               </p>
             </div>
           </div>
@@ -70,16 +72,10 @@ export default function Header({ status, activeTab, onTabChange }) {
           <div className="hidden items-center gap-2 text-xs xl:flex">
             <span className="rounded-full border border-slate-700 bg-slate-900 px-2.5 py-1 text-slate-300">
               Cam: {status.active_cameras}/{status.total_cameras}
-              {status.offline_cameras > 0 ? ` (${status.offline_cameras} offline)` : ''}
+              {status.offline_cameras > 0 ? ` (${status.offline_cameras} off)` : ''}
             </span>
-            <span
-              className={`rounded-full px-2.5 py-1 ${
-                status.face_models_ready
-                  ? 'border border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                  : 'border border-amber-500/30 bg-amber-500/10 text-amber-300'
-              }`}
-            >
-              {status.face_models_ready ? 'Face AI Ready' : 'Face AI Missing'}
+            <span className="rounded-full border border-purple-500/30 bg-purple-500/10 px-2.5 py-1 text-purple-300">
+              LLM: {status.vision_provider} ({status.vision_daily_calls}/{status.vision_max_daily_calls})
             </span>
             <span
               className={`rounded-full px-2.5 py-1 ${

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { CalendarClock, Plus, Trash2, Power } from 'lucide-react';
+import { CalendarClock, Plus, Trash2, Power, Sparkles } from 'lucide-react';
 import { api } from '../api/client';
 
 const DAYS = [
@@ -19,7 +19,21 @@ export default function ScheduleManager({ status, onStatusRefresh }) {
   const [triggerTime, setTriggerTime] = useState('23:00');
   const [days, setDays] = useState([0, 1, 2, 3, 4, 5, 6]);
   const [error, setError] = useState('');
+  const [info, setInfo] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  // Phase 3 Vision LLM settings
+  const [visionProvider, setVisionProvider] = useState(status?.vision_provider || 'mock');
+  const [visionModel, setVisionModel] = useState(status?.vision_model || 'gemini-2.5-flash');
+  const [enableOnYellow, setEnableOnYellow] = useState(status?.vision_enable_on_yellow || false);
+
+  useEffect(() => {
+    if (status) {
+      setVisionProvider(status.vision_provider || 'mock');
+      setVisionModel(status.vision_model || 'gemini-2.5-flash');
+      setEnableOnYellow(Boolean(status.vision_enable_on_yellow));
+    }
+  }, [status]);
 
   const loadSchedules = useCallback(async () => {
     try {
@@ -70,8 +84,84 @@ export default function ScheduleManager({ status, onStatusRefresh }) {
     }
   };
 
+  const handleSaveVision = async () => {
+    setError('');
+    setInfo('');
+    try {
+      await api.updateSettings({
+        vision_provider: visionProvider,
+        vision_model: visionModel.trim() || 'gemini-2.5-flash',
+        vision_enable_on_yellow: enableOnYellow,
+      });
+      setInfo('Đã lưu cấu hình Vision LLM!');
+      if (onStatusRefresh) await onStatusRefresh();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
   return (
     <div className="space-y-6">
+      {/* Phase 3 Vision LLM Settings */}
+      <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-purple-400" />
+            <h2 className="text-base font-semibold text-white">
+              Cấu hình Vision LLM ("Quản gia AI" — F10, F11, F20)
+            </h2>
+          </div>
+          {status && (
+            <span className="text-xs text-slate-400">
+              Quota hôm nay: <strong className="text-purple-300">{status.vision_daily_calls}/{status.vision_max_daily_calls}</strong> •
+              API Key: {status.vision_api_key_configured ? `Đã cấu hình (${status.vision_api_key_masked})` : 'Chưa điền trong .env'}
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 items-end">
+          <div>
+            <label className="mb-1 block text-xs text-slate-300">Provider</label>
+            <select
+              value={visionProvider}
+              onChange={(e) => setVisionProvider(e.target.value)}
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+            >
+              <option value="mock">mock (Giả lập không cần API key)</option>
+              <option value="gemini">gemini (Google Gemini REST)</option>
+              <option value="openai_compatible">openai_compatible (OpenAI/OpenRouter/Groq)</option>
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-xs text-slate-300">Model ID</label>
+            <input
+              type="text"
+              value={visionModel}
+              onChange={(e) => setVisionModel(e.target.value)}
+              placeholder="vd: gemini-2.5-flash"
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+            />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="flex items-center gap-2 text-xs text-slate-300">
+              <input
+                type="checkbox"
+                checked={enableOnYellow}
+                onChange={(e) => setEnableOnYellow(e.target.checked)}
+              />
+              <span>Gọi LLM cả cho YELLOW</span>
+            </label>
+            <button
+              type="button"
+              onClick={handleSaveVision}
+              className="rounded-xl bg-purple-600 px-4 py-2 text-xs font-semibold text-white hover:bg-purple-500"
+            >
+              Lưu Vision
+            </button>
+          </div>
+        </div>
+      </section>
+
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
         <div className="flex items-center gap-2 text-sm text-slate-200">
           <CalendarClock className="h-4 w-4 text-indigo-400" />
@@ -90,6 +180,11 @@ export default function ScheduleManager({ status, onStatusRefresh }) {
       {error && (
         <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2 text-xs text-rose-300">
           {error}
+        </div>
+      )}
+      {info && (
+        <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2 text-xs text-emerald-300">
+          {info}
         </div>
       )}
 

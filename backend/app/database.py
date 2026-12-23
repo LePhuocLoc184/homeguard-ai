@@ -1,4 +1,4 @@
-"""SQLite database engine, session management, and safe Phase 2 schema migration."""
+"""SQLite database engine, session management, and safe Phase 2 + Phase 3 migration."""
 
 import logging
 from contextlib import contextmanager
@@ -64,7 +64,7 @@ def db_session() -> Generator[Session, None, None]:
 
 
 def _migrate_sqlite_columns() -> None:
-    """Safely add Phase 2 columns to existing Phase 1 SQLite tables via PRAGMA table_info."""
+    """Safely add Phase 2 & Phase 3 columns to existing SQLite tables via PRAGMA table_info."""
     if not settings.database_url.startswith("sqlite"):
         return
 
@@ -72,6 +72,11 @@ def _migrate_sqlite_columns() -> None:
         "system_state": {
             "face_match_threshold": "FLOAT NOT NULL DEFAULT 0.363",
             "schedule_notify_telegram": "BOOLEAN NOT NULL DEFAULT 1",
+            "vision_provider": "VARCHAR(32) NOT NULL DEFAULT 'mock'",
+            "vision_model": "VARCHAR(120) NOT NULL DEFAULT 'gemini-2.5-flash'",
+            "vision_enable_on_yellow": "BOOLEAN NOT NULL DEFAULT 0",
+            "vision_daily_date": "VARCHAR(16)",
+            "vision_daily_calls": "INTEGER NOT NULL DEFAULT 0",
         },
         "cameras": {
             "roi_polygons_json": "TEXT NOT NULL DEFAULT '[]'",
@@ -81,12 +86,23 @@ def _migrate_sqlite_columns() -> None:
             "is_offline": "BOOLEAN NOT NULL DEFAULT 0",
             "offline_alerted_at": "DATETIME",
             "snoozed_until": "DATETIME",
+            "fall_detection_enabled": "BOOLEAN NOT NULL DEFAULT 0",
+            "last_fall_alert_at": "DATETIME",
+            "last_vision_call_at": "DATETIME",
         },
         "events": {
             "matched_faces_json": "TEXT NOT NULL DEFAULT '[]'",
             "acknowledged": "BOOLEAN NOT NULL DEFAULT 0",
             "acknowledged_at": "DATETIME",
             "acknowledged_by": "VARCHAR(64)",
+            "ai_description": "TEXT NOT NULL DEFAULT ''",
+            "risk_hint": "VARCHAR(16)",
+            "fall_detected": "BOOLEAN NOT NULL DEFAULT 0",
+            "fall_confidence": "FLOAT",
+            "fall_reason_vi": "TEXT",
+            "vision_provider": "VARCHAR(32)",
+            "vision_model": "VARCHAR(120)",
+            "vision_latency_ms": "INTEGER",
         },
     }
 
@@ -118,6 +134,9 @@ def init_db() -> None:
                     house_mode=settings.default_house_mode,
                     face_match_threshold=settings.face_match_threshold,
                     schedule_notify_telegram=settings.schedule_notify_telegram,
+                    vision_provider=settings.vision_llm_provider,
+                    vision_model=settings.vision_llm_model,
+                    vision_enable_on_yellow=settings.vision_enable_on_yellow,
                     updated_by="system",
                 )
             )

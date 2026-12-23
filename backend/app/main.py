@@ -1,4 +1,4 @@
-"""FastAPI entrypoint for HomeGuard AI (Phase 1 + Phase 2)."""
+"""FastAPI entrypoint for HomeGuard AI (Phase 1 + Phase 2 + Phase 3)."""
 
 import asyncio
 import logging
@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import get_settings
 from app.database import init_db
-from app.routers import cameras, events, faces, ingest, schedules, system
+from app.routers import assistant, cameras, events, faces, ingest, schedules, system
 from app.services.ftp_server import FTPServerManager
 from app.services.health_service import health_check_worker
 from app.services.retention_service import retention_worker
@@ -62,7 +62,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title=settings.app_name,
-    version="2.0.0",
+    version="3.0.0",
     description="Event-driven Cloud AI home surveillance for low-resource VPS.",
     lifespan=lifespan,
 )
@@ -81,6 +81,7 @@ app.include_router(events.router)
 app.include_router(ingest.router)
 app.include_router(faces.router)
 app.include_router(schedules.router)
+app.include_router(assistant.router)
 
 app.mount(
     "/storage",

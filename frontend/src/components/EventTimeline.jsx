@@ -126,7 +126,7 @@ export default function EventTimeline({ cameras, refreshToken }) {
                     LEVEL_STYLES[ev.alert_level] || LEVEL_STYLES.GREEN
                   }`}
                 >
-                  {ev.alert_level}
+                  {ev.fall_detected ? 'TÉ NGÃ' : ev.alert_level}
                 </span>
                 <span className="absolute right-2.5 top-2.5 rounded-full bg-slate-950/80 px-2 py-0.5 text-[11px] text-slate-200">
                   {ev.person_count} người
@@ -148,8 +148,11 @@ export default function EventTimeline({ cameras, refreshToken }) {
                 <p className="text-[11px] text-slate-400">
                   {new Date(ev.created_at).toLocaleString('vi-VN')}
                 </p>
-                <p className="truncate text-xs text-slate-300" title={ev.notes}>
-                  {ev.notes}
+                <p
+                  className="line-clamp-2 text-xs text-slate-300"
+                  title={ev.ai_description || ev.notes}
+                >
+                  {ev.ai_description || ev.notes}
                 </p>
               </div>
             </article>
@@ -170,6 +173,7 @@ export default function EventTimeline({ cameras, refreshToken }) {
               <div>
                 <h3 className="text-base font-semibold text-white">
                   {selectedEvent.camera_name} ({selectedEvent.alert_level})
+                  {selectedEvent.fall_detected ? ' — ⚠️ NGHI VẤN TÉ NGÃ' : ''}
                 </h3>
                 <p className="text-xs text-slate-400">
                   {new Date(selectedEvent.created_at).toLocaleString('vi-VN')} •
@@ -189,6 +193,13 @@ export default function EventTimeline({ cameras, refreshToken }) {
               alt="Event detail"
               className="w-full rounded-xl border border-slate-800 bg-slate-950 object-contain"
             />
+            {selectedEvent.ai_description && (
+              <div className="rounded-xl border border-purple-500/30 bg-purple-500/10 px-3 py-2 text-xs text-purple-100">
+                <strong>Mô tả AI ({selectedEvent.vision_provider} / {selectedEvent.vision_model}):</strong>{' '}
+                {selectedEvent.ai_description}
+                {selectedEvent.fall_reason_vi ? ` • Lý do té ngã: ${selectedEvent.fall_reason_vi}` : ''}
+              </div>
+            )}
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
               <span>
                 Ghi chú: {selectedEvent.notes} • Telegram:{' '}
