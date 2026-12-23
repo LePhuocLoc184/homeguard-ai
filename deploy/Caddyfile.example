@@ -1,0 +1,17 @@
+# Ví dụ cấu hình Caddy Reverse Proxy với HTTPS tự động (Let's Encrypt)
+# Thay cam.yourdomain.com bằng domain thật trỏ về IP Cloud VPS.
+
+cam.yourdomain.com {
+    encode gzip
+
+    # SSE stream cần tắt buffer để nhận cảnh báo real-time tức thì
+    handle /api/stream/* {
+        reverse_proxy localhost:8000 {
+            flush_interval -1
+        }
+    }
+
+    handle {
+        reverse_proxy localhost:8000
+    }
+}

@@ -1,6 +1,7 @@
-"""Background auto-retention job to prune old snapshots and SQLite records."""
+"""Background auto-retention job to prune old snapshots & SQLite records (preserves starred events)."""
 
 import asyncio
+import json
 import logging
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -12,23 +13,41 @@ from app.models import Event
 logger = logging.getLogger(__name__)
 
 
+def _unlink_storage_url(url_or_path: str) -> None:
+    if not url_or_path:
+        return
+    cleaned = url_or_path.lstrip("/") if url_or_path.startswith("/storage/") else url_or_path
+    Path(cleaned).unlink(missing_ok=True)
+
+
 def cleanup_old_events(retention_days: int) -> int:
-    """Delete events and associated image files older than `retention_days`."""
+    """Delete unstarred events and associated image files older than `retention_days`."""
     cutoff = datetime.now(timezone.utc) - timedelta(days=retention_days)
     deleted_count = 0
 
     with db_session() as db:
-        old_events = db.query(Event).filter(Event.created_at < cutoff).all()
+        old_events = (
+            db.query(Event)
+            .filter(Event.created_at < cutoff, Event.is_starred.is_(False))
+            .all()
+        )
         for event in old_events:
             for path_str in (event.raw_image_path, event.annotated_image_path):
                 if path_str:
                     Path(path_str).unlink(missing_ok=True)
+            try:
+                frames = json.loads(event.burst_frames_json or "[]")
+                for fr in frames:
+                    _unlink_storage_url(fr.get("raw_image_url", ""))
+                    _unlink_storage_url(fr.get("annotated_image_url", ""))
+            except (ValueError, TypeError):
+                pass
             db.delete(event)
             deleted_count += 1
 
     if deleted_count > 0:
         logger.info(
-            "Auto-retention cleaned up %d events older than %d days.",
+            "Auto-retention cleaned up %d non-starred events older than %d days.",
             deleted_count,
             retention_days,
         )

@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from app.config import get_settings
 from app.database import db_session
 from app.models import Camera
+from app.services.sse_service import get_sse_hub
 from app.services.telegram_bot import get_telegram_service
 
 logger = logging.getLogger(__name__)
@@ -43,12 +44,14 @@ def check_camera_health_once() -> int:
                 )
                 logger.warning(msg.replace("\n", " | "))
                 telegram.send_text_sync(msg)
+                get_sse_hub().publish_threadsafe(
+                    "camera_updated", {"camera_id": cam.id, "is_offline": True}
+                )
 
     return newly_offline
 
 
 async def health_check_worker(stop_event: asyncio.Event) -> None:
-    """Periodically check camera heartbeats until stop_event is set."""
     settings = get_settings()
     interval = max(settings.health_check_interval_seconds, 15)
 

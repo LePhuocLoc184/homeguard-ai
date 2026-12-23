@@ -1,4 +1,4 @@
-"""Telegram Bot ('Quản gia AI') with Phase 2 buttons and Phase 3 F10/F11/F20 chat."""
+"""Telegram Bot ('Quản gia AI') with Phase 2-4 buttons, /digest, suspicious flags, and feedback."""
 
 import asyncio
 import logging
@@ -37,11 +37,9 @@ class TelegramBotService:
 
     @property
     def is_configured(self) -> bool:
-        """Return True if a bot token is provided."""
         return bool(self._settings.telegram_bot_token.strip())
 
     def _is_authorized(self, update: Update) -> bool:
-        """Verify incoming chat ID or user ID is in ALLOWED_CHAT_IDS."""
         allowed = self._settings.allowed_chat_id_list
         if not allowed:
             logger.warning("Rejected Telegram interaction because ALLOWED_CHAT_IDS is empty.")
@@ -68,14 +66,25 @@ class TelegramBotService:
         if not self._is_authorized(update) or update.message is None:
             return
         await update.message.reply_text(
-            "HomeGuard AI - Quan gia AI\n"
-            "/status - Xem che do nha, trang thai online/offline/snooze\n"
-            "/home - Chuyen che do O nha (tat canh bao)\n"
-            "/away - Chuyen che do Vang nha\n"
-            "/night - Chuyen che do Ngu dem\n"
-            "/check - Gui anh chup gan nhat cua cac camera\n\n"
-            "Ban cung co the nhan tin tieng Viet tu nhien (vd: 'Cong co ai khong?', 'Hom nay co gi la khong?')."
+            "HomeGuard AI - Quản gia AI\n"
+            "/status - Xem chế độ nhà & trạng thái camera\n"
+            "/home - Chuyển chế độ Ở nhà (tắt báo động)\n"
+            "/away - Chuyển chế độ Vắng nhà\n"
+            "/night - Chuyển chế độ Ngủ đêm\n"
+            "/check - Gửi ảnh chụp gần nhất của các camera\n"
+            "/digest - Xem báo cáo tổng hợp trong ngày ngay\n"
+            "/help - Hiển thị hướng dẫn này\n\n"
+            "Nhắn tin tiếng Việt tự nhiên để hỏi tình hình nhà (vd: 'Cổng có ai không?', 'Hôm nay có gì lạ không?')."
         )
+
+    async def _cmd_digest(self, update: Update, _context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self._is_authorized(update) or update.message is None:
+            return
+        from app.services.scheduler_service import build_daily_digest_text
+
+        with db_session() as db:
+            text = build_daily_digest_text(db)
+        await update.message.reply_text(text)
 
     async def _cmd_status(self, update: Update, _context: ContextTypes.DEFAULT_TYPE) -> None:
         if not self._is_authorized(update) or update.message is None:
@@ -88,10 +97,10 @@ class TelegramBotService:
             state = db.query(SystemState).filter(SystemState.id == 1).first()
             mode = state.house_mode if state else "unknown"
             cameras = db.query(Camera).order_by(Camera.created_at.asc()).all()
-            lines = [f"Che do nha hien tai: {mode.upper()}", f"Tong so camera: {len(cameras)}"]
+            lines = [f"Chế độ nhà hiện tại: {mode.upper()}", f"Tổng số camera: {len(cameras)}"]
 
             for cam in cameras:
-                active_lbl = "BAT" if cam.is_active else "TAT"
+                active_lbl = "BẬT" if cam.is_active else "TẮT"
                 conn_lbl = "OFFLINE" if cam.is_offline else "ONLINE"
                 snooze_lbl = ""
                 if cam.snoozed_until is not None:
@@ -101,11 +110,11 @@ class TelegramBotService:
                         else cam.snoozed_until
                     )
                     if sz > now:
-                        snooze_lbl = f" | SNOOZE den {self._fmt_local(sz)}"
+                        snooze_lbl = f" | SNOOZE đến {self._fmt_local(sz)}"
                         buttons.append(
                             [
                                 InlineKeyboardButton(
-                                    f"Bat lai cam: {cam.name}",
+                                    f"Bật lại cam: {cam.name}",
                                     callback_data=f"unsnooze:{cam.id}",
                                 )
                             ]
@@ -114,7 +123,7 @@ class TelegramBotService:
                 last_snap = (
                     self._fmt_local(cam.last_snapshot_at)
                     if cam.last_snapshot_at
-                    else "Chua co anh"
+                    else "Chưa có ảnh"
                 )
                 lines.append(
                     f"- {cam.name} ({cam.id}): {active_lbl} | {conn_lbl}{snooze_lbl} | {last_snap}"
@@ -136,7 +145,7 @@ class TelegramBotService:
                 state.house_mode = mode
                 state.updated_by = "telegram"
 
-        await update.message.reply_text(f"Da chuyen che do nha sang: {mode.upper()}")
+        await update.message.reply_text(f"Đã chuyển chế độ nhà sang: {mode.upper()}")
 
     async def _cmd_home(self, update: Update, _context: ContextTypes.DEFAULT_TYPE) -> None:
         await self._set_mode(update, "home")
@@ -159,24 +168,23 @@ class TelegramBotService:
             ]
 
         if not snapshots:
-            await update.message.reply_text("Chua co camera nao duoc dang ky.")
+            await update.message.reply_text("Chưa có camera nào được đăng ký.")
             return
 
         for name, cam_id, snap_path, snap_at in snapshots:
             if snap_path and Path(snap_path).exists():
                 caption = (
                     f"{name} ({cam_id})\n"
-                    f"Thoi gian: {self._fmt_local(snap_at) if snap_at else 'N/A'}"
+                    f"Thời gian: {self._fmt_local(snap_at) if snap_at else 'N/A'}"
                 )
                 with open(snap_path, "rb") as photo_file:
                     await update.message.reply_photo(photo=photo_file, caption=caption)
             else:
-                await update.message.reply_text(f"{name} ({cam_id}): Chua co anh chup nao.")
+                await update.message.reply_text(f"{name} ({cam_id}): Chưa có ảnh chụp nào.")
 
     async def _handle_text_question(
         self, update: Update, _context: ContextTypes.DEFAULT_TYPE
     ) -> None:
-        """F20: Handle natural-language Vietnamese questions from authorized users."""
         if not self._is_authorized(update) or update.message is None or not update.message.text:
             return
 
@@ -213,13 +221,12 @@ class TelegramBotService:
             await update.message.reply_text(reply.answer_vi, reply_markup=keyboard)
 
     async def _handle_callback(self, update: Update, _context: ContextTypes.DEFAULT_TYPE) -> None:
-        """Handle InlineKeyboard button presses (snooze, ack, unsnooze, setmode, cancel)."""
         query = update.callback_query
         if query is None:
             return
 
         if not self._is_authorized(update):
-            await query.answer("Ban khong co quyen thuc hien thao tac nay.", show_alert=True)
+            await query.answer("Bạn không có quyền thực hiện thao tác này.", show_alert=True)
             return
 
         data = query.data or ""
@@ -236,13 +243,13 @@ class TelegramBotService:
                 if cam is not None:
                     cam.snoozed_until = snooze_until
             until_str = self._fmt_local(snooze_until)
-            await query.answer(f"Da tam tat canh bao cam den {until_str}")
+            await query.answer(f"Đã tạm tắt cảnh báo cam đến {until_str}")
             orig_caption = query.message.caption or ""
-            new_caption = f"{orig_caption}\n\n[TAM TAT] Da tat canh bao den {until_str}"
+            new_caption = f"{orig_caption}\n\n[TẠM TẮT] Đến {until_str}"
             await query.edit_message_caption(
-                caption=new_caption,
+                caption=new_caption[:1024],
                 reply_markup=InlineKeyboardMarkup(
-                    [[InlineKeyboardButton("Bat lai cam ngay", callback_data=f"unsnooze:{camera_id}")]]
+                    [[InlineKeyboardButton("Bật lại cam ngay", callback_data=f"unsnooze:{camera_id}")]]
                 ),
             )
             return
@@ -251,7 +258,7 @@ class TelegramBotService:
             try:
                 event_id = int(parts[1])
             except ValueError:
-                await query.answer("Event ID khong hop le.")
+                await query.answer("Event ID không hợp lệ.")
                 return
             with db_session() as db:
                 ev = db.query(Event).filter(Event.id == event_id).first()
@@ -259,10 +266,48 @@ class TelegramBotService:
                     ev.acknowledged = True
                     ev.acknowledged_at = now
                     ev.acknowledged_by = f"telegram:{user_id}"
-            await query.answer("Da xac nhan an toan!")
+            await query.answer("Đã xác nhận an toàn!")
             orig_caption = query.message.caption or ""
-            new_caption = f"{orig_caption}\n\n[DA XEM] Xac nhan an toan luc {self._fmt_local(now)}"
-            await query.edit_message_caption(caption=new_caption, reply_markup=None)
+            new_caption = f"{orig_caption}\n\n[ĐÃ XEM] Lúc {self._fmt_local(now)}"
+            await query.edit_message_caption(caption=new_caption[:1024], reply_markup=None)
+            return
+
+        if action == "fp" and len(parts) >= 2:
+            try:
+                event_id = int(parts[1])
+            except ValueError:
+                await query.answer("Event ID không hợp lệ.")
+                return
+            with db_session() as db:
+                ev = db.query(Event).filter(Event.id == event_id).first()
+                if ev is not None:
+                    ev.is_false_positive = True
+                    ev.acknowledged = True
+                    ev.acknowledged_at = now
+                    ev.acknowledged_by = f"telegram:{user_id}"
+            await query.answer("Đã đánh dấu Báo nhầm!")
+            orig_caption = query.message.caption or ""
+            new_caption = f"{orig_caption}\n\n[BÁO NHẦM] Đã ghi nhận phản hồi lúc {self._fmt_local(now)}"
+            await query.edit_message_caption(caption=new_caption[:1024], reply_markup=None)
+            return
+
+        if action == "star" and len(parts) >= 2:
+            try:
+                event_id = int(parts[1])
+            except ValueError:
+                await query.answer("Event ID không hợp lệ.")
+                return
+            with db_session() as db:
+                ev = db.query(Event).filter(Event.id == event_id).first()
+                if ev is not None:
+                    ev.is_starred = True
+            await query.answer("Đã lưu bằng chứng quan trọng (miễn tự xóa)!")
+            orig_caption = query.message.caption or ""
+            new_caption = f"{orig_caption}\n\n[⭐ ĐÃ LƯU BẰNG CHỨNG]"
+            await query.edit_message_caption(
+                caption=new_caption[:1024],
+                reply_markup=query.message.reply_markup,
+            )
             return
 
         if action == "unsnooze" and len(parts) >= 2:
@@ -271,15 +316,15 @@ class TelegramBotService:
                 cam = db.query(Camera).filter(Camera.id == camera_id).first()
                 if cam is not None:
                     cam.snoozed_until = None
-            await query.answer("Da bat lai canh bao camera!")
+            await query.answer("Đã bật lại cảnh báo camera!")
             if query.message and query.message.caption:
                 await query.edit_message_caption(
-                    caption=f"{query.message.caption}\n[DA BAT LAI CANH BAO]",
+                    caption=f"{query.message.caption}\n[ĐÃ BẬT LẠI CẢNH BÁO]"[:1024],
                     reply_markup=None,
                 )
             elif query.message and query.message.text:
                 await query.edit_message_text(
-                    text=f"{query.message.text}\n\n[DA BAT LAI CAM {camera_id}]",
+                    text=f"{query.message.text}\n\n[ĐÃ BẬT LẠI CAM {camera_id}]",
                     reply_markup=None,
                 )
             return
@@ -291,24 +336,23 @@ class TelegramBotService:
                 if state is not None:
                     state.house_mode = target_mode
                     state.updated_by = f"telegram:{user_id}"
-            await query.answer(f"Da chuyen che do sang {target_mode.upper()}")
+            await query.answer(f"Đã chuyển chế độ sang {target_mode.upper()}")
             if query.message and query.message.text:
                 await query.edit_message_text(
-                    text=f"Da xac nhan: chuyen che do nha sang {target_mode.upper()}.",
+                    text=f"Đã xác nhận: chuyển chế độ nhà sang {target_mode.upper()}.",
                     reply_markup=None,
                 )
             return
 
         if action == "cancel_action":
-            await query.answer("Da huy thao tac.")
+            await query.answer("Đã hủy thao tác.")
             if query.message and query.message.text:
-                await query.edit_message_text(text="Da huy thao tac.", reply_markup=None)
+                await query.edit_message_text(text="Đã hủy thao tác.", reply_markup=None)
             return
 
-        await query.answer("Lenh khong duoc ho tro.")
+        await query.answer("Lệnh không được hỗ trợ.")
 
     async def start(self) -> None:
-        """Initialize and start polling if TELEGRAM_BOT_TOKEN is configured."""
         self._loop = asyncio.get_running_loop()
         if not self.is_configured:
             logger.info(
@@ -325,6 +369,7 @@ class TelegramBotService:
             app.add_handler(CommandHandler("away", self._cmd_away))
             app.add_handler(CommandHandler("night", self._cmd_night))
             app.add_handler(CommandHandler("check", self._cmd_check))
+            app.add_handler(CommandHandler("digest", self._cmd_digest))
             app.add_handler(CallbackQueryHandler(self._handle_callback))
             app.add_handler(
                 MessageHandler(filters.TEXT & ~filters.COMMAND, self._handle_text_question)
@@ -344,7 +389,6 @@ class TelegramBotService:
             self._started = False
 
     async def stop(self) -> None:
-        """Gracefully shut down the Telegram bot."""
         if not self._started or self._app is None:
             return
         try:
@@ -360,7 +404,6 @@ class TelegramBotService:
             self._app = None
 
     async def send_text(self, text: str) -> bool:
-        """Send a plain text notification to all allowed chats."""
         if not self._started or self._app is None:
             logger.info("[CONSOLE NOTIFY] %s", text.replace("\n", " | "))
             return False
@@ -379,7 +422,6 @@ class TelegramBotService:
         return sent_any
 
     def send_text_sync(self, text: str) -> bool:
-        """Thread-safe wrapper to send a plain text notification."""
         if self._loop is None or not self._started:
             logger.info("[CONSOLE NOTIFY] %s", text.replace("\n", " | "))
             return False
@@ -404,19 +446,29 @@ class TelegramBotService:
         ai_description: str = "",
         is_fall_alert: bool = False,
         fall_reason: str = "",
+        suspicious_flags: Optional[List[str]] = None,
     ) -> bool:
-        """Send an annotated snapshot alert with F10/F11 details and InlineKeyboard buttons."""
+        flags = suspicious_flags or []
+        lines: List[str] = []
+
+        if house_mode in {"away", "night"} and "face_concealed" in flags:
+            lines.append("⚠️ *PHÁT HIỆN CHE KÍN MẶT / KHẢ NGHI*")
+
         header = (
             f"⚠️ CẢNH BÁO NGHI VẤN TÉ NGÃ (#{event_id})"
             if is_fall_alert
             else f"[{alert_level}] HomeGuard AI Alert (#{event_id})"
         )
-        lines = [
-            header,
-            f"Camera: {camera_name} ({camera_id})",
-            f"Chế độ nhà: {house_mode.upper()} | Số người: {person_count}",
-            f"Thời gian: {self._fmt_local(timestamp)}",
-        ]
+        lines.extend(
+            [
+                header,
+                f"Camera: {camera_name} ({camera_id})",
+                f"Chế độ nhà: {house_mode.upper()} | Số người: {person_count}",
+                f"Thời gian: {self._fmt_local(timestamp)}",
+            ]
+        )
+        if flags:
+            lines.append(f"Cờ nghi vấn: {', '.join(flags)}")
         if is_fall_alert and fall_reason:
             lines.append(f"Lý do té ngã: {fall_reason}")
         if ai_description:
@@ -440,15 +492,15 @@ class TelegramBotService:
             keyboard = InlineKeyboardMarkup(
                 [
                     [
+                        InlineKeyboardButton("Đã xem", callback_data=f"ack:{event_id}"),
                         InlineKeyboardButton(
-                            "Tam tat cam 15p",
-                            callback_data=f"snooze:{camera_id}:{event_id}",
+                            "Tạm tắt 15p", callback_data=f"snooze:{camera_id}:{event_id}"
                         ),
-                        InlineKeyboardButton(
-                            "Xac nhan an toan",
-                            callback_data=f"ack:{event_id}",
-                        ),
-                    ]
+                    ],
+                    [
+                        InlineKeyboardButton("Báo nhầm", callback_data=f"fp:{event_id}"),
+                        InlineKeyboardButton("Lưu bằng chứng", callback_data=f"star:{event_id}"),
+                    ],
                 ]
             )
 
@@ -481,17 +533,18 @@ class TelegramBotService:
         ai_description: str = "",
         is_fall_alert: bool = False,
         fall_reason: str = "",
+        suspicious_flags: Optional[List[str]] = None,
     ) -> bool:
-        """Thread-safe wrapper for sending Telegram alerts from sync workers."""
         if self._loop is None or not self._started:
             logger.info(
-                "[CONSOLE ALERT] [%s] event=#%d camera=%s (%s) persons=%d fall=%s ai=%s",
+                "[CONSOLE ALERT] [%s] event=#%d camera=%s (%s) persons=%d fall=%s flags=%s ai=%s",
                 alert_level,
                 event_id,
                 camera_name,
                 camera_id,
                 person_count,
                 is_fall_alert,
+                suspicious_flags or [],
                 ai_description or notes,
             )
             return False
@@ -510,6 +563,7 @@ class TelegramBotService:
                 ai_description=ai_description,
                 is_fall_alert=is_fall_alert,
                 fall_reason=fall_reason,
+                suspicious_flags=suspicious_flags,
             ),
             self._loop,
         )
@@ -522,5 +576,4 @@ class TelegramBotService:
 
 @lru_cache
 def get_telegram_service() -> TelegramBotService:
-    """Return singleton TelegramBotService instance."""
     return TelegramBotService()

@@ -1,6 +1,7 @@
-"""SQLite database engine, session management, and safe Phase 2 + Phase 3 migration."""
+"""SQLite database engine, session management, and safe Phase 2-4 migration."""
 
 import logging
+import secrets
 from contextlib import contextmanager
 from typing import Dict, Generator
 
@@ -64,7 +65,7 @@ def db_session() -> Generator[Session, None, None]:
 
 
 def _migrate_sqlite_columns() -> None:
-    """Safely add Phase 2 & Phase 3 columns to existing SQLite tables via PRAGMA table_info."""
+    """Safely add Phase 2, 3, and 4 columns to existing SQLite tables."""
     if not settings.database_url.startswith("sqlite"):
         return
 
@@ -77,6 +78,9 @@ def _migrate_sqlite_columns() -> None:
             "vision_enable_on_yellow": "BOOLEAN NOT NULL DEFAULT 0",
             "vision_daily_date": "VARCHAR(16)",
             "vision_daily_calls": "INTEGER NOT NULL DEFAULT 0",
+            "daily_digest_enabled": "BOOLEAN NOT NULL DEFAULT 1",
+            "daily_digest_time": "VARCHAR(8) NOT NULL DEFAULT '21:00'",
+            "last_digest_date": "VARCHAR(16)",
         },
         "cameras": {
             "roi_polygons_json": "TEXT NOT NULL DEFAULT '[]'",
@@ -89,6 +93,7 @@ def _migrate_sqlite_columns() -> None:
             "fall_detection_enabled": "BOOLEAN NOT NULL DEFAULT 0",
             "last_fall_alert_at": "DATETIME",
             "last_vision_call_at": "DATETIME",
+            "ingest_token": "VARCHAR(128)",
         },
         "events": {
             "matched_faces_json": "TEXT NOT NULL DEFAULT '[]'",
@@ -103,6 +108,11 @@ def _migrate_sqlite_columns() -> None:
             "vision_provider": "VARCHAR(32)",
             "vision_model": "VARCHAR(120)",
             "vision_latency_ms": "INTEGER",
+            "is_starred": "BOOLEAN NOT NULL DEFAULT 0",
+            "is_false_positive": "BOOLEAN NOT NULL DEFAULT 0",
+            "suspicious_flags_json": "TEXT NOT NULL DEFAULT '[]'",
+            "burst_group_id": "VARCHAR(64)",
+            "burst_frames_json": "TEXT NOT NULL DEFAULT '[]'",
         },
     }
 
@@ -119,8 +129,9 @@ def _migrate_sqlite_columns() -> None:
 
 
 def init_db() -> None:
-    """Create all tables, run safe column migrations, and ensure default system state."""
+    """Create all tables, run safe column migrations, backfill tokens, and bootstrap state."""
     from app import models  # noqa: F401
+    from app.services.auth_service import hash_password
 
     Base.metadata.create_all(bind=engine)
     _migrate_sqlite_columns()
@@ -137,6 +148,34 @@ def init_db() -> None:
                     vision_provider=settings.vision_llm_provider,
                     vision_model=settings.vision_llm_model,
                     vision_enable_on_yellow=settings.vision_enable_on_yellow,
+                    daily_digest_enabled=settings.daily_digest_enabled,
+                    daily_digest_time=settings.daily_digest_time,
                     updated_by="system",
                 )
             )
+
+        # Backfill ingest_token for existing Phase 1-3 cameras
+        cameras_without_token = (
+            db.query(models.Camera)
+            .filter(
+                (models.Camera.ingest_token.is_(None)) | (models.Camera.ingest_token == "")
+            )
+            .all()
+        )
+        for cam in cameras_without_token:
+            cam.ingest_token = secrets.token_urlsafe(24)
+            db.add(cam)
+
+        # Optional ADMIN_PASSWORD bootstrap when users table is empty
+        if settings.admin_password.strip():
+            user_count = db.query(models.User).count()
+            if user_count == 0:
+                db.add(
+                    models.User(
+                        username="admin",
+                        password_hash=hash_password(settings.admin_password.strip()),
+                        role="admin",
+                        is_active=True,
+                    )
+                )
+                logger.info("Bootstrapped initial 'admin' user from ADMIN_PASSWORD.")

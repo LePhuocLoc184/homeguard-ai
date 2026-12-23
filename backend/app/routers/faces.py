@@ -1,4 +1,4 @@
-"""F08/F09/F22: Known faces directory and multi-sample enrollment endpoints."""
+"""F08/F09/F22: Known faces directory and multi-sample enrollment endpoints (RBAC protected)."""
 
 import json
 import uuid
@@ -7,19 +7,25 @@ from typing import List
 
 import cv2
 import numpy as np
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
 from sqlalchemy.orm import Session
 
 from app.ai_pipeline.face_recognizer import get_face_engine
 from app.config import get_settings
 from app.database import get_db
-from app.models import FaceEmbedding, KnownFace
+from app.models import FaceEmbedding, KnownFace, User
 from app.schemas import (
     FaceEmbeddingResponse,
     FaceTrustLevel,
     KnownFaceCreate,
     KnownFaceResponse,
     KnownFaceUpdate,
+)
+from app.services.auth_service import (
+    get_client_ip,
+    record_audit,
+    require_admin,
+    require_auth,
 )
 from app.services.camera_service import to_storage_url
 
@@ -57,17 +63,21 @@ def _to_face_response(kf: KnownFace) -> KnownFaceResponse:
 
 
 @router.get("", response_model=List[KnownFaceResponse])
-def list_faces(db: Session = Depends(get_db)) -> List[KnownFaceResponse]:
-    """List all enrolled people and their face sample counts."""
+def list_faces(
+    _user: User = Depends(require_auth),
+    db: Session = Depends(get_db),
+) -> List[KnownFaceResponse]:
     faces = db.query(KnownFace).order_by(KnownFace.created_at.desc()).all()
     return [_to_face_response(kf) for kf in faces]
 
 
 @router.post("", response_model=KnownFaceResponse, status_code=status.HTTP_201_CREATED)
 def create_face(
-    payload: KnownFaceCreate, db: Session = Depends(get_db)
+    payload: KnownFaceCreate,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
 ) -> KnownFaceResponse:
-    """Create a new person profile in the face directory."""
     kf = KnownFace(
         name=payload.name,
         trust_level=payload.trust_level.value,
@@ -78,6 +88,16 @@ def create_face(
         notify_on_green=payload.notify_on_green,
     )
     db.add(kf)
+    db.flush()
+    record_audit(
+        db,
+        action="create_face",
+        username=admin.username,
+        role=admin.role,
+        target=kf.name,
+        ip_address=get_client_ip(request),
+        detail=f"trust={kf.trust_level}",
+    )
     db.commit()
     db.refresh(kf)
     return _to_face_response(kf)
@@ -85,9 +105,12 @@ def create_face(
 
 @router.patch("/{face_id}", response_model=KnownFaceResponse)
 def update_face(
-    face_id: int, payload: KnownFaceUpdate, db: Session = Depends(get_db)
+    face_id: int,
+    payload: KnownFaceUpdate,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
 ) -> KnownFaceResponse:
-    """Update trust level or allowed schedule of a person."""
     kf = db.query(KnownFace).filter(KnownFace.id == face_id).first()
     if kf is None:
         raise HTTPException(
@@ -104,14 +127,27 @@ def update_face(
             setattr(kf, field, data[field])
 
     db.add(kf)
+    record_audit(
+        db,
+        action="update_face",
+        username=admin.username,
+        role=admin.role,
+        target=kf.name,
+        ip_address=get_client_ip(request),
+        detail=", ".join(data.keys()),
+    )
     db.commit()
     db.refresh(kf)
     return _to_face_response(kf)
 
 
 @router.delete("/{face_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_face(face_id: int, db: Session = Depends(get_db)) -> None:
-    """Delete a person profile and all stored sample thumbnails."""
+def delete_face(
+    face_id: int,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> None:
     kf = db.query(KnownFace).filter(KnownFace.id == face_id).first()
     if kf is None:
         raise HTTPException(
@@ -120,6 +156,14 @@ def delete_face(face_id: int, db: Session = Depends(get_db)) -> None:
     for emb in kf.embeddings:
         if emb.sample_image_path:
             Path(emb.sample_image_path).unlink(missing_ok=True)
+    record_audit(
+        db,
+        action="delete_face",
+        username=admin.username,
+        role=admin.role,
+        target=kf.name,
+        ip_address=get_client_ip(request),
+    )
     db.delete(kf)
     db.commit()
 
@@ -127,10 +171,11 @@ def delete_face(face_id: int, db: Session = Depends(get_db)) -> None:
 @router.post("/{face_id}/samples", response_model=KnownFaceResponse)
 async def upload_face_samples(
     face_id: int,
+    request: Request,
     files: List[UploadFile] = File(...),
+    admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> KnownFaceResponse:
-    """Enroll one or more face sample photos for a person using YuNet + SFace."""
     kf = db.query(KnownFace).filter(KnownFace.id == face_id).first()
     if kf is None:
         raise HTTPException(
@@ -173,6 +218,15 @@ async def upload_face_samples(
             )
         )
 
+    record_audit(
+        db,
+        action="upload_face_samples",
+        username=admin.username,
+        role=admin.role,
+        target=kf.name,
+        ip_address=get_client_ip(request),
+        detail=f"samples={len(files)}",
+    )
     db.commit()
     db.refresh(kf)
     return _to_face_response(kf)
@@ -180,9 +234,11 @@ async def upload_face_samples(
 
 @router.delete("/{face_id}/samples/{sample_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_face_sample(
-    face_id: int, sample_id: int, db: Session = Depends(get_db)
+    face_id: int,
+    sample_id: int,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
 ) -> None:
-    """Delete a single face embedding sample."""
     emb = (
         db.query(FaceEmbedding)
         .filter(FaceEmbedding.id == sample_id, FaceEmbedding.face_id == face_id)

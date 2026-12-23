@@ -1,5 +1,6 @@
-"""Application configuration loaded from environment variables."""
+"""Application configuration loaded from environment variables (Phase 1-4)."""
 
+import secrets
 from functools import lru_cache
 from pathlib import Path
 from typing import List
@@ -17,13 +18,26 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    # Server
+    # Server & Environment
     app_name: str = "HomeGuard AI"
+    app_env: str = "development"  # development | production
     app_host: str = "0.0.0.0"
     app_port: int = 8000
     public_base_url: str = "http://localhost:8000"
     log_level: str = "INFO"
     timezone: str = "Asia/Ho_Chi_Minh"
+
+    # Phase 4 Security & Hardening
+    auth_secret_key: str = ""
+    admin_password: str = ""
+    cookie_secure: bool = False
+    session_ttl_hours: int = 168
+    allowed_origins: str = "http://localhost:5173,http://localhost:8000"
+    require_camera_token: bool = False
+    max_upload_mb: int = 8
+    max_image_pixels: int = 25_000_000
+    ftp_max_failed_attempts: int = 5
+    ftp_block_seconds: int = 600
 
     # Storage & Database (relative paths by default)
     database_url: str = "sqlite:///./data/homeguard.db"
@@ -57,6 +71,11 @@ class Settings(BaseSettings):
     fall_cooldown_seconds: int = 120
     snapshot_stale_minutes: int = 10
 
+    # Phase 4 Operations: Burst Grouping & Daily Digest
+    burst_window_seconds: int = 8
+    daily_digest_enabled: bool = True
+    daily_digest_time: str = "21:00"
+
     # Rule Engine, Retention, Scheduler & Health Check
     default_house_mode: str = "away"
     alert_cooldown_seconds: int = 60
@@ -79,6 +98,14 @@ class Settings(BaseSettings):
     allowed_chat_ids: str = Field(default="")
 
     @property
+    def is_production(self) -> bool:
+        return self.app_env.strip().lower() == "production"
+
+    @property
+    def allowed_origin_list(self) -> List[str]:
+        return [o.strip() for o in self.allowed_origins.split(",") if o.strip()]
+
+    @property
     def allowed_chat_id_list(self) -> List[int]:
         """Parse comma-separated Telegram chat IDs into a list of integers."""
         ids: List[int] = []
@@ -93,6 +120,21 @@ class Settings(BaseSettings):
         return ids
 
     @property
+    def effective_auth_secret(self) -> str:
+        """Return AUTH_SECRET_KEY or persist a strong random key in ./data/.auth_secret."""
+        if self.auth_secret_key.strip():
+            return self.auth_secret_key.strip()
+        secret_file = Path("./data/.auth_secret")
+        if secret_file.exists():
+            val = secret_file.read_text(encoding="utf-8").strip()
+            if val:
+                return val
+        Path("./data").mkdir(parents=True, exist_ok=True)
+        generated = secrets.token_urlsafe(48)
+        secret_file.write_text(generated, encoding="utf-8")
+        return generated
+
+    @property
     def masked_vision_api_key(self) -> str:
         """Return a masked representation of VISION_LLM_API_KEY for UI display."""
         key = self.vision_llm_api_key.strip()
@@ -104,22 +146,18 @@ class Settings(BaseSettings):
 
     @property
     def snapshots_dir(self) -> Path:
-        """Directory storing raw and annotated snapshots."""
         return self.storage_dir / "snapshots"
 
     @property
     def faces_dir(self) -> Path:
-        """Directory storing face sample thumbnails."""
         return self.storage_dir / "faces"
 
     @property
     def yunet_model_path(self) -> Path:
-        """Path to YuNet ONNX face detection model."""
         return self.models_dir / "face_detection_yunet_2023mar.onnx"
 
     @property
     def sface_model_path(self) -> Path:
-        """Path to SFace ONNX face recognition model."""
         return self.models_dir / "face_recognition_sface_2021dec.onnx"
 
     def ensure_directories(self) -> None:

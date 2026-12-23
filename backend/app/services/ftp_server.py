@@ -1,9 +1,11 @@
-"""Embedded FTP server (pyftpdlib) backed by SQLite camera credentials."""
+"""Embedded FTP server (pyftpdlib) backed by SQLite camera credentials + IP brute-force guard."""
 
 import logging
 import threading
+import time
+from collections import defaultdict
 from pathlib import Path
-from typing import Optional
+from typing import Dict, List, Optional
 
 from pyftpdlib.authorizers import AuthenticationFailed, DummyAuthorizer
 from pyftpdlib.handlers import FTPHandler
@@ -15,6 +17,50 @@ from app.models import Camera
 from app.services.ingestion_service import ALLOWED_EXTENSIONS, process_snapshot_file
 
 logger = logging.getLogger(__name__)
+
+
+class _FTPBruteForceGuard:
+    """Temporarily blocks IPs with excessive failed FTP logins."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._failures: Dict[str, List[float]] = defaultdict(list)
+        self._blocked_until: Dict[str, float] = {}
+
+    def is_blocked(self, ip: str) -> bool:
+        now = time.time()
+        with self._lock:
+            until = self._blocked_until.get(ip, 0.0)
+            if until > now:
+                return True
+            if ip in self._blocked_until:
+                del self._blocked_until[ip]
+            return False
+
+    def record_failure(self, ip: str) -> None:
+        settings = get_settings()
+        now = time.time()
+        window = settings.ftp_block_seconds
+        with self._lock:
+            attempts = [ts for ts in self._failures[ip] if ts > (now - window)]
+            attempts.append(now)
+            self._failures[ip] = attempts
+            if len(attempts) >= settings.ftp_max_failed_attempts:
+                self._blocked_until[ip] = now + settings.ftp_block_seconds
+                self._failures[ip].clear()
+                logger.warning(
+                    "FTP brute-force protection blocked IP %s for %ds",
+                    ip,
+                    settings.ftp_block_seconds,
+                )
+
+    def reset(self, ip: str) -> None:
+        with self._lock:
+            self._failures.pop(ip, None)
+            self._blocked_until.pop(ip, None)
+
+
+_ftp_guard = _FTPBruteForceGuard()
 
 
 class SQLiteCameraAuthorizer(DummyAuthorizer):
@@ -29,14 +75,20 @@ class SQLiteCameraAuthorizer(DummyAuthorizer):
             cam = db.query(Camera).filter(Camera.ftp_username == username).first()
             if cam is None:
                 return None
-            # Detach needed attributes before session closes
             db.expunge(cam)
             return cam
 
     def validate_authentication(self, username: str, password: str, handler) -> None:
+        ip = getattr(handler, "remote_ip", "unknown")
+        if _ftp_guard.is_blocked(ip):
+            raise AuthenticationFailed("Too many failed attempts. Temporarily blocked.")
+
         cam = self._find_camera(username)
         if cam is None or cam.ftp_password != password:
+            _ftp_guard.record_failure(ip)
             raise AuthenticationFailed("Invalid FTP username or password.")
+
+        _ftp_guard.reset(ip)
 
     def has_user(self, username: str) -> bool:
         return self._find_camera(username) is not None
@@ -55,7 +107,6 @@ class SQLiteCameraAuthorizer(DummyAuthorizer):
         return "Goodbye."
 
     def get_perms(self, username: str) -> str:
-        # e=change dir, l=list, r=retrieve, w=write, m=mkdir, d=delete, f=rename
         return "elradfmw"
 
     def has_perm(self, username: str, perm: str, path: str | None = None) -> bool:
@@ -69,6 +120,7 @@ class HomeGuardFTPHandler(FTPHandler):
         file_path = Path(file)
         if file_path.suffix.lower() not in ALLOWED_EXTENSIONS:
             logger.debug("Ignoring non-image FTP upload: %s", file_path)
+            file_path.unlink(missing_ok=True)
             return
 
         camera_id = file_path.parent.name

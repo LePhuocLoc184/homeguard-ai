@@ -1,4 +1,4 @@
-"""SQLAlchemy ORM models for HomeGuard AI (Phase 1 + Phase 2 + Phase 3)."""
+"""SQLAlchemy ORM models for HomeGuard AI (Phase 1-4)."""
 
 from datetime import datetime, timezone
 from typing import List, Optional
@@ -14,8 +14,45 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+class User(Base):
+    """Dashboard user account with scrypt password hash and role (admin | viewer)."""
+
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    username: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    password_hash: Mapped[str] = mapped_column(String(256), nullable=False)
+    role: Mapped[str] = mapped_column(String(16), nullable=False, default="viewer")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    token_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    last_login_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class AuditLog(Base):
+    """Security and administrative audit trail."""
+
+    __tablename__ = "audit_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False, index=True
+    )
+    username: Mapped[str] = mapped_column(String(64), nullable=False, default="anonymous")
+    role: Mapped[str] = mapped_column(String(16), nullable=False, default="")
+    action: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    target: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    ip_address: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    detail: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    success: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
 class SystemState(Base):
-    """Singleton row storing global house mode, Phase 2 & Phase 3 settings/quota."""
+    """Singleton row storing global house mode, AI settings, quota, and daily digest."""
 
     __tablename__ = "system_state"
 
@@ -35,6 +72,11 @@ class SystemState(Base):
     vision_daily_date: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
     vision_daily_calls: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
+    # Phase 4: Daily Digest
+    daily_digest_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    daily_digest_time: Mapped[str] = mapped_column(String(8), nullable=False, default="21:00")
+    last_digest_date: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )
@@ -51,6 +93,7 @@ class Camera(Base):
     location: Mapped[str] = mapped_column(String(120), nullable=False, default="")
     ftp_username: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     ftp_password: Mapped[str] = mapped_column(String(128), nullable=False)
+    ingest_token: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     confidence_threshold: Mapped[float] = mapped_column(Float, default=0.45, nullable=False)
     cooldown_seconds: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
@@ -135,6 +178,15 @@ class Event(Base):
     vision_provider: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
     vision_model: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     vision_latency_ms: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+
+    # Phase 4: Starred, False Positive, Suspicious Flags & Burst Grouping
+    is_starred: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
+    is_false_positive: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False, index=True
+    )
+    suspicious_flags_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    burst_group_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
+    burst_frames_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
 
     source: Mapped[str] = mapped_column(String(20), default="http", nullable=False)
     notes: Mapped[str] = mapped_column(Text, default="", nullable=False)

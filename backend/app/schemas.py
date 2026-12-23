@@ -1,4 +1,4 @@
-"""Pydantic schemas for API request/response validation (Phase 1 + Phase 2 + Phase 3)."""
+"""Pydantic schemas for API request/response validation (Phase 1-4)."""
 
 from datetime import datetime
 from enum import Enum
@@ -8,61 +8,119 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class HouseMode(str, Enum):
-    """Supported house security modes."""
-
     HOME = "home"
     AWAY = "away"
     NIGHT = "night"
 
 
 class AlertLevel(str, Enum):
-    """Severity levels for detection events."""
-
     GREEN = "GREEN"
     YELLOW = "YELLOW"
     RED = "RED"
 
 
 class FaceTrustLevel(str, Enum):
-    """Trust levels for known faces."""
-
     GREEN = "GREEN"
     YELLOW = "YELLOW"
 
 
-class ROIPolygon(BaseModel):
-    """Normalized polygon zone (0.0 -> 1.0 coordinates)."""
+class UserRole(str, Enum):
+    ADMIN = "admin"
+    VIEWER = "viewer"
 
+
+# --- Phase 4: Auth & Users ---
+
+class UserResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    username: str
+    role: UserRole
+    is_active: bool
+    created_at: datetime
+    last_login_at: Optional[datetime] = None
+
+
+class AuthStatusResponse(BaseModel):
+    needs_setup: bool
+    authenticated: bool
+    user: Optional[UserResponse] = None
+
+
+class SetupAdminRequest(BaseModel):
+    username: str = Field(default="admin", min_length=3, max_length=64, pattern=r"^[a-zA-Z0-9_.-]+$")
+    password: str = Field(..., min_length=8, max_length=128)
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=64)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+
+class UserCreateRequest(BaseModel):
+    username: str = Field(..., min_length=3, max_length=64, pattern=r"^[a-zA-Z0-9_.-]+$")
+    password: str = Field(..., min_length=8, max_length=128)
+    role: UserRole = UserRole.VIEWER
+
+
+class UserUpdateRequest(BaseModel):
+    is_active: Optional[bool] = None
+    role: Optional[UserRole] = None
+    reset_password: Optional[str] = Field(default=None, min_length=8, max_length=128)
+
+
+class AuditLogResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    created_at: datetime
+    username: str
+    role: str
+    action: str
+    target: str
+    ip_address: str
+    detail: str
+    success: bool
+
+
+class AuditLogListResponse(BaseModel):
+    total: int
+    items: List[AuditLogResponse]
+
+
+# --- ROI & System ---
+
+class ROIPolygon(BaseModel):
     name: str = Field(default="Vùng cấm", max_length=64)
     points: List[List[float]] = Field(..., min_length=3)
 
 
 class ROIConfigUpdate(BaseModel):
-    """Payload to replace ROI polygons for a camera."""
-
     polygons: List[ROIPolygon] = Field(default_factory=list)
 
 
 class SystemModeUpdate(BaseModel):
-    """Payload to update the current house mode."""
-
     house_mode: HouseMode
     updated_by: str = Field(default="dashboard", max_length=64)
 
 
 class SystemSettingsUpdate(BaseModel):
-    """Payload to update global Phase 2 & Phase 3 settings."""
-
     face_match_threshold: Optional[float] = Field(default=None, ge=0.1, le=0.95)
     schedule_notify_telegram: Optional[bool] = None
     vision_provider: Optional[str] = Field(default=None, pattern=r"^(mock|gemini|openai_compatible)$")
     vision_model: Optional[str] = Field(default=None, min_length=1, max_length=120)
     vision_enable_on_yellow: Optional[bool] = None
+    daily_digest_enabled: Optional[bool] = None
+    daily_digest_time: Optional[str] = Field(default=None, pattern=r"^\d{2}:\d{2}$")
 
 
 class SystemStatusResponse(BaseModel):
-    """Current system status including house mode, camera counts, and AI model status."""
-
     house_mode: HouseMode
     updated_at: datetime
     updated_by: str
@@ -76,7 +134,6 @@ class SystemStatusResponse(BaseModel):
     face_models_ready: bool
     face_match_threshold: float
     schedule_notify_telegram: bool
-    # Phase 3 Vision LLM status (never exposes raw API key)
     vision_provider: str
     vision_model: str
     vision_api_key_configured: bool
@@ -84,11 +141,16 @@ class SystemStatusResponse(BaseModel):
     vision_enable_on_yellow: bool
     vision_daily_calls: int
     vision_max_daily_calls: int
+    daily_digest_enabled: bool
+    daily_digest_time: str
+    require_camera_token: bool
+    storage_used_mb: float = 0.0
+    disk_free_gb: float = 0.0
 
+
+# --- Cameras ---
 
 class CameraBase(BaseModel):
-    """Shared camera attributes."""
-
     name: str = Field(..., min_length=1, max_length=120)
     location: str = Field(default="", max_length=120)
     is_active: bool = True
@@ -100,21 +162,16 @@ class CameraBase(BaseModel):
 
 
 class CameraCreate(CameraBase):
-    """Payload for creating a new camera."""
-
     id: Optional[str] = Field(
         default=None,
         max_length=64,
         pattern=r"^[a-zA-Z0-9_-]+$",
-        description="Optional slug ID; auto-generated from name if omitted.",
     )
     ftp_username: Optional[str] = Field(default=None, max_length=64)
     ftp_password: Optional[str] = Field(default=None, min_length=4, max_length=128)
 
 
 class CameraUpdate(BaseModel):
-    """Payload for updating an existing camera."""
-
     name: Optional[str] = Field(default=None, min_length=1, max_length=120)
     location: Optional[str] = Field(default=None, max_length=120)
     ftp_password: Optional[str] = Field(default=None, min_length=4, max_length=128)
@@ -127,24 +184,21 @@ class CameraUpdate(BaseModel):
 
 
 class ConnectionInfo(BaseModel):
-    """FTP and HTTP connection details for configuring a physical camera."""
-
     ftp_host: str
     ftp_port: int
     ftp_username: str
     ftp_password: str
     ftp_directory: str
     http_ingest_url: str
+    ingest_token: str
 
 
 class CameraResponse(CameraBase):
-    """Camera details returned by the API."""
-
     model_config = ConfigDict(from_attributes=True)
 
     id: str
-    ftp_username: str
-    ftp_password: str
+    ftp_username: Optional[str] = None
+    ftp_password: Optional[str] = None
     roi_polygons: List[ROIPolygon] = Field(default_factory=list)
     last_seen_at: Optional[datetime] = None
     is_offline: bool = False
@@ -157,9 +211,9 @@ class CameraResponse(CameraBase):
     connection_info: Optional[ConnectionInfo] = None
 
 
-class EventResponse(BaseModel):
-    """Event record returned by the API."""
+# --- Events & Bulk Actions ---
 
+class EventResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
@@ -185,38 +239,40 @@ class EventResponse(BaseModel):
     vision_provider: Optional[str] = None
     vision_model: Optional[str] = None
     vision_latency_ms: Optional[int] = None
+    is_starred: bool = False
+    is_false_positive: bool = False
+    suspicious_flags: List[str] = Field(default_factory=list)
+    burst_group_id: Optional[str] = None
+    burst_frames: List[Dict[str, Any]] = Field(default_factory=list)
     source: str
     notes: str
 
 
 class EventListResponse(BaseModel):
-    """Paginated list of events."""
-
     total: int
     items: List[EventResponse]
 
 
-class IngestResponse(BaseModel):
-    """Response returned after ingesting and processing a snapshot."""
+class EventBulkRequest(BaseModel):
+    event_ids: List[int] = Field(..., min_length=1, max_length=200)
+    action: str = Field(..., pattern=r"^(ack|star|unstar|false_positive|clear_fp|delete)$")
 
+
+class IngestResponse(BaseModel):
     status: str
     message: str
     event: Optional[EventResponse] = None
 
 
-# --- Phase 2: Known Faces ---
+# --- Faces & Schedules ---
 
 class FaceEmbeddingResponse(BaseModel):
-    """Single enrolled face sample."""
-
     id: int
     sample_image_url: Optional[str] = None
     created_at: datetime
 
 
 class KnownFaceCreate(BaseModel):
-    """Payload for creating a face profile."""
-
     name: str = Field(..., min_length=1, max_length=120)
     trust_level: FaceTrustLevel = FaceTrustLevel.GREEN
     always_allowed: bool = True
@@ -227,8 +283,6 @@ class KnownFaceCreate(BaseModel):
 
 
 class KnownFaceUpdate(BaseModel):
-    """Payload for updating a face profile."""
-
     name: Optional[str] = Field(default=None, min_length=1, max_length=120)
     trust_level: Optional[FaceTrustLevel] = None
     always_allowed: Optional[bool] = None
@@ -239,8 +293,6 @@ class KnownFaceUpdate(BaseModel):
 
 
 class KnownFaceResponse(BaseModel):
-    """KnownFace profile with enrolled sample count and thumbnails."""
-
     id: int
     name: str
     trust_level: FaceTrustLevel
@@ -255,11 +307,7 @@ class KnownFaceResponse(BaseModel):
     updated_at: datetime
 
 
-# --- Phase 2: House Mode Schedules ---
-
 class ScheduleCreate(BaseModel):
-    """Payload for creating an automatic house-mode schedule."""
-
     name: str = Field(..., min_length=1, max_length=120)
     target_mode: HouseMode
     trigger_time: str = Field(..., pattern=r"^\d{2}:\d{2}$")
@@ -268,8 +316,6 @@ class ScheduleCreate(BaseModel):
 
 
 class ScheduleUpdate(BaseModel):
-    """Payload for updating an automatic house-mode schedule."""
-
     name: Optional[str] = Field(default=None, min_length=1, max_length=120)
     target_mode: Optional[HouseMode] = None
     trigger_time: Optional[str] = Field(default=None, pattern=r"^\d{2}:\d{2}$")
@@ -278,8 +324,6 @@ class ScheduleUpdate(BaseModel):
 
 
 class ScheduleResponse(BaseModel):
-    """House mode schedule item."""
-
     id: int
     name: str
     target_mode: HouseMode
@@ -291,19 +335,15 @@ class ScheduleResponse(BaseModel):
     updated_at: datetime
 
 
-# --- Phase 3: "Quản gia AI" Assistant ---
+# --- Assistant ---
 
 class AssistantQueryRequest(BaseModel):
-    """Natural-language Vietnamese question for Quản gia AI."""
-
     question: str = Field(..., min_length=1, max_length=500)
     camera_id: Optional[str] = None
 
 
 class AssistantQueryResponse(BaseModel):
-    """Structured response from Quản gia AI."""
-
     answer_vi: str
-    intent: str  # live_snapshot | event_history | mode_control | general
+    intent: str
     snapshot_urls: List[str] = Field(default_factory=list)
     pending_action: Optional[Dict[str, Any]] = None

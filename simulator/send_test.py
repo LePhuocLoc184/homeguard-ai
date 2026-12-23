@@ -136,7 +136,7 @@ def run_webcam_loop(args: argparse.Namespace) -> None:
                 filename = f"webcam_{int(now)}_{sent_count}.jpg"
                 print(f"[SEND #{sent_count}] trigger={reason} -> {filename}")
                 if args.mode == "http":
-                    send_via_http(args.url, args.camera_id, filename, buf.tobytes())
+                    send_via_http(args.url, args.camera_id, filename, buf.tobytes(), args.token)
                 else:
                     send_via_ftp(
                         args.ftp_host,
@@ -152,11 +152,15 @@ def run_webcam_loop(args: argparse.Namespace) -> None:
             cv2.destroyAllWindows()
 
 
-def send_via_http(base_url: str, camera_id: str, filename: str, data: bytes) -> None:
+def send_via_http(
+    base_url: str, camera_id: str, filename: str, data: bytes, token: str = ""
+) -> None:
     """POST snapshot bytes to /api/ingest/{camera_id}."""
     endpoint = f"{base_url.rstrip('/')}/api/ingest/{camera_id}"
+    headers = {"X-Camera-Token": token} if token else {}
     resp = requests.post(
         endpoint,
+        headers=headers,
         files={"file": (filename, data, "image/jpeg")},
         data={"source": "simulator"},
         timeout=30,
@@ -197,6 +201,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--path", type=Path, help="Image file or folder path")
     parser.add_argument("--index", "--webcam-index", dest="index", type=int, default=0)
     parser.add_argument("--camera-id", required=True, help="Target camera ID")
+    parser.add_argument("--token", default=os.getenv("CAMERA_TOKEN", ""), help="Optional X-Camera-Token header")
     parser.add_argument(
         "--url",
         default=os.getenv("HOMEGUARD_URL", "http://localhost:8000"),
@@ -242,7 +247,7 @@ def main() -> int:
         if idx > 0 and args.interval > 0:
             time.sleep(args.interval)
         if args.mode == "http":
-            send_via_http(args.url, args.camera_id, filename, data)
+            send_via_http(args.url, args.camera_id, filename, data, args.token)
         else:
             send_via_ftp(
                 args.ftp_host,

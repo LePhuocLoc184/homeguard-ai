@@ -1,15 +1,15 @@
-"""Phase 3: Lightweight Vision LLM client (Gemini / OpenAI-compatible / Mock).
+"""Phase 3 & 4: Lightweight Vision LLM client (Gemini / OpenAI-compatible / Mock).
 
-Handles F11 (Vietnamese alert descriptions), F10 (optional fall detection), and
-F20 (image Q&A for Quản gia AI) with image compression, daily quota guard,
-per-camera cooldown, and safe fallback on errors or missing API keys.
+Handles F11 (Vietnamese alert descriptions + suspicious_flags), F10 (optional fall
+detection), and F20 (image Q&A for Quản gia AI) with image compression, daily quota
+guard, per-camera cooldown, and safe fallback on errors or missing API keys.
 """
 
 import base64
 import json
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -27,6 +27,13 @@ from app.models import Camera, SystemState
 
 logger = logging.getLogger(__name__)
 
+ALLOWED_SUSPICIOUS_FLAGS = {
+    "face_concealed",
+    "dark_full_coverage",
+    "carrying_object",
+    "loitering_near_entry",
+}
+
 
 @dataclass
 class VisionEventAnalysis:
@@ -34,6 +41,7 @@ class VisionEventAnalysis:
 
     summary_vi: str
     risk_hint: str = "medium"
+    suspicious_flags: List[str] = field(default_factory=list)
     fall_detected: bool = False
     fall_confidence: float = 0.0
     fall_reason_vi: Optional[str] = None
@@ -43,12 +51,7 @@ class VisionEventAnalysis:
 
 
 class VisionLLMStage(PipelineStage):
-    """Pipeline stage placeholder kept for modular pipeline compatibility.
-
-    In Phase 3, Vision LLM is invoked after Rule Engine evaluation in
-    `ingestion_service.py` so it only runs on qualifying events (RED, optional
-    YELLOW, or cameras with F10 fall_detection_enabled) and respects cooldowns.
-    """
+    """Pipeline stage placeholder kept for modular pipeline compatibility."""
 
     name = "vision_llm"
 
@@ -165,7 +168,7 @@ class VisionLLMService:
             body = {
                 "model": model,
                 "temperature": 0.2,
-                "max_tokens": 350,
+                "max_tokens": 380,
                 "messages": [
                     {
                         "role": "user",
@@ -214,7 +217,13 @@ class VisionLLMService:
         return text
 
     def _parse_event_response(
-        self, raw_text: str, fall_enabled: bool, provider: str, model: str, latency_ms: int
+        self,
+        raw_text: str,
+        fall_enabled: bool,
+        provider: str,
+        model: str,
+        latency_ms: int,
+        house_mode: str = "away",
     ) -> VisionEventAnalysis:
         cleaned = self._strip_json_fences(raw_text)
         try:
@@ -223,6 +232,18 @@ class VisionLLMService:
             risk = str(obj.get("risk_hint") or "medium").lower()
             if risk not in {"low", "medium", "high"}:
                 risk = "medium"
+
+            raw_flags = obj.get("suspicious_flags") or []
+            flags: List[str] = []
+            if isinstance(raw_flags, list):
+                for f in raw_flags:
+                    f_str = str(f).strip()
+                    if f_str in ALLOWED_SUSPICIOUS_FLAGS and f_str not in flags:
+                        flags.append(f_str)
+
+            if house_mode in {"away", "night"} and "face_concealed" in flags:
+                risk = "high"
+
             fall_det = bool(obj.get("fall_detected", False)) if fall_enabled else False
             try:
                 fall_conf = float(obj.get("fall_confidence") or 0.0)
@@ -233,6 +254,7 @@ class VisionLLMService:
             return VisionEventAnalysis(
                 summary_vi=summary,
                 risk_hint=risk,
+                suspicious_flags=flags,
                 fall_detected=fall_det,
                 fall_confidence=fall_conf if fall_det else 0.0,
                 fall_reason_vi=str(fall_reason).strip() if (fall_det and fall_reason) else None,
@@ -241,10 +263,10 @@ class VisionLLMService:
                 latency_ms=latency_ms,
             )
         except (ValueError, TypeError):
-            # Graceful plain-text fallback
             return VisionEventAnalysis(
                 summary_vi=cleaned[:300] or "Đã phân tích ảnh nhưng không đọc được JSON.",
                 risk_hint="medium",
+                suspicious_flags=[],
                 fall_detected=False,
                 fall_confidence=0.0,
                 fall_reason_vi=None,
@@ -272,10 +294,16 @@ class VisionLLMService:
             "một JSON hợp lệ (không thêm chữ ngoài JSON). Chỉ mô tả sự thật nhìn thấy trong ảnh, "
             "tuyệt đối không bịa đặt danh tính hay chi tiết không có.\n"
             f"Ngữ cảnh: Camera='{camera_name}', chế độ='{house_mode}', YOLO đếm được {person_count} người.\n"
+            "Kiểm tra thêm các dấu hiệu khả nghi và điền vào `suspicious_flags` (chỉ chọn từ danh sách sau nếu thấy rõ):\n"
+            "- \"face_concealed\": che kín mặt (khẩu trang + mũ trùm/nón bảo hiểm kín mặt)\n"
+            "- \"dark_full_coverage\": mặc đồ tối màu che kín người\n"
+            "- \"carrying_object\": cầm vật dài/túi lớn/công cụ khả nghi\n"
+            "- \"loitering_near_entry\": cúi rình cửa hoặc đứng sát cửa ra vào\n"
             f"{fall_instruction}\n"
             "Schema JSON:\n"
             '{"summary_vi": "1-2 câu tiếng Việt ngắn gọn mô tả số người, trang phục/vật mang theo, vị trí, hành động", '
             '"risk_hint": "low|medium|high", '
+            '"suspicious_flags": [], '
             '"fall_detected": false, '
             '"fall_confidence": 0.0, '
             '"fall_reason_vi": null}'
@@ -302,11 +330,6 @@ class VisionLLMService:
                 last_call = last_call.replace(tzinfo=timezone.utc)
             elapsed = (now - last_call).total_seconds()
             if elapsed < self._settings.vision_llm_cooldown_seconds:
-                logger.debug(
-                    "Vision LLM cooldown active for camera %s (%ds left)",
-                    camera.id,
-                    int(self._settings.vision_llm_cooldown_seconds - elapsed),
-                )
                 return None
 
         if provider != "mock" and not self._settings.vision_llm_api_key.strip():
@@ -321,11 +344,7 @@ class VisionLLMService:
 
         start_ts = time.perf_counter()
         if provider == "mock":
-            fall_note = (
-                " Không phát hiện dấu hiệu té ngã."
-                if camera.fall_detection_enabled
-                else ""
-            )
+            fall_note = " Không phát hiện dấu hiệu té ngã." if camera.fall_detection_enabled else ""
             latency_ms = int((time.perf_counter() - start_ts) * 1000)
             camera.last_vision_call_at = now
             return VisionEventAnalysis(
@@ -334,6 +353,7 @@ class VisionLLMService:
                     f"trong chế độ {house_mode}.{fall_note}"
                 ),
                 risk_hint="high" if house_mode == "away" else "medium",
+                suspicious_flags=[],
                 fall_detected=False,
                 fall_confidence=0.0,
                 fall_reason_vi=None,
@@ -365,6 +385,7 @@ class VisionLLMService:
                 provider=provider,
                 model=model,
                 latency_ms=latency_ms,
+                house_mode=house_mode,
             )
         except Exception as exc:
             logger.warning(
@@ -433,5 +454,4 @@ class VisionLLMService:
 
 @lru_cache
 def get_vision_llm_service() -> VisionLLMService:
-    """Return singleton VisionLLMService instance."""
     return VisionLLMService()

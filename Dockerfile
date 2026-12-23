@@ -6,16 +6,16 @@ RUN npm install
 COPY frontend/ ./
 RUN npm run build
 
-# Stage 2: Python 3.11 runtime (lightweight CPU image)
+# Stage 2: Python 3.11 runtime (lightweight CPU image, non-root user)
 FROM python:3.11-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1
+    PIP_NO_CACHE_DIR=1 \
+    PYTHONPATH=/app/backend
 
 WORKDIR /app
 
-# System libraries required by OpenCV & ONNX Runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libglib2.0-0 \
     libgl1 \
@@ -27,9 +27,13 @@ RUN pip install --upgrade pip && pip install -r backend/requirements.txt
 COPY backend/ ./backend/
 COPY --from=frontend-builder /build/frontend/dist ./frontend/dist
 
-ENV PYTHONPATH=/app/backend
+RUN useradd --create-home --shell /bin/bash homeguard && \
+    mkdir -p /app/data /app/storage /app/ftp_root /app/backend/models && \
+    chown -R homeguard:homeguard /app
+
+USER homeguard
 
 EXPOSE 8000 2121 30000-30010
 
-# Single worker keeps RAM low and ensures embedded FTP/Telegram/SQLite stay coordinated
+# Single worker keeps RAM low and ensures embedded FTP/SSE/Telegram/SQLite stay coordinated
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]

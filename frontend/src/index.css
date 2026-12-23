@@ -2,7 +2,32 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --bg-canvas: #f1f5f9;
+  --bg-surface: rgba(255, 255, 255, 0.88);
+  --bg-elevated: #ffffff;
+  --border-line: rgba(148, 163, 184, 0.35);
+  --text-primary: #0f172a;
+  --text-muted: #475569;
+}
+
+html.dark {
+  --bg-canvas: #060b16;
+  --bg-surface: rgba(15, 23, 42, 0.72);
+  --bg-elevated: rgba(15, 23, 42, 0.92);
+  --border-line: rgba(51, 65, 85, 0.7);
+  --text-primary: #f8fafc;
+  --text-muted: #94a3b8;
+}
+
 body {
-  background-color: #020617;
-  color: #f1f5f9;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+.glass-panel {
+  background-color: var(--bg-surface);
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--border-line);
 }

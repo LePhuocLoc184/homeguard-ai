@@ -5,6 +5,7 @@ services:
       dockerfile: Dockerfile
     container_name: homeguard-ai
     restart: unless-stopped
+    mem_limit: 1536m
     env_file:
       - .env
     ports:
@@ -15,8 +16,9 @@ services:
       - ./data:/app/data
       - ./storage:/app/storage
       - ./ftp_root:/app/ftp_root
+      - ./backend/models:/app/backend/models
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
       interval: 30s
       timeout: 5s
       retries: 3

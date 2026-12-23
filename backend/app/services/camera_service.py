@@ -1,4 +1,4 @@
-"""Camera CRUD service, ROI helpers, and connection metadata."""
+"""Camera CRUD service, ROI helpers, and connection metadata (with RBAC masking)."""
 
 import json
 import re
@@ -13,13 +13,11 @@ from app.schemas import CameraCreate, CameraResponse, CameraUpdate, ConnectionIn
 
 
 def _slugify(value: str) -> str:
-    """Convert a camera name into a safe URL/FTP identifier."""
     slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", value.strip().lower()).strip("_-")
     return slug[:48] or "cam"
 
 
 def to_storage_url(file_path: Optional[str]) -> Optional[str]:
-    """Convert a local storage path into a public /storage/... URL."""
     if not file_path:
         return None
     normalized = file_path.replace("\\", "/")
@@ -31,7 +29,6 @@ def to_storage_url(file_path: Optional[str]) -> Optional[str]:
 
 
 def build_connection_info(camera: Camera) -> ConnectionInfo:
-    """Build FTP and HTTP configuration details for a camera."""
     settings = get_settings()
     base_url = settings.public_base_url.rstrip("/")
     return ConnectionInfo(
@@ -41,11 +38,11 @@ def build_connection_info(camera: Camera) -> ConnectionInfo:
         ftp_password=camera.ftp_password,
         ftp_directory="/",
         http_ingest_url=f"{base_url}/api/ingest/{camera.id}",
+        ingest_token=camera.ingest_token or "",
     )
 
 
 def parse_roi_polygons(raw_json: Optional[str]) -> List[ROIPolygon]:
-    """Safely parse stored ROI polygons JSON."""
     if not raw_json:
         return []
     try:
@@ -55,14 +52,14 @@ def parse_roi_polygons(raw_json: Optional[str]) -> List[ROIPolygon]:
         return []
 
 
-def to_camera_response(camera: Camera) -> CameraResponse:
-    """Convert a Camera ORM instance to an API response schema."""
+def to_camera_response(camera: Camera, include_secrets: bool = True) -> CameraResponse:
+    """Convert a Camera ORM instance to API response (masks credentials for viewers)."""
     return CameraResponse(
         id=camera.id,
         name=camera.name,
         location=camera.location,
-        ftp_username=camera.ftp_username,
-        ftp_password=camera.ftp_password,
+        ftp_username=camera.ftp_username if include_secrets else None,
+        ftp_password=camera.ftp_password if include_secrets else None,
         is_active=camera.is_active,
         confidence_threshold=camera.confidence_threshold,
         cooldown_seconds=camera.cooldown_seconds,
@@ -78,22 +75,19 @@ def to_camera_response(camera: Camera) -> CameraResponse:
         last_snapshot_url=to_storage_url(camera.last_snapshot_path),
         created_at=camera.created_at,
         updated_at=camera.updated_at,
-        connection_info=build_connection_info(camera),
+        connection_info=build_connection_info(camera) if include_secrets else None,
     )
 
 
 def list_cameras(db: Session) -> List[Camera]:
-    """Return all registered cameras ordered by creation time."""
     return db.query(Camera).order_by(Camera.created_at.asc()).all()
 
 
 def get_camera(db: Session, camera_id: str) -> Optional[Camera]:
-    """Fetch a single camera by ID."""
     return db.query(Camera).filter(Camera.id == camera_id).first()
 
 
 def create_camera(db: Session, payload: CameraCreate) -> Camera:
-    """Create a new camera, generating credentials and FTP directory if needed."""
     settings = get_settings()
 
     camera_id = payload.id or f"{_slugify(payload.name)}_{secrets.token_hex(2)}"
@@ -107,7 +101,8 @@ def create_camera(db: Session, payload: CameraCreate) -> Camera:
     if existing_user is not None:
         raise ValueError(f"FTP username '{ftp_username}' already exists")
 
-    ftp_password = payload.ftp_password or secrets.token_urlsafe(8)
+    ftp_password = payload.ftp_password or secrets.token_urlsafe(12)
+    ingest_token = secrets.token_urlsafe(24)
 
     camera = Camera(
         id=camera_id,
@@ -115,6 +110,7 @@ def create_camera(db: Session, payload: CameraCreate) -> Camera:
         location=payload.location,
         ftp_username=ftp_username,
         ftp_password=ftp_password,
+        ingest_token=ingest_token,
         is_active=payload.is_active,
         confidence_threshold=payload.confidence_threshold,
         cooldown_seconds=payload.cooldown_seconds,
@@ -130,10 +126,7 @@ def create_camera(db: Session, payload: CameraCreate) -> Camera:
     return camera
 
 
-def update_camera(
-    db: Session, camera: Camera, payload: CameraUpdate
-) -> Camera:
-    """Update mutable fields of an existing camera."""
+def update_camera(db: Session, camera: Camera, payload: CameraUpdate) -> Camera:
     update_data = payload.model_dump(exclude_unset=True)
     for field, value in update_data.items():
         setattr(camera, field, value)
@@ -143,10 +136,20 @@ def update_camera(
     return camera
 
 
-def update_camera_roi(
-    db: Session, camera: Camera, polygons: List[ROIPolygon]
+def rotate_camera_credentials(
+    db: Session, camera: Camera, rotate_ftp: bool = True, rotate_token: bool = True
 ) -> Camera:
-    """Save normalized ROI polygons for a camera."""
+    if rotate_ftp:
+        camera.ftp_password = secrets.token_urlsafe(12)
+    if rotate_token:
+        camera.ingest_token = secrets.token_urlsafe(24)
+    db.add(camera)
+    db.commit()
+    db.refresh(camera)
+    return camera
+
+
+def update_camera_roi(db: Session, camera: Camera, polygons: List[ROIPolygon]) -> Camera:
     camera.roi_polygons_json = json.dumps([p.model_dump() for p in polygons])
     db.add(camera)
     db.commit()
@@ -155,6 +158,5 @@ def update_camera_roi(
 
 
 def delete_camera(db: Session, camera: Camera) -> None:
-    """Delete a camera and its cascaded events."""
     db.delete(camera)
     db.commit()

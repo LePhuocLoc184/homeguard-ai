@@ -1,21 +1,62 @@
-"""F14: Background scheduler for automatic house-mode transitions."""
+"""F14 + Phase 4 Daily Digest: Background scheduler for house-mode rules and daily summary."""
 
 import asyncio
 import json
 import logging
-from datetime import datetime, timezone
+import shutil
+from datetime import datetime, time, timezone
 from zoneinfo import ZoneInfo
+
+from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import db_session
-from app.models import HouseModeSchedule, SystemState
+from app.models import Camera, Event, HouseModeSchedule, SystemState
+from app.services.sse_service import get_sse_hub
 from app.services.telegram_bot import get_telegram_service
 
 logger = logging.getLogger(__name__)
 
 
+def build_daily_digest_text(db: Session) -> str:
+    """Build concise Vietnamese daily summary for Telegram /digest and 21:00 digest."""
+    settings = get_settings()
+    tz = ZoneInfo(settings.timezone)
+    local_now = datetime.now(timezone.utc).astimezone(tz)
+    start_local = datetime.combine(local_now.date(), time.min, tzinfo=tz)
+    start_utc = start_local.astimezone(timezone.utc)
+
+    events = db.query(Event).filter(Event.created_at >= start_utc).all()
+    red_cnt = sum(1 for e in events if e.alert_level == "RED")
+    yellow_cnt = sum(1 for e in events if e.alert_level == "YELLOW")
+    green_cnt = sum(1 for e in events if e.alert_level == "GREEN")
+    fall_cnt = sum(1 for e in events if e.fall_detected)
+    fp_cnt = sum(1 for e in events if e.is_false_positive)
+
+    offline_cams = [
+        c.name for c in db.query(Camera).filter(Camera.is_active.is_(True), Camera.is_offline.is_(True)).all()
+    ]
+    state = db.query(SystemState).filter(SystemState.id == 1).first()
+    llm_used = state.vision_daily_calls if state else 0
+    mode = state.house_mode.upper() if state else "AWAY"
+
+    usage = shutil.disk_usage(".")
+    free_pct = round((usage.free / usage.total) * 100, 1) if usage.total > 0 else 0.0
+
+    lines = [
+        f"📊 BÁO CÁO NGÀY {local_now.strftime('%d/%m/%Y')} — HomeGuard AI",
+        f"• Chế độ hiện tại: {mode}",
+        f"• Tổng sự kiện: {len(events)} (RED: {red_cnt} | YELLOW: {yellow_cnt} | GREEN: {green_cnt})",
+        f"• Nghi vấn té ngã: {fall_cnt} | Báo nhầm: {fp_cnt}",
+        f"• Camera đang offline: {', '.join(offline_cams) if offline_cams else 'Không có'}",
+        f"• Quota Vision LLM: {llm_used}/{settings.vision_llm_max_daily_calls}",
+        f"• Dung lượng đĩa trống: {free_pct}% ({usage.free / (1024**3):.2f} GB)",
+    ]
+    return "\n".join(lines)
+
+
 def evaluate_schedules_once() -> int:
-    """Check enabled schedules against current local time and switch house mode if due."""
+    """Check enabled schedules and daily digest against current local time."""
     settings = get_settings()
     local_now = datetime.now(timezone.utc).astimezone(ZoneInfo(settings.timezone))
     current_hhmm = local_now.strftime("%H:%M")
@@ -43,23 +84,17 @@ def evaluate_schedules_once() -> int:
             except (ValueError, TypeError):
                 days = [0, 1, 2, 3, 4, 5, 6]
 
-            if weekday not in days:
-                continue
-            if sched.trigger_time != current_hhmm:
+            if weekday not in days or sched.trigger_time != current_hhmm:
                 continue
 
             sched.last_triggered_date = today_str
-            old_mode = state.house_mode
             state.house_mode = sched.target_mode
             state.updated_by = f"schedule:{sched.name}"
             triggered_count += 1
 
-            logger.info(
-                "Schedule '%s' switched house mode: %s -> %s (%s)",
-                sched.name,
-                old_mode,
-                sched.target_mode,
-                current_hhmm,
+            get_sse_hub().publish_threadsafe(
+                "mode_changed",
+                {"house_mode": sched.target_mode, "updated_by": state.updated_by},
             )
             if state.schedule_notify_telegram:
                 get_telegram_service().send_text_sync(
@@ -67,11 +102,21 @@ def evaluate_schedules_once() -> int:
                     f"Da chuyen che do nha sang {sched.target_mode.upper()}."
                 )
 
+        # Daily Digest
+        if (
+            state.daily_digest_enabled
+            and state.daily_digest_time == current_hhmm
+            and state.last_digest_date != today_str
+        ):
+            state.last_digest_date = today_str
+            digest_text = build_daily_digest_text(db)
+            get_telegram_service().send_text_sync(digest_text)
+
     return triggered_count
 
 
 async def schedule_worker(stop_event: asyncio.Event) -> None:
-    """Periodically evaluate house-mode schedules until stop_event is set."""
+    """Periodically evaluate house-mode schedules and daily digest."""
     settings = get_settings()
     interval = max(settings.schedule_check_interval_seconds, 15)
 
