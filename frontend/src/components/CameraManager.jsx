@@ -208,7 +208,7 @@ export default function CameraManager({
               </div>
 
               {error && (
-                <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                <div className="rounded-xl border border-[#E95D3A]/45 bg-[#FEF2F2] px-3 py-2 text-xs text-[#991B1B] dark:bg-[#E95D3A]/15 dark:text-[#FCA5A5]">
                   {error}
                 </div>
               )}
@@ -359,8 +359,8 @@ export default function CameraManager({
                         onClick={() => toggleClass(cls)}
                         className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
                           on
-                            ? 'border-indigo-500/50 bg-indigo-500/15 text-indigo-300'
-                            : 'border-line bg-canvas/40 text-muted hover:text-ink'
+                            ? 'border-ink bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)]'
+                            : 'border-line bg-subtle text-muted hover:text-ink'
                         } ${cls === 'person' ? 'cursor-default' : ''}`}
                       >
                         {label}
@@ -487,7 +487,7 @@ export default function CameraManager({
                 <div className="rounded-xl border border-line bg-elevated/70 p-3 text-xs space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 font-semibold text-ink">
-                      <Server className="h-3.5 w-3.5 text-indigo-400" />
+                      <Server className="h-3.5 w-3.5 text-muted" />
                       <span>Thông số kết nối Camera (FTP & HTTP)</span>
                     </div>
                     <div className="flex items-center gap-1.5">
@@ -549,7 +549,7 @@ export default function CameraManager({
                     ))}
                   </div>
                   {!conn.ftps_enabled && (
-                    <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-300">
+                    <div className="flex items-start gap-2 rounded-lg border border-[#FACC15]/60 bg-[#FEFCE8] px-2.5 py-2 text-[11px] text-[#854D0E] dark:bg-[#FACC15]/10 dark:text-[#FDE047]">
                       <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                       <span>
                         FTP đang chạy <strong>không mã hóa</strong>. Nếu camera gửi ảnh qua Internet, nên dùng{' '}

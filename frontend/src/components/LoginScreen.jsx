@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ShieldCheck, Lock, UserPlus, LogIn, KeyRound } from 'lucide-react';
+import { Shield, Lock, UserPlus, LogIn, KeyRound } from 'lucide-react';
 import { api } from '../api/client';
 import Button from './ui/Button';
 
@@ -44,14 +44,14 @@ export default function LoginScreen({ needsSetup, onSuccess }) {
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-canvas px-4 py-10">
-      <div className="glass-panel w-full max-w-md rounded-2xl p-6 shadow-2xl space-y-5">
+    <div className="flex min-h-screen items-center justify-center bg-subtle px-4 py-10">
+      <div className="animate-fade-slide-up w-full max-w-md rounded-2xl border border-line bg-surface p-6 shadow-elevated space-y-5">
         <div className="flex items-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-600/20 text-indigo-400 ring-1 ring-indigo-500/30">
-            <ShieldCheck className="h-6 w-6" />
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)]">
+            <Shield className="h-5 w-5" strokeWidth={1.8} />
           </div>
           <div>
-            <h1 className="text-lg font-bold text-ink">HomeGuard AI Pro</h1>
+            <h1 className="text-lg font-semibold text-ink">HomeGuard AI</h1>
             <p className="text-xs text-muted">
               {needsSetup
                 ? 'Khởi tạo tài khoản Quản trị (Admin) đầu tiên'
@@ -63,22 +63,22 @@ export default function LoginScreen({ needsSetup, onSuccess }) {
         </div>
 
         {needsSetup && (
-          <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-300 leading-relaxed">
+          <div className="rounded-[10px] border border-[#FACC15]/60 bg-[#FEFCE8] px-3.5 py-2.5 text-xs text-[#854D0E] dark:bg-[#FACC15]/15 dark:text-[#FDE047] leading-relaxed">
             Lần chạy đầu tiên: Hãy tạo tài khoản Admin (tối thiểu 8 ký tự). Trang này sẽ tự khóa sau khi khởi tạo xong.
           </div>
         )}
 
         {error && (
-          <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-400">
+          <div className="animate-fade-slide-up rounded-[10px] border border-[#E95D3A]/45 bg-[#FEF2F2] px-3.5 py-2.5 text-xs text-[#991B1B] dark:bg-[#E95D3A]/15 dark:text-[#FCA5A5]">
             {error}
           </div>
         )}
 
         <form onSubmit={handleSubmit} className="space-y-3.5">
           {!step2fa ? (
-            <>
+            <div key="step-login" className="animate-fade-slide-up space-y-3.5">
               <div>
-                <label className="mb-1 block text-xs font-medium text-muted">
+                <label className="mb-1 block text-xs font-medium text-secondary">
                   Tên đăng nhập
                 </label>
                 <input
@@ -88,12 +88,12 @@ export default function LoginScreen({ needsSetup, onSuccess }) {
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder="admin"
-                  className="w-full rounded-lg border border-line bg-elevated px-3.5 py-2.5 text-sm text-ink focus:border-indigo-500 focus:outline-none"
+                  className="w-full rounded-[10px] border border-strong bg-surface px-3.5 py-2.5 text-sm text-ink focus:border-ink focus:outline-none"
                 />
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-medium text-muted">
+                <label className="mb-1 block text-xs font-medium text-secondary">
                   Mật khẩu {needsSetup ? '(tối thiểu 8 ký tự)' : ''}
                 </label>
                 <input
@@ -103,13 +103,13 @@ export default function LoginScreen({ needsSetup, onSuccess }) {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
-                  className="w-full rounded-lg border border-line bg-elevated px-3.5 py-2.5 text-sm text-ink focus:border-indigo-500 focus:outline-none"
+                  className="w-full rounded-[10px] border border-strong bg-surface px-3.5 py-2.5 text-sm text-ink focus:border-ink focus:outline-none"
                 />
               </div>
 
               {needsSetup && (
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-muted">
+                  <label className="mb-1 block text-xs font-medium text-secondary">
                     Nhập lại mật khẩu
                   </label>
                   <input
@@ -119,14 +119,14 @@ export default function LoginScreen({ needsSetup, onSuccess }) {
                     value={confirmPass}
                     onChange={(e) => setConfirmPass(e.target.value)}
                     placeholder="••••••••"
-                    className="w-full rounded-lg border border-line bg-elevated px-3.5 py-2.5 text-sm text-ink focus:border-indigo-500 focus:outline-none"
+                    className="w-full rounded-[10px] border border-strong bg-surface px-3.5 py-2.5 text-sm text-ink focus:border-ink focus:outline-none"
                   />
                 </div>
               )}
-            </>
+            </div>
           ) : (
-            <div>
-              <label className="mb-1 block text-xs font-medium text-muted">
+            <div key="step-2fa" className="animate-fade-slide-up">
+              <label className="mb-1 block text-xs font-medium text-secondary">
                 Mã Authenticator (6 số) hoặc Recovery Code (XXXX-XXXX)
               </label>
               <input
@@ -136,7 +136,7 @@ export default function LoginScreen({ needsSetup, onSuccess }) {
                 value={otpCode}
                 onChange={(e) => setOtpCode(e.target.value)}
                 placeholder="123456"
-                className="w-full rounded-lg border border-line bg-elevated px-3.5 py-2.5 text-center text-base font-semibold tracking-widest text-ink tabular-nums focus:border-indigo-500 focus:outline-none"
+                className="w-full rounded-[10px] border border-strong bg-surface px-3.5 py-2.5 text-center text-base font-semibold tracking-widest text-ink tabular-nums focus:border-ink focus:outline-none"
               />
             </div>
           )}
@@ -168,15 +168,15 @@ export default function LoginScreen({ needsSetup, onSuccess }) {
                 setOtpCode('');
                 setError('');
               }}
-              className="w-full text-center text-xs text-muted hover:text-ink"
+              className="w-full py-1 text-center text-xs text-muted hover:text-ink"
             >
               Quay lại nhập tài khoản khác
             </button>
           )}
         </form>
 
-        <div className="flex items-center justify-center gap-1.5 text-[11px] text-muted">
-          <Lock className="h-3 w-3" />
+        <div className="flex items-center justify-center gap-1.5 border-t border-line pt-4 text-[11px] text-caption">
+          <Lock className="h-3 w-3 shrink-0" />
           <span>2FA TOTP • scrypt • CSRF Double-Submit • Hash-Chained Audit</span>
         </div>
       </div>

@@ -3,37 +3,269 @@
 @tailwind utilities;
 
 :root {
-  --bg-canvas: #f3f5f8;
-  --bg-surface: #ffffff;
-  --bg-elevated: #f8fafc;
-  --border-line: rgba(15, 23, 42, 0.10);
-  --text-primary: #0f172a;
-  --text-muted: #475569;
+  /* Light Mode — Warm Clean Paper */
+  --bg-canvas: #FFFFFF;
+  --bg-surface: #FFFFFF;
+  --bg-subtle: #F6F7F9;
+  --bg-elevated: #F3F4F6;
+  --bg-hover: #ECEEF2;
+  --bg-glass: rgba(255, 255, 255, 0.84);
+  --border-subtle: #ECEEF2;
+  --border-strong: #D1D5DB;
+  --text-primary: #111827;
+  --text-secondary: #4B5563;
+  --text-muted: #6B7280;
+  --text-caption: #6B7280;
+  --btn-primary-bg: #111827;
+  --btn-primary-fg: #FFFFFF;
+  --logo-bg: #111827;
+  --logo-fg: #FFFFFF;
+  --shadow-popover: 0 10px 30px rgba(17, 24, 39, 0.08);
+  --focus-ring: rgba(17, 24, 39, 0.22);
+  --glass-blur: blur(12px);
+  --ease-out-expo: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+
+  /* Chart & Diagonal-Hatched Flat Zone Palette (Light) */
+  --chart-yellow-bg: rgba(250, 204, 21, 0.20);
+  --chart-yellow-stripe: rgba(202, 138, 4, 0.24);
+  --chart-mint-bg: rgba(52, 211, 153, 0.20);
+  --chart-mint-stripe: rgba(5, 150, 105, 0.24);
+  --chart-line: #111827;
+  --chart-dot-fill: #FFFFFF;
+  --chart-tooltip-bg: #FFFFFF;
+  --chart-tooltip-border: #E5E7EB;
+
+  /* Risk Matrix Flat Palette (Light, WCAG AA) */
+  --risk-safe-bg: #34D399;
+  --risk-safe-fg: #064E3B;
+  --risk-safe-border: rgba(5, 150, 105, 0.20);
+  --risk-warn-bg: #FACC15;
+  --risk-warn-fg: #422006;
+  --risk-warn-border: rgba(202, 138, 4, 0.24);
+  --risk-high-bg: #FBB089;
+  --risk-high-fg: #7C2D12;
+  --risk-high-border: rgba(234, 88, 12, 0.22);
+  --risk-crit-bg: #D94E2D;
+  --risk-crit-fg: #FFFFFF;
+  --risk-crit-border: rgba(217, 78, 45, 0.35);
 }
 
 html.dark {
-  --bg-canvas: #090D16;
-  --bg-surface: #111827;
-  --bg-elevated: #182133;
-  --border-line: rgba(255, 255, 255, 0.07);
-  --text-primary: #F3F4F6;
-  --text-muted: #9CA3AF;
+  /* Dark Mode — Carbon Obsidian */
+  --bg-canvas: #0A0A0B;
+  --bg-surface: #111113;
+  --bg-subtle: #161619;
+  --bg-elevated: #1C1C1F;
+  --bg-hover: #232327;
+  --bg-glass: rgba(17, 17, 19, 0.82);
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --text-primary: #F4F4F5;
+  --text-secondary: #A1A1AA;
+  --text-muted: #8E8E98;
+  --text-caption: #71717A;
+  --btn-primary-bg: #F4F4F5;
+  --btn-primary-fg: #0A0A0B;
+  --logo-bg: #F4F4F5;
+  --logo-fg: #0A0A0B;
+  --shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.55);
+  --focus-ring: rgba(244, 244, 245, 0.28);
+
+  /* Chart & Diagonal-Hatched Flat Zone Palette (Dark) */
+  --chart-yellow-bg: rgba(250, 204, 21, 0.16);
+  --chart-yellow-stripe: rgba(250, 204, 21, 0.24);
+  --chart-mint-bg: rgba(52, 211, 153, 0.16);
+  --chart-mint-stripe: rgba(52, 211, 153, 0.24);
+  --chart-line: #F4F4F5;
+  --chart-dot-fill: #111113;
+  --chart-tooltip-bg: #1C1C1F;
+  --chart-tooltip-border: rgba(255, 255, 255, 0.14);
+
+  /* Risk Matrix Flat Palette (Dark, WCAG AA) */
+  --risk-safe-bg: #134E3A;
+  --risk-safe-fg: #6EE7B7;
+  --risk-safe-border: rgba(52, 211, 153, 0.22);
+  --risk-warn-bg: #4B3B0A;
+  --risk-warn-fg: #FDE047;
+  --risk-warn-border: rgba(250, 204, 21, 0.24);
+  --risk-high-bg: #522818;
+  --risk-high-fg: #FDBA74;
+  --risk-high-border: rgba(251, 176, 137, 0.25);
+  --risk-crit-bg: #C84322;
+  --risk-crit-fg: #FFFFFF;
+  --risk-crit-border: rgba(233, 93, 58, 0.45);
+}
+
+/* Disable initial paint transitions during pre-hydration theme sync */
+html.theme-loading *,
+html.theme-loading *::before,
+html.theme-loading *::after {
+  transition: none !important;
+}
+
+html {
+  scrollbar-color: var(--border-strong) transparent;
 }
 
 body {
   background-color: var(--bg-canvas);
   color: var(--text-primary);
   font-family: 'Be Vietnam Pro', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
-  line-height: 1.5;
+  font-size: 14px;
+  line-height: 1.55;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 180ms ease, color 180ms ease;
+}
+
+h1, h2, h3 {
+  letter-spacing: -0.02em;
+}
+
+button, [role="button"], a, summary {
+  touch-action: manipulation;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 
 .glass-panel {
   background-color: var(--bg-surface);
-  border: 1px solid var(--border-line);
+  border: 1px solid var(--border-subtle);
+  transition: background-color 180ms ease, border-color 180ms ease;
+}
+
+.glass-chrome {
+  background-color: var(--bg-glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  transition: background-color 180ms ease, border-color 180ms ease;
+}
+
+.pb-safe {
+  padding-bottom: max(0.375rem, env(safe-area-inset-bottom));
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: var(--border-strong);
+  border-radius: 999px;
+}
+
+/* GPU-composited micro-interactions (transform & opacity only) */
+@keyframes hg-fade-slide-up {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes hg-sheet-up {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 20px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes hg-toast-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes hg-progress-shrink {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+@keyframes hg-shimmer {
+  from {
+    transform: translate3d(-100%, 0, 0);
+  }
+  to {
+    transform: translate3d(100%, 0, 0);
+  }
+}
+
+.animate-fade-slide-up {
+  animation: hg-fade-slide-up 180ms var(--ease-out-expo) both;
+}
+
+.animate-stagger-item {
+  animation: hg-fade-slide-up 220ms var(--ease-out-expo) both;
+  animation-delay: var(--stagger-delay, 0ms);
+}
+
+.animate-sheet-up {
+  animation: hg-sheet-up 220ms var(--ease-out-expo) both;
+}
+
+.animate-toast-in {
+  animation: hg-toast-in 200ms var(--ease-spring) both;
+}
+
+.animate-progress-shrink {
+  transform-origin: left center;
+  animation: hg-progress-shrink var(--toast-duration, 4500ms) linear forwards;
+}
+
+.hg-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+
+.hg-shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(17, 24, 39, 0.05) 50%,
+    transparent 100%
+  );
+  animation: hg-shimmer 1.3s ease-in-out infinite;
+}
+
+html.dark .hg-shimmer::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.06) 50%,
+    transparent 100%
+  );
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -44,11 +276,25 @@ body {
   }
 }
 
-/* Clean PDF / Print Incident Report formatting */
+/* Clean PDF / Print Incident Report formatting — always print black on white paper */
 @media print {
+  :root,
+  html.dark {
+    --bg-canvas: #FFFFFF !important;
+    --bg-surface: #FFFFFF !important;
+    --bg-subtle: #F6F7F9 !important;
+    --bg-elevated: #F3F4F6 !important;
+    --border-subtle: #D1D5DB !important;
+    --border-strong: #9CA3AF !important;
+    --text-primary: #111827 !important;
+    --text-secondary: #374151 !important;
+    --text-muted: #4B5563 !important;
+    --text-caption: #4B5563 !important;
+    color-scheme: light !important;
+  }
   body {
-    background: #ffffff !important;
-    color: #000000 !important;
+    background: #FFFFFF !important;
+    color: #111827 !important;
     font-size: 11pt;
   }
   aside, header, nav, .no-print, button, input[type="checkbox"] {
@@ -60,9 +306,9 @@ body {
     margin: 0 !important;
   }
   .glass-panel, .print-card {
-    background: #ffffff !important;
-    color: #000000 !important;
-    border: 1px solid #cbd5e1 !important;
+    background: #FFFFFF !important;
+    color: #111827 !important;
+    border: 1px solid #D1D5DB !important;
     break-inside: avoid;
     box-shadow: none !important;
   }

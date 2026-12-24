@@ -28,6 +28,7 @@ import Card from './ui/Card';
 import Badge from './ui/Badge';
 import Button from './ui/Button';
 import ConfirmDialog from './ui/ConfirmDialog';
+import SegmentedControl from './ui/SegmentedControl';
 import { formatDateTimeVN } from '../utils/datetime';
 
 const inputCls =
@@ -39,7 +40,7 @@ const SCOPE_OPTIONS = [
   ['health:read', 'Đọc sức khỏe hệ thống'],
 ];
 
-function SectionTitle({ icon: Icon, color = 'text-indigo-400', children, right }) {
+function SectionTitle({ icon: Icon, color = 'text-muted', children, right }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="flex items-center gap-2">
@@ -55,11 +56,17 @@ function Stat({ label, value, warn = false }) {
   return (
     <div
       className={`rounded-xl border p-3 ${
-        warn ? 'border-rose-500/40 bg-rose-500/10' : 'border-line bg-elevated/60'
+        warn
+          ? 'border-[#E95D3A]/45 bg-[#FEF2F2] dark:bg-[#E95D3A]/15'
+          : 'border-line bg-subtle/60'
       }`}
     >
       <div className="text-[11px] text-muted">{label}</div>
-      <div className={`mt-1 truncate text-sm font-semibold tabular-nums ${warn ? 'text-rose-300' : 'text-ink'}`}>
+      <div
+        className={`mt-1 truncate text-sm font-semibold tabular-nums ${
+          warn ? 'text-[#991B1B] dark:text-[#FCA5A5]' : 'text-ink'
+        }`}
+      >
         {value}
       </div>
     </div>
@@ -103,7 +110,15 @@ function useCopy() {
   return [copied, copy];
 }
 
-export default function AdminSystemView({ currentUser, status, onStatusRefresh, onToast, onUserRefresh }) {
+export default function AdminSystemView({
+  currentUser,
+  status,
+  onStatusRefresh,
+  onToast,
+  onUserRefresh,
+  themePref,
+  onChangeThemePref,
+}) {
   const isAdmin = currentUser?.role === 'admin';
   const [copied, copy] = useCopy();
 
@@ -341,13 +356,34 @@ export default function AdminSystemView({ currentUser, status, onStatusRefresh, 
 
   return (
     <div className="space-y-6">
+      {themePref && onChangeThemePref && (
+        <Card className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-ink">Giao diện & Hiển thị</h2>
+            <p className="text-xs text-muted">
+              Warm Clean Paper (Sáng) hoặc Carbon Obsidian (Tối) — tự đồng bộ không chớp nền.
+            </p>
+          </div>
+          <SegmentedControl
+            options={[
+              { id: 'light', label: 'Sáng' },
+              { id: 'dark', label: 'Tối' },
+              { id: 'system', label: 'Hệ thống' },
+            ]}
+            value={themePref}
+            onChange={onChangeThemePref}
+            className="w-64"
+          />
+        </Card>
+      )}
+
       {/* ============ ACCOUNT SECURITY (all roles) ============ */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         {/* 2FA */}
         <Card className="space-y-3">
           <SectionTitle
             icon={Smartphone}
-            color="text-emerald-400"
+            color="text-muted"
             right={
               <Badge tone={currentUser?.totp_enabled ? 'green' : 'yellow'}>
                 {currentUser?.totp_enabled ? '2FA đang bật' : '2FA chưa bật'}
@@ -361,13 +397,13 @@ export default function AdminSystemView({ currentUser, status, onStatusRefresh, 
           </p>
 
           {recoveryCodes && (
-            <div className="space-y-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3">
-              <div className="text-xs font-semibold text-amber-300">
+            <div className="space-y-2 rounded-xl border border-[#FACC15]/60 bg-[#FEFCE8] p-3 dark:bg-[#FACC15]/10">
+              <div className="text-xs font-semibold text-[#854D0E] dark:text-[#FDE047]">
                 8 mã khôi phục dùng 1 lần — lưu ở nơi an toàn, sẽ KHÔNG hiển thị lại.
               </div>
               <div className="grid grid-cols-2 gap-1.5 font-mono text-xs tabular-nums text-ink">
                 {recoveryCodes.map((c) => (
-                  <code key={c} className="rounded bg-canvas/60 px-2 py-1">{c}</code>
+                  <code key={c} className="rounded bg-surface/80 px-2 py-1 border border-line">{c}</code>
                 ))}
               </div>
               <Button size="xs" variant="secondary" onClick={() => copy('rc', recoveryCodes.join('\n'))}>
@@ -386,7 +422,7 @@ export default function AdminSystemView({ currentUser, status, onStatusRefresh, 
 
           {totpSetup && (
             <div className="flex flex-col gap-3 sm:flex-row">
-              <div className="h-44 w-44 shrink-0 rounded-xl bg-white p-2">
+              <div className="h-44 w-44 shrink-0 rounded-xl border border-line bg-white p-2">
                 <QrMatrixSvg matrix={totpSetup.qr_matrix} />
               </div>
               <form onSubmit={confirm2fa} className="min-w-0 flex-1 space-y-2">
@@ -469,7 +505,7 @@ export default function AdminSystemView({ currentUser, status, onStatusRefresh, 
       <Card className="space-y-3">
         <SectionTitle
           icon={MonitorSmartphone}
-          color="text-sky-400"
+          color="text-muted"
           right={
             <div className="flex gap-1.5">
               <Button size="xs" variant="ghost" onClick={loadSessions}>
@@ -530,7 +566,7 @@ export default function AdminSystemView({ currentUser, status, onStatusRefresh, 
           <Card className="space-y-4">
             <SectionTitle
               icon={Server}
-              color="text-sky-400"
+              color="text-muted"
               right={
                 <Button variant="ghost" size="xs" onClick={loadAdminData}>
                   <RefreshCw className="h-3.5 w-3.5" />
@@ -543,7 +579,7 @@ export default function AdminSystemView({ currentUser, status, onStatusRefresh, 
             {health && (
               <>
                 {health.low_disk_warning && (
-                  <div className="flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                  <div className="flex items-center gap-2 rounded-xl border border-[#E95D3A]/45 bg-[#FEF2F2] px-3 py-2 text-xs text-[#991B1B] dark:bg-[#E95D3A]/15 dark:text-[#FCA5A5]">
                     <HardDrive className="h-4 w-4" />
                     Ổ đĩa sắp đầy (còn {health.disk_free_percent}%). Hãy dọn ảnh cũ hoặc giảm RETENTION_DAYS.
                   </div>
@@ -592,17 +628,17 @@ export default function AdminSystemView({ currentUser, status, onStatusRefresh, 
                       ))}
                     </div>
                     <div className="flex flex-wrap gap-3 text-[11px] text-muted tabular-nums">
-                      <span className="text-emerald-400">● GREEN {health.quality_7d.GREEN}</span>
-                      <span className="text-amber-400">● YELLOW {health.quality_7d.YELLOW}</span>
-                      <span className="text-rose-400">● RED {health.quality_7d.RED}</span>
+                      <span className="text-[#065F46] dark:text-[#6EE7B7]">● GREEN {health.quality_7d.GREEN}</span>
+                      <span className="text-[#854D0E] dark:text-[#FDE047]">● YELLOW {health.quality_7d.YELLOW}</span>
+                      <span className="text-[#991B1B] dark:text-[#FCA5A5]">● RED {health.quality_7d.RED}</span>
                       <span>Báo nhầm {health.quality_7d.false_positive}</span>
-                      <span className="text-cyan-400">Tăng sáng {health.quality_7d.enhanced_count}</span>
+                      <span className="text-secondary">Tăng sáng {health.quality_7d.enhanced_count}</span>
                     </div>
                   </div>
                 )}
 
                 {health.clock_drifted_cameras?.length > 0 && (
-                  <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+                  <div className="rounded-xl border border-[#FACC15]/60 bg-[#FEFCE8] px-3 py-2 text-xs text-[#854D0E] dark:bg-[#FACC15]/10 dark:text-[#FDE047]">
                     Camera lệch giờ &gt; 2 phút (ảnh hưởng lịch F09/F14):{' '}
                     {health.clock_drifted_cameras
                       .map((c) => `${c.name} (${c.drift_seconds > 0 ? '+' : ''}${c.drift_seconds}s)`)
@@ -619,7 +655,7 @@ export default function AdminSystemView({ currentUser, status, onStatusRefresh, 
             <Card className="space-y-4">
               <SectionTitle
                 icon={Database}
-                color="text-indigo-400"
+                color="text-muted"
                 right={
                   <Badge tone={health.db_backend === 'postgresql' ? 'green' : 'yellow'}>
                     {health.db_backend === 'postgresql' ? 'PostgreSQL Production' : 'SQLite (Dev fallback)'}
@@ -630,7 +666,7 @@ export default function AdminSystemView({ currentUser, status, onStatusRefresh, 
               </SectionTitle>
 
               {health.db_backend !== 'postgresql' && (
-                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+                <div className="rounded-xl border border-[#FACC15]/60 bg-[#FEFCE8] px-3 py-2 text-xs text-[#854D0E] dark:bg-[#FACC15]/10 dark:text-[#FDE047]">
                   Đang chạy SQLite. Khi deploy Cloud VPS, hãy chuyển sang PostgreSQL dual-role bằng{' '}
                   <code>backend/scripts/migrate_sqlite_to_pg.py</code> để có append-only audit_logs và tìm kiếm nhanh.
                 </div>
@@ -671,7 +707,7 @@ export default function AdminSystemView({ currentUser, status, onStatusRefresh, 
           {/* ============ AI & ESCALATION SETTINGS ============ */}
           {aiForm && (
             <Card className="space-y-3">
-              <SectionTitle icon={Cpu} color="text-purple-400">
+              <SectionTitle icon={Cpu} color="text-muted">
                 Model AI, Leo thang cảnh báo & Phiên đăng nhập
               </SectionTitle>
               <form onSubmit={saveAiSettings} className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
@@ -775,7 +811,7 @@ export default function AdminSystemView({ currentUser, status, onStatusRefresh, 
           {/* ============ BACKUP & RESTORE ============ */}
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
             <Card className="space-y-3">
-              <SectionTitle icon={Download} color="text-indigo-400">
+              <SectionTitle icon={Download} color="text-muted">
                 Sao lưu (Backup)
               </SectionTitle>
               <p className="text-xs text-muted">
@@ -845,8 +881,8 @@ export default function AdminSystemView({ currentUser, status, onStatusRefresh, 
                 <div
                   className={`rounded-xl border px-3 py-2 text-xs tabular-nums ${
                     verifyResult.valid
-                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                      : 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+                      ? 'border-[#34D399]/50 bg-[#ECFDF5] text-[#065F46] dark:bg-[#34D399]/12 dark:text-[#6EE7B7]'
+                      : 'border-[#E95D3A]/45 bg-[#FEF2F2] text-[#991B1B] dark:bg-[#E95D3A]/15 dark:text-[#FCA5A5]'
                   }`}
                 >
                   {verifyResult.valid ? 'File hợp lệ' : 'File lỗi / không toàn vẹn'} •{' '}
@@ -859,7 +895,7 @@ export default function AdminSystemView({ currentUser, status, onStatusRefresh, 
 
           {/* ============ AUTOMATION TOKENS & iPHONE SHORTCUTS ============ */}
           <Card className="space-y-4">
-            <SectionTitle icon={Link2} color="text-cyan-400">
+            <SectionTitle icon={Link2} color="text-muted">
               Token tự động hóa & iPhone Shortcuts
             </SectionTitle>
 
@@ -886,7 +922,9 @@ export default function AdminSystemView({ currentUser, status, onStatusRefresh, 
                         }))
                       }
                       className={`rounded-full border px-2.5 py-1 text-[11px] font-medium ${
-                        on ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-300' : 'border-line text-muted'
+                        on
+                          ? 'border-ink bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)]'
+                          : 'border-line text-muted'
                       }`}
                     >
                       {scope}
@@ -910,8 +948,8 @@ export default function AdminSystemView({ currentUser, status, onStatusRefresh, 
             </form>
 
             {createdToken?.raw_token && (
-              <div className="space-y-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3">
-                <div className="text-xs font-semibold text-amber-300">
+              <div className="space-y-1.5 rounded-xl border border-[#FACC15]/60 bg-[#FEFCE8] p-3 dark:bg-[#FACC15]/10">
+                <div className="text-xs font-semibold text-[#854D0E] dark:text-[#FDE047]">
                   Token chỉ hiển thị 1 lần — copy ngay vào Shortcuts / Home Assistant.
                 </div>
                 <div className="flex items-center gap-1.5">
@@ -1117,7 +1155,7 @@ export default function AdminSystemView({ currentUser, status, onStatusRefresh, 
           <Card className="space-y-3">
             <SectionTitle
               icon={ShieldCheck}
-              color="text-indigo-400"
+              color="text-muted"
               right={
                 <div className="flex flex-wrap items-center gap-2">
                   <select
@@ -1157,8 +1195,8 @@ export default function AdminSystemView({ currentUser, status, onStatusRefresh, 
               <div
                 className={`rounded-xl border px-3 py-2 text-xs tabular-nums ${
                   auditVerify.valid
-                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                    : 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+                    ? 'border-[#34D399]/50 bg-[#ECFDF5] text-[#065F46] dark:bg-[#34D399]/12 dark:text-[#6EE7B7]'
+                    : 'border-[#E95D3A]/45 bg-[#FEF2F2] text-[#991B1B] dark:bg-[#E95D3A]/15 dark:text-[#FCA5A5]'
                 }`}
               >
                 {auditVerify.valid ? (

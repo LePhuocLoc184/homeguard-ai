@@ -11,9 +11,9 @@ import {
 import { api } from '../api/client';
 
 const LEVEL_BADGE = {
-  GREEN: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
-  YELLOW: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
-  RED: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+  GREEN: 'border-[#34D399]/50 bg-[#ECFDF5] text-[#065F46] dark:bg-[#34D399]/15 dark:text-[#6EE7B7]',
+  YELLOW: 'border-[#FACC15]/60 bg-[#FEFCE8] text-[#854D0E] dark:bg-[#FACC15]/15 dark:text-[#FDE047]',
+  RED: 'border-[#E95D3A]/45 bg-[#FEF2F2] text-[#991B1B] dark:bg-[#E95D3A]/20 dark:text-[#FCA5A5]',
 };
 
 export default function TestSimulator({ cameras, onEventCreated }) {
@@ -218,13 +218,13 @@ export default function TestSimulator({ cameras, onEventCreated }) {
       <div className="lg:col-span-5 rounded-2xl border border-line bg-surface p-4 space-y-4">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-base font-semibold text-ink">Test Simulator</h2>
-          <div className="flex rounded-lg border border-line bg-elevated p-0.5 text-xs">
+          <div className="flex rounded-[10px] border border-line bg-subtle p-0.5 text-xs">
             <button
               type="button"
               onClick={() => setModeTab('webcam')}
-              className={`rounded-md px-2.5 py-1 font-medium ${
+              className={`rounded-[8px] px-2.5 py-1 font-medium ${
                 modeTab === 'webcam'
-                  ? 'bg-indigo-600 text-white'
+                  ? 'bg-surface text-ink shadow-sm border border-line font-semibold'
                   : 'text-muted hover:text-ink'
               }`}
             >
@@ -236,9 +236,9 @@ export default function TestSimulator({ cameras, onEventCreated }) {
                 stopWebcam();
                 setModeTab('upload');
               }}
-              className={`rounded-md px-2.5 py-1 font-medium ${
+              className={`rounded-[8px] px-2.5 py-1 font-medium ${
                 modeTab === 'upload'
-                  ? 'bg-indigo-600 text-white'
+                  ? 'bg-surface text-ink shadow-sm border border-line font-semibold'
                   : 'text-muted hover:text-ink'
               }`}
             >
@@ -275,7 +275,7 @@ export default function TestSimulator({ cameras, onEventCreated }) {
                 type="button"
                 disabled={!effectiveCameraId}
                 onClick={startWebcam}
-                className="flex w-full items-center justify-center gap-2 rounded-xl border border-indigo-500/40 bg-indigo-500/15 py-3 text-sm font-semibold text-indigo-300 hover:bg-indigo-500/25 disabled:opacity-40"
+                className="flex w-full items-center justify-center gap-2 rounded-[10px] border border-strong bg-subtle py-3 text-sm font-semibold text-ink hover:bg-elevated disabled:opacity-40"
               >
                 <Video className="h-4 w-4" />
                 <span>Bật Webcam Laptop</span>
@@ -287,14 +287,14 @@ export default function TestSimulator({ cameras, onEventCreated }) {
                   autoPlay
                   playsInline
                   muted
-                  className="max-h-60 w-full rounded-xl border border-slate-700 bg-black object-contain"
+                  className="max-h-60 w-full rounded-xl border border-line bg-black object-contain"
                 />
                 <div className="flex gap-2">
                   <button
                     type="button"
                     disabled={loading}
                     onClick={() => sendCanvasFrame('webcam')}
-                    className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-2 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded-[10px] bg-[var(--btn-primary-bg)] px-3 py-2 text-sm font-semibold text-[var(--btn-primary-fg)] hover:opacity-90 disabled:opacity-50"
                   >
                     <Camera className="h-4 w-4" />
                     <span>{loading ? 'Đang xử lý...' : 'Chụp & Gửi ngay'}</span>
@@ -302,7 +302,7 @@ export default function TestSimulator({ cameras, onEventCreated }) {
                   <button
                     type="button"
                     onClick={stopWebcam}
-                    className="inline-flex items-center gap-1 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs font-medium text-rose-300 hover:bg-rose-500/20"
+                    className="inline-flex items-center gap-1 rounded-[10px] border border-[#E95D3A]/40 bg-[#FEF2F2] px-3 py-2 text-xs font-medium text-[#991B1B] dark:bg-[#E95D3A]/15 dark:text-[#FCA5A5]"
                   >
                     <VideoOff className="h-4 w-4" />
                     <span>Tắt</span>
@@ -378,11 +378,11 @@ export default function TestSimulator({ cameras, onEventCreated }) {
               }}
               className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed p-6 text-center transition ${
                 dragActive
-                  ? 'border-indigo-400 bg-indigo-500/10'
-                  : 'border-line bg-elevated hover:border-indigo-500/40'
+                  ? 'border-ink bg-elevated'
+                  : 'border-strong bg-subtle hover:border-ink/50'
               }`}
             >
-              <UploadCloud className="mb-2 h-8 w-8 text-indigo-400" />
+              <UploadCloud className="mb-2 h-8 w-8 text-muted" />
               <span className="text-sm font-medium text-ink">
                 {file ? file.name : 'Kéo-thả ảnh vào đây hoặc bấm để chọn'}
               </span>
@@ -398,7 +398,7 @@ export default function TestSimulator({ cameras, onEventCreated }) {
               <img
                 src={previewUrl}
                 alt="Preview"
-                className="max-h-48 w-full rounded-xl border border-slate-800 bg-slate-950 object-contain"
+                className="max-h-48 w-full rounded-xl border border-line bg-black object-contain"
               />
             )}
 
@@ -406,7 +406,7 @@ export default function TestSimulator({ cameras, onEventCreated }) {
               type="button"
               disabled={loading || !effectiveCameraId || !file}
               onClick={handleRunUploadTest}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+              className="flex w-full items-center justify-center gap-2 rounded-[10px] bg-[var(--btn-primary-bg)] px-4 py-2.5 text-sm font-semibold text-[var(--btn-primary-fg)] hover:opacity-90 disabled:opacity-50"
             >
               <Send className="h-4 w-4" />
               <span>{loading ? 'Đang chạy YOLO + Face + Vision...' : 'Gửi ảnh giả lập'}</span>
@@ -415,7 +415,7 @@ export default function TestSimulator({ cameras, onEventCreated }) {
         )}
 
         {error && (
-          <div className="flex items-center gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+          <div className="flex items-center gap-2 rounded-lg border border-[#E95D3A]/45 bg-[#FEF2F2] px-3 py-2 text-xs text-[#991B1B] dark:bg-[#E95D3A]/15 dark:text-[#FCA5A5]">
             <AlertTriangle className="h-4 w-4 shrink-0" />
             <span>{error}</span>
           </div>
@@ -448,7 +448,7 @@ export default function TestSimulator({ cameras, onEventCreated }) {
                     {result.event.alert_level}
                   </span>
                   {result.event.fall_detected && (
-                    <span className="rounded-full border border-rose-500 bg-rose-600/20 px-2.5 py-1 font-semibold text-rose-400">
+                    <span className="rounded-full border border-[#E95D3A]/50 bg-[#FEF2F2] px-2.5 py-1 font-semibold text-[#991B1B] dark:bg-[#E95D3A]/20 dark:text-[#FCA5A5]">
                       ⚠️ NGHI VẤN TÉ NGÃ ({Math.round((result.event.fall_confidence || 0) * 100)}%)
                     </span>
                   )}
@@ -465,7 +465,7 @@ export default function TestSimulator({ cameras, onEventCreated }) {
             <p className="text-xs text-muted">{result.message}</p>
 
             {result.event?.ai_description && (
-              <div className="rounded-xl border border-purple-500/30 bg-purple-500/10 px-3 py-2 text-xs text-ink">
+              <div className="rounded-xl border border-line bg-subtle px-3 py-2 text-xs text-ink">
                 <strong>Mô tả AI ({result.event.vision_provider}):</strong>{' '}
                 {result.event.ai_description}
                 {result.event.fall_reason_vi ? ` • Té ngã: ${result.event.fall_reason_vi}` : ''}

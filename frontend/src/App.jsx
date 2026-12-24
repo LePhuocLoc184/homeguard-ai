@@ -8,7 +8,7 @@ import {
   CalendarClock,
   MessageSquareText,
   FlaskConical,
-  ShieldCheck,
+  Shield,
   Settings,
   Sun,
   Moon,
@@ -21,17 +21,26 @@ import {
   MoonStar,
   Video,
   Maximize2,
-  Volume2,
-  VolumeX,
   Lock,
   Unlock,
+  LayoutGrid,
+  WifiOff,
+  ChevronDown,
 } from 'lucide-react';
 import { api, setUnauthorizedHandler, setSudoRequiredHandler } from './api/client';
 import { parseServerDate } from './utils/datetime';
+import {
+  applyThemePreference,
+  getStoredThemePreference,
+  resolveTheme,
+  subscribeSystemThemeChange,
+} from './utils/theme';
 import LoginScreen from './components/LoginScreen';
 import CommandCenter from './components/CommandCenter';
 import SudoModal from './components/SudoModal';
 import CommandPalette from './components/CommandPalette';
+import SegmentedControl from './components/ui/SegmentedControl';
+import Modal from './components/ui/Modal';
 import ToastContainer from './components/ui/Toast';
 import Skeleton from './components/ui/Skeleton';
 
@@ -47,43 +56,40 @@ const AdminSystemView = lazy(() => import('./components/AdminSystemView'));
 const RoiEditorModal = lazy(() => import('./components/RoiEditorModal'));
 const WallboardModal = lazy(() => import('./components/WallboardModal'));
 
-const NAV_ITEMS = [
+const PRIMARY_NAV = [
   { id: 'overview', label: 'Tổng quan', icon: LayoutDashboard },
   { id: 'timeline', label: 'Sự kiện', icon: History },
-  { id: 'analytics', label: 'Phân tích', icon: BarChart3 },
-  { id: 'assistant', label: 'Quản gia AI', icon: MessageSquareText },
   { id: 'cameras', label: 'Camera & ROI', icon: Camera },
   { id: 'faces', label: 'Khuôn mặt', icon: Users },
-  { id: 'schedules', label: 'Lịch & Vision', icon: CalendarClock },
+  { id: 'schedules', label: 'Lịch trình', icon: CalendarClock },
+  { id: 'analytics', label: 'Phân tích', icon: BarChart3 },
+  { id: 'assistant', label: 'Quản gia AI', icon: MessageSquareText },
   { id: 'simulator', label: 'Simulator', icon: FlaskConical },
-  { id: 'system', label: 'Hệ thống', icon: Settings },
 ];
 
-const MOBILE_NAV = NAV_ITEMS.slice(0, 4);
+const SYSTEM_NAV = [{ id: 'system', label: 'Quản trị & Cài đặt', icon: Settings }];
+const NAV_ITEMS = [...PRIMARY_NAV, ...SYSTEM_NAV];
+const MOBILE_PRIMARY_NAV = [PRIMARY_NAV[0], PRIMARY_NAV[1], PRIMARY_NAV[2], PRIMARY_NAV[5]];
 
 const MODE_OPTIONS = [
-  { id: 'home', label: 'Ở nhà', icon: Home, active: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40' },
-  { id: 'away', label: 'Vắng nhà', icon: Plane, active: 'bg-rose-500/15 text-rose-300 border-rose-500/40' },
-  { id: 'night', label: 'Ngủ đêm', icon: MoonStar, active: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/40' },
+  { id: 'home', label: 'Ở nhà', icon: Home, dotColor: '#34D399' },
+  { id: 'away', label: 'Vắng nhà', icon: Plane, dotColor: '#E95D3A' },
+  { id: 'night', label: 'Ngủ đêm', icon: MoonStar, dotColor: '#FACC15' },
 ];
 
-function playAlertBeep() {
+function readSidebarPref() {
   try {
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.value = 880;
-    gain.gain.value = 0.08;
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.16);
+    return localStorage.getItem('hg_sidebar_collapsed') === 'true';
   } catch {
-    // Ignore autoplay errors
+    return false;
   }
 }
+
+const THEME_OPTIONS = [
+  { id: 'light', label: 'Sáng' },
+  { id: 'dark', label: 'Tối' },
+  { id: 'system', label: 'Hệ thống' },
+];
 
 export default function App() {
   const [authState, setAuthState] = useState({
@@ -97,12 +103,15 @@ export default function App() {
   const [timelineCameraFilter, setTimelineCameraFilter] = useState('');
   const [timelineHourFilter, setTimelineHourFilter] = useState(null);
   const [todayHourly, setTodayHourly] = useState([]);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [darkMode, setDarkMode] = useState(true);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarPref);
+  const [themePref, setThemePref] = useState(getStoredThemePreference);
+  const [resolvedTheme, setResolvedTheme] = useState(() =>
+    resolveTheme(getStoredThemePreference())
+  );
+  const darkMode = resolvedTheme === 'dark';
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [soundEnabled, setSoundEnabled] = useState(false);
-  const soundEnabledRef = useRef(false);
-  soundEnabledRef.current = soundEnabled;
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
 
   const [status, setStatus] = useState(null);
   const [cameras, setCameras] = useState([]);
@@ -110,6 +119,7 @@ export default function App() {
   const [updatingMode, setUpdatingMode] = useState(false);
   const [eventRefreshToken, setEventRefreshToken] = useState(0);
   const [sseConnected, setSseConnected] = useState(false);
+  const [sseBannerVisible, setSseBannerVisible] = useState(false);
   const [roiModalCam, setRoiModalCam] = useState(null);
   const [toasts, setToasts] = useState([]);
   const [wallboardOpen, setWallboardOpen] = useState(false);
@@ -117,11 +127,11 @@ export default function App() {
   const [sudoUntil, setSudoUntil] = useState(null);
   const [, setClockTick] = useState(0);
   const sudoResolverRef = useRef(null);
+  const accountMenuRef = useRef(null);
 
   const requestSudo = useCallback(
     () =>
       new Promise((resolve) => {
-        // Resolve any pending prompt as cancelled before opening a new one
         if (sudoResolverRef.current) sudoResolverRef.current(false);
         sudoResolverRef.current = resolve;
         setSudoOpen(true);
@@ -142,7 +152,6 @@ export default function App() {
     return () => setSudoRequiredHandler(null);
   }, [requestSudo]);
 
-  // 1s tick only while Sudo countdown is visible
   useEffect(() => {
     if (!sudoUntil) return undefined;
     const t = setInterval(() => {
@@ -151,6 +160,18 @@ export default function App() {
     }, 1000);
     return () => clearInterval(t);
   }, [sudoUntil]);
+
+  // Close account dropdown on outside click
+  useEffect(() => {
+    if (!accountMenuOpen) return undefined;
+    const onDown = (e) => {
+      if (accountMenuRef.current && !accountMenuRef.current.contains(e.target)) {
+        setAccountMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onDown);
+    return () => window.removeEventListener('pointerdown', onDown);
+  }, [accountMenuOpen]);
 
   const addToast = useCallback((type, message, opts = {}) => {
     const id = Date.now() + Math.random();
@@ -161,6 +182,7 @@ export default function App() {
         id,
         type,
         message,
+        durationMs: duration,
         actionLabel: opts.actionLabel || '',
         onAction: opts.onAction || null,
       },
@@ -170,12 +192,26 @@ export default function App() {
     }, duration);
   }, []);
 
-  // Theme sync
+  // Theme & preference persistence (Light / Dark / System)
   useEffect(() => {
-    const root = document.documentElement;
-    if (darkMode) root.classList.add('dark');
-    else root.classList.remove('dark');
-  }, [darkMode]);
+    setResolvedTheme(applyThemePreference(themePref));
+    if (themePref !== 'system') return undefined;
+    return subscribeSystemThemeChange(() => {
+      setResolvedTheme(applyThemePreference('system'));
+    });
+  }, [themePref]);
+
+  const toggleQuickTheme = () => {
+    setThemePref(darkMode ? 'light' : 'dark');
+  };
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('hg_sidebar_collapsed', String(sidebarCollapsed));
+    } catch {
+      // ignore
+    }
+  }, [sidebarCollapsed]);
 
   // Ctrl+K shortcut
   useEffect(() => {
@@ -189,7 +225,6 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  // Auth bootstrap
   const checkAuth = useCallback(async () => {
     try {
       const res = await api.getAuthStatus();
@@ -221,7 +256,7 @@ export default function App() {
       const [sys, cams, evs, ana] = await Promise.all([
         api.getStatus(),
         api.listCameras(),
-        api.listEvents({ limit: 20 }),
+        api.listEvents({ limit: 40 }),
         api.getAnalytics(1).catch(() => null),
       ]);
       setStatus(sys);
@@ -237,7 +272,16 @@ export default function App() {
     loadAll();
   }, [loadAll]);
 
-  // Real-time SSE subscription with smooth reconnect
+  useEffect(() => {
+    if (!authState.authenticated || sseConnected) {
+      setSseBannerVisible(false);
+      return undefined;
+    }
+    const timer = setTimeout(() => setSseBannerVisible(true), 2200);
+    return () => clearTimeout(timer);
+  }, [authState.authenticated, sseConnected]);
+
+  // Real-time SSE subscription
   useEffect(() => {
     if (!authState.authenticated) return undefined;
     let es = null;
@@ -254,12 +298,9 @@ export default function App() {
           const payload = JSON.parse(e.data);
           const lbl = payload.fall_detected ? 'TÉ NGÃ' : payload.alert_level;
           addToast(
-            payload.alert_level === 'RED' ? 'error' : 'info',
+            payload.alert_level === 'RED' || payload.fall_detected ? 'error' : 'info',
             `[${lbl}] ${payload.camera_name}: ${payload.person_count} người`
           );
-          if (soundEnabledRef.current && payload.alert_level !== 'GREEN') {
-            playAlertBeep();
-          }
         } catch {
           // ignore
         }
@@ -308,17 +349,22 @@ export default function App() {
     if (opts.hour !== undefined) setTimelineHourFilter(opts.hour);
     else if (tabId !== 'timeline') setTimelineHourFilter(null);
     setActiveTab(tabId);
+    setMobileMenuOpen(false);
   };
 
   const handleLogout = async () => {
+    setAccountMenuOpen(false);
     await api.logout();
     setAuthState((prev) => ({ ...prev, authenticated: false, user: null }));
   };
 
   if (authState.loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-canvas text-sm text-muted">
-        Đang khởi tạo HomeGuard AI...
+      <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-canvas text-sm text-muted">
+        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--logo-bg)] text-[var(--logo-fg)]">
+          <Shield className="h-5 w-5" strokeWidth={1.75} />
+        </div>
+        <span>Đang khởi tạo HomeGuard AI...</span>
       </div>
     );
   }
@@ -335,28 +381,54 @@ export default function App() {
   }
 
   const isAdmin = authState.user?.role === 'admin';
+  const secondaryActive = !MOBILE_PRIMARY_NAV.some((item) => item.id === activeTab);
+  const userInitial = (authState.user?.username || 'A').slice(0, 1).toUpperCase();
+
+  const renderSidebarItem = (item) => {
+    const Icon = item.icon;
+    const active = activeTab === item.id;
+    return (
+      <button
+        key={item.id}
+        type="button"
+        onClick={() => handleNavigate(item.id)}
+        title={item.label}
+        className={`flex min-h-[38px] w-full items-center gap-2.5 rounded-[10px] border px-3 py-2 text-[13px] transition-colors duration-150 ${
+          active
+            ? 'border-line bg-elevated font-semibold text-ink'
+            : 'border-transparent font-medium text-muted hover:bg-subtle hover:text-ink'
+        }`}
+      >
+        <Icon className="h-4 w-4 shrink-0" strokeWidth={active ? 2 : 1.75} />
+        {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+      </button>
+    );
+  };
 
   return (
     <div className="flex min-h-screen bg-canvas text-ink">
-      {/* Desktop Collapsible Sidebar */}
+      {/* Desktop Collapsible Minimalist Sidebar */}
       <aside
-        className={`hidden md:flex flex-col border-r border-line bg-elevated/80 backdrop-blur transition-all ${
-          sidebarCollapsed ? 'w-16' : 'w-60'
+        className={`hidden md:flex shrink-0 flex-col border-r border-line bg-surface transition-[width] duration-200 ease-out-expo ${
+          sidebarCollapsed ? 'w-[68px]' : 'w-[236px]'
         }`}
       >
-        <div className="flex h-14 items-center justify-between border-b border-line px-3.5">
-          {!sidebarCollapsed && (
-            <div className="flex items-center gap-2">
-              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-indigo-600/20 text-indigo-400">
-                <ShieldCheck className="h-5 w-5" />
-              </div>
-              <span className="text-sm font-bold tracking-tight">HomeGuard AI</span>
+        <div className="flex h-[60px] items-center justify-between border-b border-line px-3.5">
+          <div className="flex items-center gap-2.5 overflow-hidden">
+            <div className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[8px] bg-[var(--logo-bg)] text-[var(--logo-fg)]">
+              <Shield className="h-4 w-4" strokeWidth={1.8} />
             </div>
-          )}
+            {!sidebarCollapsed && (
+              <span className="truncate text-[15px] font-bold tracking-tight text-ink">
+                HomeGuard
+              </span>
+            )}
+          </div>
           <button
             type="button"
             onClick={() => setSidebarCollapsed((v) => !v)}
-            className="rounded-lg p-1.5 text-muted hover:text-ink"
+            aria-label={sidebarCollapsed ? 'Mở rộng thanh bên' : 'Thu gọn thanh bên'}
+            className="flex h-7 w-7 items-center justify-center rounded-[8px] text-muted hover:bg-hoverbg hover:text-ink"
           >
             {sidebarCollapsed ? (
               <PanelLeftOpen className="h-4 w-4" />
@@ -366,149 +438,111 @@ export default function App() {
           </button>
         </div>
 
-        <nav className="flex-1 space-y-1 p-2">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => handleNavigate(item.id)}
-                title={item.label}
-                className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium transition ${
-                  active
-                    ? 'bg-indigo-600 text-white shadow-sm'
-                    : 'text-muted hover:bg-slate-800/15 hover:text-ink'
-                }`}
-              >
-                <Icon className="h-4 w-4 shrink-0" />
-                {!sidebarCollapsed && <span>{item.label}</span>}
-              </button>
-            );
-          })}
+        <nav className="flex-1 overflow-y-auto px-2.5 py-4 space-y-5">
+          <div className="space-y-1">
+            {!sidebarCollapsed && (
+              <div className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-[0.06em] text-caption">
+                Menu chính
+              </div>
+            )}
+            {PRIMARY_NAV.map(renderSidebarItem)}
+          </div>
+
+          <div className="space-y-1">
+            {!sidebarCollapsed && (
+              <div className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-[0.06em] text-caption">
+                Hệ thống
+              </div>
+            )}
+            {SYSTEM_NAV.map(renderSidebarItem)}
+          </div>
         </nav>
 
-        <div className="border-t border-line p-2.5 space-y-2 text-xs">
-          {!sidebarCollapsed && (
-            <div className="px-2 text-[11px] text-muted truncate">
-              {authState.user?.username} ({authState.user?.role})
-            </div>
-          )}
+        <div className="border-t border-line p-2.5">
           <button
             type="button"
             onClick={handleLogout}
-            className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs text-rose-400 hover:bg-rose-500/10"
+            className="flex min-h-[38px] w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-[13px] font-medium text-muted hover:bg-subtle hover:text-ink"
           >
-            <LogOut className="h-4 w-4 shrink-0" />
+            <LogOut className="h-4 w-4 shrink-0" strokeWidth={1.75} />
             {!sidebarCollapsed && <span>Đăng xuất</span>}
           </button>
         </div>
       </aside>
 
       {/* Main Content Column */}
-      <div className="flex min-w-0 flex-1 flex-col pb-20 md:pb-6">
-        <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-2 border-b border-line bg-surface px-3 backdrop-blur sm:px-4">
-          <div className="flex min-w-0 items-center gap-2">
-            {/* House mode pills (2-second glance) */}
-            <div className="flex items-center rounded-xl border border-line bg-elevated p-0.5">
-              {MODE_OPTIONS.map((m) => {
-                const Icon = m.icon;
-                const active = status?.house_mode === m.id;
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    disabled={updatingMode || active}
-                    onClick={() => handleModeChange(m.id)}
-                    title={m.label}
-                    className={`flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${
-                      active ? m.active : 'border-transparent text-muted hover:text-ink'
-                    }`}
-                  >
-                    <Icon className="h-3.5 w-3.5" />
-                    <span className={active ? 'inline' : 'hidden lg:inline'}>{m.label}</span>
-                  </button>
-                );
-              })}
+      <div className="flex min-w-0 flex-1 flex-col pb-24 md:pb-8">
+        {/* Sticky Minimalist Topbar (60px) */}
+        <header className="glass-chrome sticky top-0 z-20 flex h-[60px] items-center justify-between gap-3 border-b border-line px-3 sm:px-6">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            {/* Mobile Brand Mark */}
+            <div className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[8px] bg-[var(--logo-bg)] text-[var(--logo-fg)] md:hidden">
+              <Shield className="h-4 w-4" strokeWidth={1.8} />
             </div>
 
-            {/* Cameras online */}
+            {/* Rounded Search Trigger -> CommandPalette (Ctrl+K) */}
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              className="flex min-h-[36px] w-full max-w-xs items-center justify-between gap-2 rounded-[10px] border border-line bg-subtle px-3 text-xs text-muted hover:border-strong hover:text-ink"
+            >
+              <span className="flex items-center gap-2 truncate">
+                <Search className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">Tìm sự kiện, camera...</span>
+              </span>
+              <kbd className="hidden sm:inline rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] font-medium text-caption">
+                Ctrl+K
+              </kbd>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {/* Compact House Mode Segmented Control */}
+            <SegmentedControl
+              options={MODE_OPTIONS}
+              value={status?.house_mode || 'home'}
+              onChange={handleModeChange}
+              disabled={updatingMode}
+              compactLabels
+              className="w-[134px] sm:w-[190px] lg:w-[258px]"
+            />
+
+            {/* Minimal LIVE SSE dot */}
+            <span
+              className="inline-flex min-h-[32px] items-center gap-1.5 rounded-[10px] border border-line bg-surface px-2.5 text-[11px] font-semibold tracking-wide text-ink"
+              title={sseConnected ? 'Real-time SSE đang kết nối' : 'Đang kết nối lại SSE...'}
+            >
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  sseConnected ? 'bg-[#34D399]' : 'bg-strong'
+                }`}
+              />
+              <span className="hidden sm:inline">{sseConnected ? 'LIVE' : 'OFF'}</span>
+            </span>
+
+            {/* Camera Online Compact Link */}
             <button
               type="button"
               onClick={() => handleNavigate('cameras')}
-              className={`hidden sm:inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold tabular-nums ${
-                (status?.offline_cameras || 0) > 0
-                  ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
-                  : 'border-line bg-elevated text-ink'
-              }`}
-              title="Camera đang online / tổng số camera bật"
+              className="hidden lg:inline-flex min-h-[32px] items-center gap-1.5 rounded-[10px] border border-line bg-surface px-2.5 text-[11px] font-semibold tabular-nums text-ink hover:border-strong"
+              title="Camera online / đang bật"
             >
-              <Video className="h-3.5 w-3.5" />
+              <Video className="h-3.5 w-3.5 text-muted" strokeWidth={1.75} />
               <span>
                 {Math.max(0, (status?.active_cameras || 0) - (status?.offline_cameras || 0))}/
                 {status?.active_cameras || 0}
               </span>
             </button>
 
-            {/* LIVE SSE */}
-            <span
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-2 py-1.5 text-[11px] font-bold tracking-wide ${
-                sseConnected
-                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                  : 'border-line bg-elevated text-muted'
-              }`}
-              title={sseConnected ? 'Real-time SSE đang kết nối' : 'Đang kết nối lại...'}
-            >
-              <span className="relative flex h-2 w-2">
-                {sseConnected && (
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-60 motion-reduce:animate-none" />
-                )}
-                <span className={`relative inline-flex h-2 w-2 rounded-full ${sseConnected ? 'bg-emerald-400' : 'bg-slate-500'}`} />
-              </span>
-              <span className="hidden sm:inline">{sseConnected ? 'LIVE' : 'OFF'}</span>
-            </span>
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setPaletteOpen(true)}
-              className="hidden md:inline-flex items-center gap-2 rounded-xl border border-line bg-elevated px-3 py-1.5 text-xs text-muted hover:text-ink"
-            >
-              <Search className="h-3.5 w-3.5" />
-              <span>Tìm nhanh</span>
-              <kbd className="rounded bg-slate-800/30 px-1.5 py-0.5 text-[10px]">Ctrl+K</kbd>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setWallboardOpen(true)}
-              className="rounded-xl border border-line bg-elevated p-2 text-muted hover:text-ink"
-              title="Màn hình giám sát (Wallboard)"
-            >
-              <Maximize2 className="h-4 w-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSoundEnabled((s) => !s)}
-              className={`hidden sm:inline-flex rounded-xl border border-line bg-elevated p-2 ${
-                soundEnabled ? 'text-amber-300' : 'text-muted hover:text-ink'
-              }`}
-              title={soundEnabled ? 'Tắt chuông cảnh báo' : 'Bật chuông cảnh báo'}
-            >
-              {soundEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
-            </button>
-
+            {/* Sudo Status Pill (Admin only) */}
             {isAdmin && (
               <button
                 type="button"
                 onClick={() => (sudoUntil ? null : requestSudo())}
-                className={`hidden sm:inline-flex items-center gap-1 rounded-xl border px-2 py-1.5 text-[11px] font-semibold tabular-nums ${
+                className={`hidden sm:inline-flex min-h-[32px] items-center gap-1 rounded-[10px] border px-2.5 text-[11px] font-semibold tabular-nums ${
                   sudoUntil
-                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
-                    : 'border-line bg-elevated text-muted hover:text-ink'
+                    ? 'border-[#FACC15]/70 bg-[#FEFCE8] text-[#854D0E] dark:bg-[#FACC15]/15 dark:text-[#FDE047]'
+                    : 'border-line bg-surface text-muted hover:border-strong hover:text-ink'
                 }`}
                 title={sudoUntil ? 'Sudo Mode đang mở' : 'Mở Sudo Mode (5 phút)'}
               >
@@ -524,174 +558,265 @@ export default function App() {
               </button>
             )}
 
+            {/* Wallboard */}
             <button
               type="button"
-              onClick={() => setDarkMode((d) => !d)}
-              className="rounded-xl border border-line bg-elevated p-2 text-muted hover:text-ink"
-              title="Đổi giao diện Sáng / Tối"
+              onClick={() => setWallboardOpen(true)}
+              aria-label="Màn hình giám sát (Wallboard)"
+              className="hidden sm:flex h-9 w-9 items-center justify-center rounded-[10px] border border-line bg-surface text-muted hover:border-strong hover:text-ink"
+              title="Màn hình giám sát (Wallboard)"
             >
-              {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              <Maximize2 className="h-4 w-4" strokeWidth={1.75} />
             </button>
 
+            {/* Light / Dark Mode Quick Toggle */}
             <button
               type="button"
-              onClick={handleLogout}
-              className="md:hidden rounded-xl border border-line bg-elevated p-2 text-rose-400"
-              title="Đăng xuất"
+              onClick={toggleQuickTheme}
+              aria-label="Đổi giao diện Sáng / Tối"
+              className="flex h-9 w-9 items-center justify-center rounded-[10px] border border-line bg-surface text-muted transition-colors hover:border-strong hover:bg-subtle hover:text-ink"
+              title={
+                themePref === 'system'
+                  ? `Đang theo hệ thống (${darkMode ? 'Tối' : 'Sáng'}) — Bấm để đổi`
+                  : darkMode
+                    ? 'Chuyển sang Light Mode'
+                    : 'Chuyển sang Dark Mode'
+              }
             >
-              <LogOut className="h-4 w-4" />
+              {darkMode ? (
+                <Sun className="h-4 w-4 transition-transform duration-200 ease-out-expo" strokeWidth={1.75} />
+              ) : (
+                <Moon className="h-4 w-4 transition-transform duration-200 ease-out-expo" strokeWidth={1.75} />
+              )}
             </button>
+
+            {/* User Profile Pill */}
+            <div ref={accountMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setAccountMenuOpen((o) => !o)}
+                className="flex min-h-[36px] items-center gap-2 rounded-[10px] border border-line bg-surface px-2 py-1 text-left hover:border-strong"
+              >
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--btn-primary-bg)] text-[11px] font-semibold text-[var(--btn-primary-fg)]">
+                  {userInitial}
+                </span>
+                <span className="hidden lg:block max-w-[96px] truncate text-xs font-medium text-ink">
+                  {authState.user?.username}
+                </span>
+                <ChevronDown className="hidden sm:block h-3.5 w-3.5 text-muted" />
+              </button>
+
+              {accountMenuOpen && (
+                <div className="animate-fade-slide-up absolute right-0 mt-1.5 w-60 rounded-2xl border border-line bg-surface p-2 shadow-elevated z-30 space-y-2">
+                  <div className="border-b border-line px-2 py-1.5">
+                    <div className="truncate text-xs font-semibold text-ink">
+                      {authState.user?.username}
+                    </div>
+                    <div className="text-[11px] text-muted uppercase">{authState.user?.role}</div>
+                  </div>
+                  <div className="px-1">
+                    <div className="mb-1 text-[10px] font-semibold uppercase tracking-[0.06em] text-caption">
+                      Giao diện
+                    </div>
+                    <SegmentedControl
+                      options={THEME_OPTIONS}
+                      value={themePref}
+                      onChange={setThemePref}
+                    />
+                  </div>
+                  <div className="border-t border-line pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        handleNavigate('system');
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-ink hover:bg-subtle"
+                    >
+                      <Settings className="h-3.5 w-3.5 text-muted" />
+                      <span>Quản trị & Cài đặt</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleLogout}
+                      className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-[#991B1B] dark:text-[#FCA5A5] hover:bg-subtle"
+                    >
+                      <LogOut className="h-3.5 w-3.5" />
+                      <span>Đăng xuất</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6">
-          <h1 className="mb-4 text-lg font-semibold tracking-tight text-ink">
-            {NAV_ITEMS.find((n) => n.id === activeTab)?.label}
-          </h1>
-          {activeTab === 'overview' && (
-            <CommandCenter
-              status={status}
-              cameras={cameras}
-              recentEvents={recentEvents}
-              todayHourly={todayHourly}
-              sseConnected={sseConnected}
-              isAdmin={isAdmin}
-              onSystemMaintenance={async (minutes, note) => {
-                try {
-                  const updated = await api.setSystemMaintenance(minutes, note);
-                  setStatus(updated);
-                  addToast(
-                    'success',
-                    minutes > 0 ? `Đã bật Bảo trì toàn nhà ${minutes} phút.` : 'Đã tắt Bảo trì toàn nhà.'
-                  );
-                } catch (err) {
-                  addToast('error', err.message);
-                }
-              }}
-              onQuickActionEvent={async (eventId, action) => {
-                const prev = recentEvents;
-                setRecentEvents((list) =>
-                  list.map((e) =>
-                    e.id === eventId
-                      ? {
-                          ...e,
-                          acknowledged: true,
-                          is_false_positive: action === 'false_positive' ? true : e.is_false_positive,
-                        }
-                      : e
-                  )
-                );
-                try {
-                  await api.bulkEvents([eventId], action);
-                  addToast(
-                    'success',
-                    action === 'false_positive' ? 'Đã đánh dấu báo nhầm.' : 'Đã xác nhận an toàn.',
-                    action === 'false_positive'
-                      ? {
-                          actionLabel: 'Hoàn tác',
-                          durationMs: 5000,
-                          onAction: async () => {
-                            await api.bulkEvents([eventId], 'clear_fp');
-                            loadAll();
-                          },
-                        }
-                      : {}
-                  );
-                  setEventRefreshToken((n) => n + 1);
-                  await loadAll();
-                } catch (err) {
-                  setRecentEvents(prev);
-                  addToast('error', err.message);
-                }
-              }}
-              onSnoozeCamera={async (camId, mins) => {
-                await api.snoozeCamera(camId, mins);
-                await loadAll();
-              }}
-              onOpenRoi={(cam) => setRoiModalCam(cam)}
-              onToggleFall={async (cam) => {
-                await api.updateCamera(cam.id, {
-                  fall_detection_enabled: !cam.fall_detection_enabled,
-                });
-                await loadAll();
-              }}
-              onNavigate={handleNavigate}
-            />
+        {/* SSE reconnect banner */}
+        {sseBannerVisible && (
+          <div className="no-print animate-fade-slide-up flex items-center justify-center gap-2 border-b border-[#FACC15]/50 bg-[#FEFCE8] px-4 py-1.5 text-xs text-[#854D0E] dark:bg-[#FACC15]/10 dark:text-[#FDE047]">
+            <WifiOff className="h-3.5 w-3.5 shrink-0" />
+            <span>Mất kết nối luồng real-time SSE — hệ thống đang tự động kết nối lại...</span>
+          </div>
+        )}
+
+        <main className="mx-auto w-full max-w-[1360px] flex-1 px-4 py-6 sm:px-6 lg:px-8">
+          {activeTab !== 'overview' && (
+            <h1 className="mb-5 text-2xl font-semibold tracking-[-0.02em] text-ink">
+              {NAV_ITEMS.find((n) => n.id === activeTab)?.label}
+            </h1>
           )}
 
-          <Suspense fallback={<Skeleton className="h-64 w-full" />}>
-            {activeTab === 'timeline' && (
-              <EventTimeline
+          <div key={activeTab} className="animate-fade-slide-up">
+            {activeTab === 'overview' && (
+              <CommandCenter
+                user={authState.user}
+                status={status}
                 cameras={cameras}
-                refreshToken={eventRefreshToken}
-                initialCameraId={timelineCameraFilter}
-                initialHour={timelineHourFilter}
+                recentEvents={recentEvents}
+                todayHourly={todayHourly}
+                sseConnected={sseConnected}
                 isAdmin={isAdmin}
-                onToast={addToast}
-                onDataMutated={loadAll}
-              />
-            )}
-
-            {activeTab === 'analytics' && <AnalyticsView />}
-
-            {activeTab === 'assistant' && (
-              <AssistantChat cameras={cameras} onModeConfirmed={loadAll} />
-            )}
-
-            {activeTab === 'cameras' && (
-              <CameraManager
-                cameras={cameras}
                 onRefresh={loadAll}
-                isAdmin={isAdmin}
-                onToast={addToast}
-                onRequestSudo={requestSudo}
-              />
-            )}
-
-            {activeTab === 'faces' && (
-              <FaceManager
-                status={status}
-                onStatusRefresh={loadAll}
-                isAdmin={isAdmin}
-                onToast={addToast}
-              />
-            )}
-
-            {activeTab === 'schedules' && (
-              <ScheduleManager
-                status={status}
-                onStatusRefresh={loadAll}
-                isAdmin={isAdmin}
-                onToast={addToast}
-              />
-            )}
-
-            {activeTab === 'simulator' && (
-              <TestSimulator
-                cameras={cameras}
-                onEventCreated={() => {
-                  setEventRefreshToken((n) => n + 1);
-                  loadAll();
+                onOpenWallboard={() => setWallboardOpen(true)}
+                onSystemMaintenance={async (minutes, note) => {
+                  try {
+                    const updated = await api.setSystemMaintenance(minutes, note);
+                    setStatus(updated);
+                    addToast(
+                      'success',
+                      minutes > 0 ? `Đã bật Bảo trì toàn nhà ${minutes} phút.` : 'Đã tắt Bảo trì toàn nhà.'
+                    );
+                  } catch (err) {
+                    addToast('error', err.message);
+                  }
                 }}
+                onQuickActionEvent={async (eventId, action) => {
+                  const prev = recentEvents;
+                  setRecentEvents((list) =>
+                    list.map((e) =>
+                      e.id === eventId
+                        ? {
+                            ...e,
+                            acknowledged: true,
+                            is_false_positive: action === 'false_positive' ? true : e.is_false_positive,
+                          }
+                        : e
+                    )
+                  );
+                  try {
+                    await api.bulkEvents([eventId], action);
+                    addToast(
+                      'success',
+                      action === 'false_positive' ? 'Đã đánh dấu báo nhầm.' : 'Đã xác nhận an toàn.',
+                      action === 'false_positive'
+                        ? {
+                            actionLabel: 'Hoàn tác',
+                            durationMs: 5000,
+                            onAction: async () => {
+                              await api.bulkEvents([eventId], 'clear_fp');
+                              loadAll();
+                            },
+                          }
+                        : {}
+                    );
+                    setEventRefreshToken((n) => n + 1);
+                    await loadAll();
+                  } catch (err) {
+                    setRecentEvents(prev);
+                    addToast('error', err.message);
+                  }
+                }}
+                onSnoozeCamera={async (camId, mins) => {
+                  await api.snoozeCamera(camId, mins);
+                  await loadAll();
+                }}
+                onOpenRoi={(cam) => setRoiModalCam(cam)}
+                onToggleFall={async (cam) => {
+                  await api.updateCamera(cam.id, {
+                    fall_detection_enabled: !cam.fall_detection_enabled,
+                  });
+                  await loadAll();
+                }}
+                onNavigate={handleNavigate}
               />
             )}
 
-            {activeTab === 'system' && (
-              <AdminSystemView
-                currentUser={authState.user}
-                status={status}
-                onStatusRefresh={loadAll}
-                onUserRefresh={checkAuth}
-                onToast={addToast}
-              />
-            )}
-          </Suspense>
+            <Suspense fallback={<Skeleton className="h-64 w-full" />}>
+              {activeTab === 'timeline' && (
+                <EventTimeline
+                  cameras={cameras}
+                  refreshToken={eventRefreshToken}
+                  initialCameraId={timelineCameraFilter}
+                  initialHour={timelineHourFilter}
+                  isAdmin={isAdmin}
+                  onToast={addToast}
+                  onDataMutated={loadAll}
+                />
+              )}
+
+              {activeTab === 'analytics' && <AnalyticsView />}
+
+              {activeTab === 'assistant' && (
+                <AssistantChat cameras={cameras} onModeConfirmed={loadAll} />
+              )}
+
+              {activeTab === 'cameras' && (
+                <CameraManager
+                  cameras={cameras}
+                  onRefresh={loadAll}
+                  isAdmin={isAdmin}
+                  onToast={addToast}
+                  onRequestSudo={requestSudo}
+                />
+              )}
+
+              {activeTab === 'faces' && (
+                <FaceManager
+                  status={status}
+                  onStatusRefresh={loadAll}
+                  isAdmin={isAdmin}
+                  onToast={addToast}
+                />
+              )}
+
+              {activeTab === 'schedules' && (
+                <ScheduleManager
+                  status={status}
+                  onStatusRefresh={loadAll}
+                  isAdmin={isAdmin}
+                  onToast={addToast}
+                />
+              )}
+
+              {activeTab === 'simulator' && (
+                <TestSimulator
+                  cameras={cameras}
+                  onEventCreated={() => {
+                    setEventRefreshToken((n) => n + 1);
+                    loadAll();
+                  }}
+                />
+              )}
+
+              {activeTab === 'system' && (
+                <AdminSystemView
+                  currentUser={authState.user}
+                  status={status}
+                  onStatusRefresh={loadAll}
+                  onUserRefresh={checkAuth}
+                  onToast={addToast}
+                  themePref={themePref}
+                  onChangeThemePref={setThemePref}
+                />
+              )}
+            </Suspense>
+          </div>
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation */}
-      <nav className="fixed bottom-0 inset-x-0 z-30 flex items-center justify-around border-t border-line bg-elevated/95 py-1.5 backdrop-blur md:hidden">
-        {MOBILE_NAV.map((item) => {
+      {/* Mobile Bottom Navigation (>= 44px touch targets) */}
+      <nav className="glass-chrome pb-safe fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-line pt-1.5 md:hidden">
+        {MOBILE_PRIMARY_NAV.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
           return (
@@ -699,26 +824,95 @@ export default function App() {
               key={item.id}
               type="button"
               onClick={() => handleNavigate(item.id)}
-              className={`flex flex-col items-center gap-0.5 px-2 py-1 text-[10px] ${
-                active ? 'text-indigo-400 font-semibold' : 'text-muted'
-              }`}
+              className="flex min-h-[44px] min-w-[56px] flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[10px]"
             >
-              <Icon className="h-4 w-4" />
-              <span>{item.label}</span>
+              <span
+                className={`flex h-6 w-10 items-center justify-center rounded-full transition-colors ${
+                  active ? 'bg-elevated text-ink' : 'text-muted'
+                }`}
+              >
+                <Icon className="h-4 w-4" strokeWidth={active ? 2.1 : 1.75} />
+              </span>
+              <span className={active ? 'font-semibold text-ink' : 'text-muted'}>
+                {item.label}
+              </span>
             </button>
           );
         })}
         <button
           type="button"
-          onClick={() => handleNavigate('system')}
-          className={`flex flex-col items-center gap-0.5 px-2 py-1 text-[10px] ${
-            activeTab === 'system' ? 'text-indigo-400 font-semibold' : 'text-muted'
-          }`}
+          onClick={() => setMobileMenuOpen(true)}
+          className="flex min-h-[44px] min-w-[56px] flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[10px]"
         >
-          <Settings className="h-4 w-4" />
-          <span>Hệ thống</span>
+          <span
+            className={`flex h-6 w-10 items-center justify-center rounded-full transition-colors ${
+              secondaryActive ? 'bg-elevated text-ink' : 'text-muted'
+            }`}
+          >
+            <LayoutGrid className="h-4 w-4" />
+          </span>
+          <span className={secondaryActive ? 'font-semibold text-ink' : 'text-muted'}>
+            Thêm
+          </span>
         </button>
       </nav>
+
+      {/* Mobile Drawer for Secondary Modules */}
+      {mobileMenuOpen && (
+        <Modal
+          title="Menu & Công cụ"
+          subtitle={`${authState.user?.username} (${authState.user?.role})`}
+          onClose={() => setMobileMenuOpen(false)}
+          maxWidth="max-w-md"
+        >
+          <div className="grid grid-cols-2 gap-2">
+            {NAV_ITEMS.filter((i) => !MOBILE_PRIMARY_NAV.some((p) => p.id === i.id)).map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleNavigate(item.id)}
+                  className={`flex min-h-[46px] items-center gap-2.5 rounded-xl border px-3 py-2 text-left text-xs font-medium ${
+                    active ? 'border-strong bg-elevated font-semibold text-ink' : 'border-line bg-surface text-ink'
+                  }`}
+                >
+                  <Icon className="h-4 w-4 shrink-0 text-muted" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap gap-2 border-t border-line pt-3">
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                setWallboardOpen(true);
+              }}
+              className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-[10px] border border-strong bg-surface px-3 text-xs font-medium text-ink"
+            >
+              <Maximize2 className="h-3.5 w-3.5" />
+              <span>Wallboard</span>
+            </button>
+            {isAdmin && !sudoUntil && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  requestSudo();
+                }}
+                className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-[10px] border border-strong bg-surface px-3 text-xs font-medium text-ink"
+              >
+                <Lock className="h-3.5 w-3.5" />
+                <span>Mở Sudo</span>
+              </button>
+            )}
+          </div>
+        </Modal>
+      )}
 
       <Suspense fallback={null}>
         {roiModalCam && (

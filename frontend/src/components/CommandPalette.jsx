@@ -64,7 +64,7 @@ export default function CommandPalette({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg overflow-hidden rounded-2xl border border-line bg-elevated shadow-2xl"
+        className="animate-fade-slide-up w-full max-w-lg overflow-hidden rounded-[20px] border border-line bg-surface shadow-elevated"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-2.5 border-b border-line px-4 py-3">
@@ -75,9 +75,9 @@ export default function CommandPalette({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Tìm trang, camera hoặc đổi chế độ nhà..."
-            className="flex-1 bg-transparent text-sm text-ink placeholder:text-muted focus:outline-none"
+            className="flex-1 bg-transparent text-sm text-ink placeholder:text-caption focus:outline-none"
           />
-          <kbd className="rounded bg-slate-800/30 px-1.5 py-0.5 text-[10px] text-muted">
+          <kbd className="rounded border border-line bg-subtle px-1.5 py-0.5 text-[10px] text-muted">
             ESC
           </kbd>
         </div>
@@ -98,10 +98,10 @@ export default function CommandPalette({
                     cmd.run();
                     onClose();
                   }}
-                  className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs text-ink hover:bg-indigo-600/15"
+                  className="flex w-full items-center justify-between rounded-[10px] px-3 py-2 text-left text-xs text-ink hover:bg-subtle"
                 >
                   <div className="flex items-center gap-2.5">
-                    <Icon className="h-4 w-4 text-indigo-400" />
+                    <Icon className="h-4 w-4 text-muted" />
                     <span>{cmd.label}</span>
                   </div>
                   <div className="flex items-center gap-1 text-[10px] text-muted">

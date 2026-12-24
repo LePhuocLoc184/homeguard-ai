@@ -104,14 +104,14 @@ export default function ScheduleManager({ status, onStatusRefresh, isAdmin = tru
         <Card className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4 text-purple-400" />
+              <Sparkles className="h-4 w-4 text-muted" />
               <h2 className="text-base font-semibold text-ink">
                 Cấu hình Vision LLM & Báo cáo hằng ngày
               </h2>
             </div>
             {status && (
-              <span className="text-xs text-muted">
-                Quota hôm nay: <strong className="text-purple-400">{status.vision_daily_calls}/{status.vision_max_daily_calls}</strong> •
+              <span className="text-xs text-muted tabular-nums">
+                Quota hôm nay: <strong className="text-ink">{status.vision_daily_calls}/{status.vision_max_daily_calls}</strong> •
                 API Key: {status.vision_api_key_configured ? status.vision_api_key_masked : 'Chưa điền trong .env'}
               </span>
             )}
@@ -174,7 +174,7 @@ export default function ScheduleManager({ status, onStatusRefresh, isAdmin = tru
 
       <Card className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2 text-xs text-ink">
-          <CalendarClock className="h-4 w-4 text-indigo-400" />
+          <CalendarClock className="h-4 w-4 text-muted" />
           <span>Múi giờ chạy lịch tự động: <strong>Asia/Ho_Chi_Minh</strong></span>
         </div>
         {isAdmin && (
@@ -194,7 +194,7 @@ export default function ScheduleManager({ status, onStatusRefresh, isAdmin = tru
       </Card>
 
       {error && (
-        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2 text-xs text-rose-300">
+        <div className="rounded-xl border border-[#E95D3A]/45 bg-[#FEF2F2] px-4 py-2 text-xs text-[#991B1B] dark:bg-[#E95D3A]/15 dark:text-[#FCA5A5]">
           {error}
         </div>
       )}
@@ -246,7 +246,9 @@ export default function ScheduleManager({ status, onStatusRefresh, isAdmin = tru
                       type="button"
                       onClick={() => toggleDay(d.id)}
                       className={`rounded-md px-2.5 py-1 text-xs font-medium ${
-                        days.includes(d.id) ? 'bg-indigo-600 text-white' : 'bg-slate-800/40 text-muted'
+                        days.includes(d.id)
+                          ? 'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)]'
+                          : 'border border-line bg-subtle text-muted'
                       }`}
                     >
                       {d.label}
@@ -267,7 +269,7 @@ export default function ScheduleManager({ status, onStatusRefresh, isAdmin = tru
             <Card key={s.id} className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="flex items-center gap-2">
-                  <span className="text-lg font-bold text-indigo-400">{s.trigger_time}</span>
+                  <span className="text-lg font-bold text-ink tabular-nums">{s.trigger_time}</span>
                   <span className="text-sm font-semibold text-ink">{s.name}</span>
                   <Badge>→ {s.target_mode}</Badge>
                 </div>

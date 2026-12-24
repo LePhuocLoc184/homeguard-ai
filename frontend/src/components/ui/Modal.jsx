@@ -12,22 +12,26 @@ export default function Modal({ title, subtitle, onClose, maxWidth = 'max-w-3xl'
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 backdrop-blur-sm sm:items-center sm:p-4"
       onClick={onClose}
     >
       <div
-        className={`max-h-[92vh] w-full ${maxWidth} overflow-y-auto rounded-2xl border border-line bg-elevated p-5 shadow-2xl space-y-4`}
+        role="dialog"
+        aria-modal="true"
+        className={`animate-sheet-up max-h-[92vh] w-full ${maxWidth} overflow-y-auto rounded-t-[20px] border border-line bg-surface p-4 pb-safe shadow-elevated space-y-4 sm:rounded-[20px] sm:p-5`}
         onClick={(e) => e.stopPropagation()}
       >
+        <div className="mx-auto mb-1 h-1 w-10 rounded-full bg-strong sm:hidden" />
         <div className="flex items-start justify-between gap-3">
-          <div>
+          <div className="min-w-0">
             <h3 className="text-base font-semibold text-ink">{title}</h3>
-            {subtitle && <p className="text-xs text-muted">{subtitle}</p>}
+            {subtitle && <p className="mt-0.5 text-xs text-muted">{subtitle}</p>}
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-muted hover:bg-slate-800/10 dark:hover:bg-slate-800 hover:text-ink"
+            aria-label="Đóng"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] text-muted hover:bg-subtle hover:text-ink"
           >
             <X className="h-5 w-5" />
           </button>

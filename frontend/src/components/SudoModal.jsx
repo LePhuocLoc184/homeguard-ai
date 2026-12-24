@@ -40,7 +40,7 @@ export default function SudoModal({ open, totpEnabled, onClose, onUnlocked }) {
     >
       <form onSubmit={handleSubmit} className="space-y-3.5">
         {error && (
-          <div className="flex items-center gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-400">
+          <div className="flex items-center gap-2 rounded-lg border border-[#E95D3A]/45 bg-[#FEF2F2] px-3 py-2 text-xs text-[#991B1B] dark:bg-[#E95D3A]/15 dark:text-[#FCA5A5]">
             <ShieldAlert className="h-4 w-4 shrink-0" />
             <span>{error}</span>
           </div>

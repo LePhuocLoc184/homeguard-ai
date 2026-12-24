@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { Send, Bot, User, CheckCircle2 } from 'lucide-react';
 import { api } from '../api/client';
+import Card from './ui/Card';
+import Button from './ui/Button';
 
 const SAMPLE_QUESTIONS = [
   'Cổng trước có ai không?',
@@ -74,21 +76,21 @@ export default function AssistantChat({ cameras, onModeConfirmed }) {
   };
 
   return (
-    <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 space-y-4">
+    <Card className="p-5 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-base font-semibold text-white">
+          <h2 className="text-base font-semibold text-ink">
             Quản gia AI — Hỏi đáp tiếng Việt (F20)
           </h2>
-          <p className="text-xs text-slate-400">
-            Dùng chung lõi với Telegram Bot: hỏi ảnh gần nhất, thống kê sự kiện SQLite, hoặc xác nhận đổi chế độ.
+          <p className="text-xs text-muted">
+            Dùng chung lõi với Telegram Bot: hỏi ảnh gần nhất, thống kê sự kiện DB, hoặc xác nhận đổi chế độ.
           </p>
         </div>
 
         <select
           value={cameraId}
           onChange={(e) => setCameraId(e.target.value)}
-          className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white"
+          className="min-h-[36px] rounded-[10px] border border-strong bg-surface px-3 py-1.5 text-xs text-ink"
         >
           <option value="">Tự nhận diện camera trong câu hỏi</option>
           {cameras.map((c) => (
@@ -105,29 +107,29 @@ export default function AssistantChat({ cameras, onModeConfirmed }) {
             key={q}
             type="button"
             onClick={() => sendQuestion(q)}
-            className="rounded-full border border-slate-700 bg-slate-950 px-3 py-1 text-xs text-slate-300 hover:border-indigo-500 hover:text-white"
+            className="min-h-[32px] rounded-full border border-line bg-subtle px-3 py-1 text-xs font-medium text-secondary hover:border-strong hover:text-ink"
           >
             {q}
           </button>
         ))}
       </div>
 
-      <div className="max-h-96 space-y-3 overflow-y-auto rounded-xl border border-slate-800 bg-slate-950/70 p-4">
+      <div className="max-h-96 space-y-3 overflow-y-auto rounded-xl border border-line bg-subtle/60 p-4">
         {messages.map((m, idx) => (
           <div
             key={idx}
             className={`flex gap-2.5 ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
           >
             {m.role === 'assistant' && (
-              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-indigo-600/20 text-indigo-400">
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-line bg-surface text-ink">
                 <Bot className="h-4 w-4" />
               </div>
             )}
             <div
               className={`max-w-[82%] space-y-2 rounded-2xl px-3.5 py-2.5 text-sm whitespace-pre-line ${
                 m.role === 'user'
-                  ? 'bg-indigo-600 text-white'
-                  : 'border border-slate-800 bg-slate-900 text-slate-200'
+                  ? 'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)]'
+                  : 'border border-line bg-surface text-ink'
               }`}
             >
               <div>{m.text}</div>
@@ -138,35 +140,35 @@ export default function AssistantChat({ cameras, onModeConfirmed }) {
                       key={i}
                       src={url}
                       alt="Snapshot"
-                      className="max-h-48 w-full rounded-lg border border-slate-700 object-cover"
+                      className="max-h-48 w-full rounded-lg border border-line object-cover"
                     />
                   ))}
                 </div>
               )}
               {m.pendingAction?.type === 'set_mode' && (
-                <button
-                  type="button"
+                <Button
+                  size="xs"
+                  variant="success"
                   onClick={() =>
                     handleConfirmMode(idx, m.pendingAction.target_mode)
                   }
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
                 >
                   <CheckCircle2 className="h-3.5 w-3.5" />
                   <span>
                     Xác nhận chuyển sang {m.pendingAction.target_mode.toUpperCase()}
                   </span>
-                </button>
+                </Button>
               )}
             </div>
             {m.role === 'user' && (
-              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-slate-800 text-slate-300">
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-elevated text-ink">
                 <User className="h-4 w-4" />
               </div>
             )}
           </div>
         ))}
         {loading && (
-          <div className="text-xs text-slate-400">Quản gia AI đang kiểm tra...</div>
+          <div className="text-xs text-muted">Quản gia AI đang kiểm tra...</div>
         )}
       </div>
 
@@ -182,17 +184,13 @@ export default function AssistantChat({ cameras, onModeConfirmed }) {
           value={question}
           onChange={(e) => setQuestion(e.target.value)}
           placeholder="Nhập câu hỏi tiếng Việt (vd: Phòng khách giờ sao rồi?)..."
-          className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+          className="min-h-[40px] flex-1 rounded-[10px] border border-strong bg-surface px-3.5 py-2 text-sm text-ink placeholder:text-caption focus:border-ink focus:outline-none"
         />
-        <button
-          type="submit"
-          disabled={loading || !question.trim()}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
-        >
+        <Button type="submit" disabled={loading || !question.trim()}>
           <Send className="h-4 w-4" />
           <span>Hỏi</span>
-        </button>
+        </Button>
       </form>
-    </div>
+    </Card>
   );
 }

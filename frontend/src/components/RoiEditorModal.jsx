@@ -269,9 +269,10 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-3 sm:p-6 backdrop-blur-sm">
-      <div className="flex max-h-[95vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl">
-        <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/85 p-0 backdrop-blur-sm sm:items-center sm:p-6">
+      <div className="animate-sheet-up glass-chrome pb-safe flex max-h-[95vh] w-full max-w-6xl flex-col overflow-hidden rounded-t-2xl border border-line bg-surface shadow-elevated sm:rounded-2xl">
+        <div className="mx-auto mt-2 h-1 w-10 rounded-full bg-strong sm:hidden" />
+        <div className="flex items-center justify-between border-b border-line px-4 py-3 sm:px-5 sm:py-3.5">
           <div>
             <h3 className="text-base font-bold text-ink">
               Interactive Zone Studio — {camera.name}
@@ -296,7 +297,7 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
           {/* Left Canvas */}
           <div className="lg:col-span-8 space-y-3">
             <div className="flex flex-wrap items-center gap-2">
-              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-elevated px-3 py-1.5 text-xs font-medium text-ink hover:bg-slate-800/20">
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-[10px] border border-strong bg-surface px-3 py-1.5 text-xs font-medium text-ink hover:bg-subtle">
                 <Upload className="h-3.5 w-3.5" />
                 <span>Tải ảnh nền</span>
                 <input
@@ -318,7 +319,7 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
 
               {!webcamActive ? (
                 <Button size="sm" variant="secondary" onClick={startWebcam}>
-                  <Camera className="h-3.5 w-3.5 text-sky-400" />
+                  <Camera className="h-3.5 w-3.5 text-muted" />
                   <span>Chụp từ Webcam</span>
                 </Button>
               ) : (
@@ -349,7 +350,7 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
                 autoPlay
                 playsInline
                 muted
-                className="max-h-56 w-full rounded-xl border border-sky-500/40 bg-black object-contain"
+                className="max-h-56 w-full rounded-xl border border-strong bg-black object-contain"
               />
             )}
 
@@ -362,7 +363,7 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
               onMouseDown={handleMouseDown}
               onMouseMove={handleMouseMove}
               onMouseUp={() => setDraggingIdx(null)}
-              className="aspect-video w-full cursor-crosshair rounded-xl border border-line bg-[#0B0F17]"
+              className="aspect-video w-full cursor-crosshair rounded-xl border border-line bg-[#0B0B0D]"
             />
           </div>
 
@@ -381,8 +382,8 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
                       onClick={() => setZoneType(z.id)}
                       className={`rounded-xl border p-2.5 text-left transition ${
                         zoneType === z.id
-                          ? 'border-indigo-500 bg-indigo-500/10'
-                          : 'border-line bg-elevated hover:border-slate-600'
+                          ? 'border-ink bg-elevated'
+                          : 'border-line bg-surface hover:border-strong'
                       }`}
                     >
                       <div className="flex items-center justify-between">
@@ -423,8 +424,8 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
                             onClick={() => toggleDraftMode(m.id)}
                             className={`rounded-lg px-2.5 py-1 text-xs font-medium ${
                               activeModes.includes(m.id)
-                                ? 'bg-indigo-600 text-white'
-                                : 'border border-line bg-canvas text-muted'
+                                ? 'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)]'
+                                : 'border border-line bg-surface text-muted'
                             }`}
                           >
                             {m.label}
@@ -439,7 +440,7 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
                         checked={packageWatch}
                         onChange={(e) => setPackageWatch(e.target.checked)}
                       />
-                      <Package className="h-3.5 w-3.5 text-sky-400" />
+                      <Package className="h-3.5 w-3.5 text-muted" />
                       <span>Canh hàng giao / vật để lại (Package Watch)</span>
                     </label>
                   </>
@@ -517,7 +518,7 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
             </div>
 
             {error && (
-              <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-400">
+              <div className="rounded-lg border border-[#E95D3A]/45 bg-[#FEF2F2] px-3 py-2 text-xs text-[#991B1B] dark:bg-[#E95D3A]/15 dark:text-[#FCA5A5]">
                 {error}
               </div>
             )}

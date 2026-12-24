@@ -2,14 +2,14 @@ import React from 'react';
 
 export default function EmptyState({ icon: Icon, title, description, action }) {
   return (
-    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line bg-surface p-10 text-center">
+    <div className="animate-fade-slide-up flex flex-col items-center justify-center rounded-2xl border border-dashed border-strong bg-surface px-6 py-10 text-center">
       {Icon && (
-        <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-500/10 text-indigo-400">
-          <Icon className="h-6 w-6" />
+        <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-line bg-subtle text-ink">
+          <Icon className="h-5 w-5" />
         </div>
       )}
       <h3 className="text-sm font-semibold text-ink">{title}</h3>
-      {description && <p className="mt-1 max-w-md text-xs text-muted">{description}</p>}
+      {description && <p className="mt-1 max-w-md text-xs text-muted leading-relaxed">{description}</p>}
       {action && <div className="mt-4">{action}</div>}
     </div>
   );

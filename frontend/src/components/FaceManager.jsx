@@ -195,7 +195,7 @@ export default function FaceManager({ status, onStatusRefresh, isAdmin = true, o
   return (
     <div className="space-y-6">
       {!status?.face_models_ready && (
-        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-300">
+        <div className="rounded-xl border border-[#FACC15]/60 bg-[#FEFCE8] px-4 py-3 text-xs text-[#854D0E] dark:bg-[#FACC15]/10 dark:text-[#FDE047]">
           Chưa có model YuNet & SFace trong <code>backend/models/</code>. Chạy{' '}
           <code>python backend/scripts/download_face_models.py</code> để kích hoạt.
         </div>
@@ -206,8 +206,8 @@ export default function FaceManager({ status, onStatusRefresh, isAdmin = true, o
         <Card className="lg:col-span-7 space-y-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <Sliders className="h-4 w-4 text-sky-400" />
-              <h2 className="text-sm font-bold text-ink">Visual Threshold Lab (Độ nhạy Face ID)</h2>
+              <Sliders className="h-4 w-4 text-muted" />
+              <h2 className="text-sm font-semibold text-ink">Visual Threshold Lab (Độ nhạy Face ID)</h2>
             </div>
             {isAdmin && (
               <Button
@@ -244,7 +244,7 @@ export default function FaceManager({ status, onStatusRefresh, isAdmin = true, o
                 disabled={!isAdmin}
                 value={threshold}
                 onChange={(e) => setThreshold(Number(e.target.value))}
-                className="flex-1 accent-indigo-500"
+                className="flex-1 accent-ink"
               />
               <span>Chặt (0.55)</span>
             </div>
@@ -264,7 +264,7 @@ export default function FaceManager({ status, onStatusRefresh, isAdmin = true, o
                 disabled={!isAdmin}
                 value={margin}
                 onChange={(e) => setMargin(Number(e.target.value))}
-                className="mt-1 w-full accent-indigo-500"
+                className="mt-1 w-full accent-ink"
               />
             </div>
 
@@ -280,11 +280,11 @@ export default function FaceManager({ status, onStatusRefresh, isAdmin = true, o
         {/* 2-Photo Face Comparator */}
         <Card className="lg:col-span-5 space-y-3">
           <div className="flex items-center gap-2">
-            <GitCompare className="h-4 w-4 text-purple-400" />
-            <h2 className="text-sm font-bold text-ink">So sánh thử 2 ảnh khuôn mặt</h2>
+            <GitCompare className="h-4 w-4 text-muted" />
+            <h2 className="text-sm font-semibold text-ink">So sánh thử 2 ảnh khuôn mặt</h2>
           </div>
           <div className="grid grid-cols-2 gap-2 text-xs">
-            <label className="flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-line bg-elevated p-3 text-center hover:border-indigo-500/50">
+            <label className="flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-strong bg-subtle p-3 text-center hover:border-ink">
               <span className="truncate max-w-full font-medium text-ink">
                 {compareFileA ? compareFileA.name : 'Chọn Ảnh A'}
               </span>
@@ -295,7 +295,7 @@ export default function FaceManager({ status, onStatusRefresh, isAdmin = true, o
                 onChange={(e) => setCompareFileA(e.target.files?.[0] || null)}
               />
             </label>
-            <label className="flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-line bg-elevated p-3 text-center hover:border-indigo-500/50">
+            <label className="flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-strong bg-subtle p-3 text-center hover:border-ink">
               <span className="truncate max-w-full font-medium text-ink">
                 {compareFileB ? compareFileB.name : 'Chọn Ảnh B'}
               </span>
@@ -349,7 +349,7 @@ export default function FaceManager({ status, onStatusRefresh, isAdmin = true, o
       </div>
 
       {webcamOn && (
-        <Card className="border-indigo-500/40 space-y-3">
+        <Card className="border-strong space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-semibold text-ink">
               Chụp ảnh mẫu từ Webcam (nên chụp góc thẳng, nghiêng nhẹ trái/phải)
@@ -375,7 +375,7 @@ export default function FaceManager({ status, onStatusRefresh, isAdmin = true, o
       )}
 
       {error && (
-        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-400">
+        <div className="rounded-xl border border-[#E95D3A]/45 bg-[#FEF2F2] px-4 py-2.5 text-xs text-[#991B1B] dark:bg-[#E95D3A]/15 dark:text-[#FCA5A5]">
           {error}
         </div>
       )}
@@ -457,8 +457,8 @@ export default function FaceManager({ status, onStatusRefresh, isAdmin = true, o
                           onClick={() => toggleDay(d.id)}
                           className={`rounded-md px-2 py-1 text-xs font-medium ${
                             form.allowed_days.includes(d.id)
-                              ? 'bg-indigo-600 text-white'
-                              : 'bg-slate-800/40 text-muted'
+                              ? 'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)]'
+                              : 'border border-line bg-subtle text-muted'
                           }`}
                         >
                           {d.label}
@@ -524,7 +524,7 @@ export default function FaceManager({ status, onStatusRefresh, isAdmin = true, o
                       />
                     </label>
                     <Button size="xs" variant="secondary" onClick={() => startWebcamFor(face.id)}>
-                      <Camera className="h-3.5 w-3.5 text-sky-400" />
+                      <Camera className="h-3.5 w-3.5 text-muted" />
                       <span>Chụp Webcam</span>
                     </Button>
                     <Button
@@ -589,11 +589,11 @@ export default function FaceManager({ status, onStatusRefresh, isAdmin = true, o
                             <span className="text-muted">Chất lượng</span>
                             <span className="font-semibold text-ink">{Math.round(q)}/100</span>
                           </div>
-                          <div className="h-1 w-full overflow-hidden rounded-full bg-slate-800">
+                          <div className="h-1 w-full overflow-hidden rounded-full bg-elevated">
                             <div className={`h-full ${qColor}`} style={{ width: `${q}%` }} />
                           </div>
                           {s.quality_warnings?.length > 0 && (
-                            <div className="truncate text-[10px] text-amber-400" title={s.quality_warnings.join(', ')}>
+                            <div className="truncate text-[10px] text-[#854D0E] dark:text-[#FDE047]" title={s.quality_warnings.join(', ')}>
                               ⚠️ {s.quality_warnings[0]}
                             </div>
                           )}

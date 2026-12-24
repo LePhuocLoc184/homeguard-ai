@@ -31,33 +31,44 @@ export default function WallboardModal({
   const cols =
     cameras.length <= 1
       ? 'grid-cols-1'
-      : cameras.length <= 4
-        ? 'grid-cols-1 md:grid-cols-2'
-        : 'grid-cols-1 md:grid-cols-2 xl:grid-cols-3';
+      : cameras.length <= 2
+        ? 'grid-cols-1 lg:grid-cols-2'
+        : cameras.length <= 4
+          ? 'grid-cols-1 md:grid-cols-2'
+          : 'grid-cols-1 md:grid-cols-2 xl:grid-cols-3';
+
+  const tickerItems = recentEvents.slice(0, 6);
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-[#070A10] text-slate-100">
-      <header className="flex h-14 items-center justify-between border-b border-white/10 px-5">
-        <div className="flex items-center gap-3">
-          <Shield className="h-5 w-5 text-sky-400" />
+    <div className="fixed inset-0 z-50 flex flex-col bg-[#0B0B0D] text-[#F4F4F6]">
+      <header className="flex min-h-[56px] flex-wrap items-center justify-between gap-3 border-b border-white/10 bg-[#121214] px-4 py-2 sm:px-6">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex h-8 w-8 items-center justify-center rounded-[8px] bg-[#F4F4F6] text-[#0B0B0D]">
+            <Shield className="h-4 w-4" strokeWidth={1.8} />
+          </div>
           <span className="text-sm font-bold tracking-wide">HOMEGUARD WALLBOARD</span>
           <Badge tone={status?.house_mode === 'away' ? 'red' : status?.house_mode === 'night' ? 'yellow' : 'green'}>
             {status?.house_mode?.toUpperCase()}
           </Badge>
           <Badge tone={sseConnected ? 'green' : 'yellow'}>
-            <Radio className="h-3 w-3 animate-pulse" />
+            <Radio className="h-3 w-3 animate-pulse motion-reduce:animate-none" />
             <span>{sseConnected ? 'LIVE' : 'RECONNECTING'}</span>
           </Badge>
         </div>
 
         <div className="flex items-center gap-4">
-          <span className="text-base font-semibold tabular-nums text-slate-200">
-            {clock.toLocaleTimeString('vi-VN')} • {clock.toLocaleDateString('vi-VN')}
-          </span>
+          <div className="text-right tabular-nums">
+            <div className="text-lg font-bold leading-tight text-slate-100 sm:text-xl">
+              {clock.toLocaleTimeString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour12: false })}
+            </div>
+            <div className="text-[11px] text-slate-400">
+              {clock.toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}
+            </div>
+          </div>
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs hover:bg-white/10"
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-medium hover:bg-white/10"
           >
             <Minimize2 className="h-3.5 w-3.5" />
             <span>Thoát (ESC)</span>
@@ -65,17 +76,24 @@ export default function WallboardModal({
         </div>
       </header>
 
-      <div className={`grid flex-1 gap-3 p-4 overflow-y-auto ${cols}`}>
+      <div className={`grid flex-1 gap-3.5 overflow-y-auto p-4 ${cols}`}>
         {cameras.map((cam) => {
           const latestEv = recentEvents.find((e) => e.camera_id === cam.id);
-          const hasRed = latestEv && !latestEv.acknowledged && latestEv.alert_level === 'RED';
+          const hasRed =
+            latestEv && !latestEv.acknowledged && (latestEv.alert_level === 'RED' || latestEv.fall_detected);
           return (
             <div
               key={cam.id}
-              className={`relative aspect-video overflow-hidden rounded-xl border bg-black ${
-                hasRed ? 'border-rose-500 ring-2 ring-rose-500/40' : 'border-white/10'
+              className={`relative aspect-video overflow-hidden rounded-2xl border bg-black ${
+                hasRed ? 'border-rose-500' : 'border-white/10'
               }`}
             >
+              {hasRed && (
+                <div
+                  aria-hidden="true"
+                  className="animate-attention-ring pointer-events-none absolute inset-0 z-10 rounded-2xl border-2 border-rose-500"
+                />
+              )}
               {cam.last_snapshot_url ? (
                 <img
                   src={cam.last_snapshot_url}
@@ -87,11 +105,11 @@ export default function WallboardModal({
                   {cam.name} — Chưa có khung hình
                 </div>
               )}
-              <div className="absolute inset-x-0 bottom-0 flex items-center justify-between bg-gradient-to-t from-black/85 via-black/45 to-transparent px-3.5 py-2.5">
-                <div>
-                  <div className="text-sm font-semibold">{cam.name}</div>
+              <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-gradient-to-t from-black/90 via-black/55 to-transparent px-4 py-3">
+                <div className="min-w-0">
+                  <div className="truncate text-sm font-semibold">{cam.name}</div>
                   {latestEv && (
-                    <div className="truncate max-w-md text-xs text-slate-300">
+                    <div className="max-w-lg truncate text-xs text-slate-300">
                       {latestEv.ai_description || latestEv.notes}
                     </div>
                   )}
@@ -105,25 +123,36 @@ export default function WallboardModal({
         })}
       </div>
 
-      {/* Bottom Live Alert Ticker */}
-      <footer className="flex h-11 items-center gap-3 overflow-x-auto border-t border-white/10 bg-[#0B0F17] px-5 text-xs">
+      {/* Smooth Horizontal Marquee Live Alert Ticker */}
+      <footer className="pb-safe flex min-h-[44px] items-center gap-3 overflow-hidden border-t border-white/10 bg-[#121214] px-4 text-xs sm:px-6">
         <span className="shrink-0 font-semibold uppercase tracking-wider text-slate-400">
           Mới nhất:
         </span>
-        {recentEvents.slice(0, 5).map((ev) => (
-          <div key={ev.id} className="flex shrink-0 items-center gap-1.5 rounded-lg bg-white/5 px-2.5 py-1">
-            <Badge tone={ev.alert_level === 'RED' ? 'red' : ev.alert_level === 'YELLOW' ? 'yellow' : 'green'}>
-              {ev.fall_detected ? 'TÉ NGÃ' : ev.alert_level}
-            </Badge>
-            <span className="font-medium">{ev.camera_name}:</span>
-            <span className="max-w-xs truncate text-slate-300">
-              {ev.ai_description || ev.notes}
-            </span>
-            <span className="tabular-nums text-slate-400">
-              ({formatTimeVN(ev.created_at)})
-            </span>
+        {tickerItems.length === 0 ? (
+          <span className="text-slate-400">Chưa có sự kiện nào gần đây.</span>
+        ) : (
+          <div className="relative min-w-0 flex-1 overflow-hidden">
+            <div className="animate-ticker flex w-max items-center gap-3">
+              {[...tickerItems, ...tickerItems].map((ev, i) => (
+                <div
+                  key={`${ev.id}-${i}`}
+                  className="flex shrink-0 items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1"
+                >
+                  <Badge tone={ev.alert_level === 'RED' ? 'red' : ev.alert_level === 'YELLOW' ? 'yellow' : 'green'}>
+                    {ev.fall_detected ? 'TÉ NGÃ' : ev.alert_level}
+                  </Badge>
+                  <span className="font-medium text-slate-100">{ev.camera_name}:</span>
+                  <span className="max-w-xs truncate text-slate-300">
+                    {ev.ai_description || ev.notes}
+                  </span>
+                  <span className="tabular-nums text-slate-400">
+                    ({formatTimeVN(ev.created_at)})
+                  </span>
+                </div>
+              ))}
+            </div>
           </div>
-        ))}
+        )}
       </footer>
     </div>
   );

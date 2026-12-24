@@ -10,10 +10,22 @@ export default {
       colors: {
         canvas: 'var(--bg-canvas)',
         surface: 'var(--bg-surface)',
+        subtle: 'var(--bg-subtle)',
         elevated: 'var(--bg-elevated)',
-        line: 'var(--border-line)',
+        hoverbg: 'var(--bg-hover)',
+        line: 'var(--border-subtle)',
+        strong: 'var(--border-strong)',
         ink: 'var(--text-primary)',
+        secondary: 'var(--text-secondary)',
         muted: 'var(--text-muted)',
+        caption: 'var(--text-caption)',
+      },
+      boxShadow: {
+        elevated: 'var(--shadow-popover)',
+      },
+      transitionTimingFunction: {
+        'out-expo': 'var(--ease-out-expo)',
+        spring: 'var(--ease-spring)',
       },
     },
   },

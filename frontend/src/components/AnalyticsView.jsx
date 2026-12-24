@@ -4,6 +4,7 @@ import { api } from '../api/client';
 import Card from './ui/Card';
 import Button from './ui/Button';
 import Badge from './ui/Badge';
+import AnimatedNumber from './ui/AnimatedNumber';
 
 export default function AnalyticsView() {
   const [days, setDays] = useState(7);
@@ -29,9 +30,6 @@ export default function AnalyticsView() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-base font-semibold text-ink">
-            Phân tích hoạt động, Điểm tin cậy Camera & Hiệu năng AI
-          </h2>
           <p className="text-xs text-muted">
             Thống kê theo múi giờ Asia/Ho_Chi_Minh (đã loại bỏ sự kiện trong Thùng rác).
           </p>
@@ -61,41 +59,49 @@ export default function AnalyticsView() {
       ) : (
         <>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <Card>
-              <div className="flex items-center justify-between text-xs text-muted">
-                <span>Tổng sự kiện ({days} ngày)</span>
-                <BarChart3 className="h-4 w-4 text-indigo-400" />
+            <Card className="p-5 flex flex-col justify-between">
+              <div className="flex items-start justify-between">
+                <div className="text-[30px] font-semibold leading-none text-ink tabular-nums">
+                  <AnimatedNumber value={data.total_events} />
+                </div>
+                <BarChart3 className="h-[18px] w-[18px] text-muted" strokeWidth={1.65} />
               </div>
-              <div className="mt-1 text-2xl font-bold text-ink tabular-nums">{data.total_events}</div>
-            </Card>
-            <Card>
-              <div className="flex items-center justify-between text-xs text-muted">
-                <span>Độ trễ Vision LLM TB</span>
-                <Sparkles className="h-4 w-4 text-purple-400" />
-              </div>
-              <div className="mt-1 text-2xl font-bold text-ink tabular-nums">
-                {data.avg_vision_latency_ms} ms
-              </div>
-              <div className="text-[11px] text-muted tabular-nums">
-                {data.vision_calls_in_window} lượt phân tích
+              <div className="mt-5 text-xs font-medium text-muted">
+                Tổng sự kiện ({days} ngày)
               </div>
             </Card>
-            <Card>
-              <div className="flex items-center justify-between text-xs text-muted">
-                <span>Camera có báo nhầm</span>
-                <AlertTriangle className="h-4 w-4 text-amber-400" />
+            <Card className="p-5 flex flex-col justify-between">
+              <div className="flex items-start justify-between">
+                <div className="text-[30px] font-semibold leading-none text-ink tabular-nums">
+                  <AnimatedNumber value={data.avg_vision_latency_ms} /> <span className="text-base font-medium text-muted">ms</span>
+                </div>
+                <Sparkles className="h-[18px] w-[18px] text-muted" strokeWidth={1.65} />
               </div>
-              <div className="mt-1 text-2xl font-bold text-ink tabular-nums">
-                {data.camera_false_positive_rates.filter((c) => c.false_positive > 0).length}
+              <div className="mt-5 flex items-center justify-between text-xs">
+                <span className="font-medium text-muted">Độ trễ Vision LLM TB</span>
+                <span className="text-[11px] text-caption tabular-nums">{data.vision_calls_in_window} lượt</span>
+              </div>
+            </Card>
+            <Card className="p-5 flex flex-col justify-between">
+              <div className="flex items-start justify-between">
+                <div className="text-[30px] font-semibold leading-none text-ink tabular-nums">
+                  <AnimatedNumber
+                    value={data.camera_false_positive_rates.filter((c) => c.false_positive > 0).length}
+                  />
+                </div>
+                <AlertTriangle className="h-[18px] w-[18px] text-muted" strokeWidth={1.65} />
+              </div>
+              <div className="mt-5 text-xs font-medium text-muted">
+                Camera có báo nhầm
               </div>
             </Card>
           </div>
 
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             {/* 0-23h hourly distribution */}
-            <Card className="print-card space-y-3">
+            <Card className="print-card p-5 space-y-3">
               <div className="flex items-center gap-2 text-sm font-semibold text-ink">
-                <Clock className="h-4 w-4 text-sky-400" />
+                <Clock className="h-4 w-4 text-muted" />
                 <span>Mật độ sự kiện theo khung giờ (0h–23h)</span>
               </div>
               <div className="flex h-44 items-end gap-1 pt-4">
@@ -106,11 +112,15 @@ export default function AnalyticsView() {
                       <div className="relative flex h-32 w-full items-end">
                         <div
                           title={`${h.hour}:00 — ${h.count} sự kiện`}
-                          className="w-full rounded-t bg-indigo-500/80 transition-all group-hover:bg-indigo-400"
+                          className={`w-full rounded-t transition-opacity ${
+                            h.count > 0
+                              ? 'bg-[var(--btn-primary-bg)] opacity-85 group-hover:opacity-100'
+                              : 'bg-elevated'
+                          }`}
                           style={{ height: `${Math.max(pct, h.count > 0 ? 6 : 2)}%` }}
                         />
                       </div>
-                      <span className="text-[9px] text-muted tabular-nums">
+                      <span className="text-[9px] text-caption tabular-nums">
                         {h.hour % 3 === 0 ? h.hour : ''}
                       </span>
                     </div>
@@ -120,15 +130,15 @@ export default function AnalyticsView() {
             </Card>
 
             {/* Daily stacked bar chart */}
-            <Card className="print-card space-y-3">
+            <Card className="print-card p-5 space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-sm font-semibold text-ink">
                   Phân bổ RED / YELLOW / GREEN theo ngày
                 </span>
-                <div className="flex gap-2 text-[10px]">
-                  <span className="text-rose-400">● RED</span>
-                  <span className="text-amber-400">● YELLOW</span>
-                  <span className="text-emerald-400">● GREEN</span>
+                <div className="flex gap-2.5 text-[11px] font-medium">
+                  <span className="text-[#991B1B] dark:text-[#FCA5A5]">● RED</span>
+                  <span className="text-[#854D0E] dark:text-[#FDE047]">● YELLOW</span>
+                  <span className="text-[#065F46] dark:text-[#6EE7B7]">● GREEN</span>
                 </div>
               </div>
               <div className="flex h-44 items-end gap-1.5 pt-4 overflow-x-auto">
@@ -144,15 +154,15 @@ export default function AnalyticsView() {
                         className="flex h-32 w-full items-end"
                       >
                         <div
-                          className="flex w-full flex-col overflow-hidden rounded-t bg-slate-800/40"
+                          className="flex w-full flex-col overflow-hidden rounded-t bg-elevated"
                           style={{ height: `${Math.max(totalH, d.total > 0 ? 8 : 2)}%` }}
                         >
-                          <div className="bg-rose-500" style={{ height: `${rPct}%` }} />
-                          <div className="bg-amber-400" style={{ height: `${yPct}%` }} />
-                          <div className="bg-emerald-500" style={{ height: `${gPct}%` }} />
+                          <div className="bg-[#E95D3A]" style={{ height: `${rPct}%` }} />
+                          <div className="bg-[#FACC15]" style={{ height: `${yPct}%` }} />
+                          <div className="bg-[#34D399]" style={{ height: `${gPct}%` }} />
                         </div>
                       </div>
-                      <span className="text-[9px] text-muted tabular-nums">{d.date.slice(5)}</span>
+                      <span className="text-[9px] text-caption tabular-nums">{d.date.slice(5)}</span>
                     </div>
                   );
                 })}
@@ -160,10 +170,10 @@ export default function AnalyticsView() {
             </Card>
           </div>
 
-          {/* Camera Reliability Score + Actionable Recommendations */}
-          <Card className="print-card space-y-3">
+          {/* Camera Reliability Score */}
+          <Card className="print-card p-5 space-y-3">
             <div className="flex items-center gap-2">
-              <ShieldCheck className="h-4 w-4 text-emerald-400" />
+              <ShieldCheck className="h-4 w-4 text-muted" />
               <h3 className="text-sm font-semibold text-ink">
                 Điểm Tin Cậy Camera (Camera Reliability Score)
               </h3>
@@ -181,22 +191,20 @@ export default function AnalyticsView() {
                         : 'red';
                   const bar =
                     cam.reliability_score >= 85
-                      ? 'bg-emerald-500'
+                      ? 'bg-[#34D399]'
                       : cam.reliability_score >= 60
-                        ? 'bg-amber-400'
-                        : 'bg-rose-500';
+                        ? 'bg-[#FACC15]'
+                        : 'bg-[#E95D3A]';
                   return (
                     <div
                       key={cam.camera_id}
-                      className="rounded-xl border border-line bg-elevated p-3 space-y-2 text-xs"
+                      className="rounded-xl border border-line bg-subtle/60 p-3.5 space-y-2 text-xs"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-semibold text-ink">{cam.camera_name}</span>
-                        <Badge tone={tone} className="tabular-nums">
-                          {cam.reliability_score}/100
-                        </Badge>
+                        <Badge tone={tone}>{cam.reliability_score}/100</Badge>
                       </div>
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-canvas">
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-elevated">
                         <div className={`h-full ${bar}`} style={{ width: `${cam.reliability_score}%` }} />
                       </div>
                       <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted tabular-nums">
@@ -207,7 +215,7 @@ export default function AnalyticsView() {
                           <span>Lệch giờ: {cam.clock_drift_seconds}s</span>
                         )}
                       </div>
-                      <p className="text-[11px] text-ink/90">{cam.recommendation_vi}</p>
+                      <p className="text-[11px] text-secondary">{cam.recommendation_vi}</p>
                     </div>
                   );
                 })}
@@ -215,8 +223,8 @@ export default function AnalyticsView() {
             )}
           </Card>
 
-          {/* False Positive Rate by Camera */}
-          <Card className="print-card space-y-3">
+          {/* False Positive Rate */}
+          <Card className="print-card p-5 space-y-3">
             <h3 className="text-sm font-semibold text-ink">
               Tỉ lệ báo nhầm (False Positive) theo từng Camera
             </h3>
@@ -234,7 +242,7 @@ export default function AnalyticsView() {
                     </div>
                     <div className="h-2 w-full overflow-hidden rounded-full bg-elevated">
                       <div
-                        className="h-full rounded-full bg-amber-500"
+                        className="h-full rounded-full bg-[#FBB089]"
                         style={{ width: `${Math.min(100, c.false_positive_rate)}%` }}
                       />
                     </div>

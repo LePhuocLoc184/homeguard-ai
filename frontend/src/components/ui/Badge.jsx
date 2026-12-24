@@ -1,18 +1,25 @@
 import React from 'react';
 
 const TONES = {
-  neutral: 'border-line bg-elevated text-muted',
-  green: 'border-emerald-500/30 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300',
-  yellow: 'border-amber-500/30 bg-amber-500/15 text-amber-600 dark:text-amber-300',
-  red: 'border-rose-500/30 bg-rose-500/15 text-rose-600 dark:text-rose-300',
-  indigo: 'border-indigo-500/30 bg-indigo-500/15 text-indigo-600 dark:text-indigo-300',
-  purple: 'border-purple-500/30 bg-purple-500/15 text-purple-600 dark:text-purple-300',
+  neutral: 'border-line bg-subtle text-secondary',
+  green:
+    'border-[#34D399]/50 bg-[#ECFDF5] text-[#065F46] dark:border-[#34D399]/35 dark:bg-[#34D399]/15 dark:text-[#6EE7B7]',
+  yellow:
+    'border-[#FACC15]/60 bg-[#FEFCE8] text-[#854D0E] dark:border-[#FACC15]/35 dark:bg-[#FACC15]/15 dark:text-[#FDE047]',
+  peach:
+    'border-[#FBB089]/60 bg-[#FFF7ED] text-[#9A3412] dark:border-[#FBB089]/35 dark:bg-[#FBB089]/15 dark:text-[#FDBA74]',
+  red:
+    'border-[#E95D3A]/45 bg-[#FEF2F2] text-[#991B1B] dark:border-[#E95D3A]/40 dark:bg-[#E95D3A]/18 dark:text-[#FCA5A5]',
+  indigo: 'border-strong bg-elevated text-ink',
+  purple: 'border-[#FBB089]/60 bg-[#FFF7ED] text-[#9A3412] dark:border-[#FBB089]/35 dark:bg-[#FBB089]/15 dark:text-[#FDBA74]',
 };
 
 export default function Badge({ tone = 'neutral', className = '', children }) {
   return (
     <span
-      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${TONES[tone] || TONES.neutral} ${className}`}
+      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold leading-tight tabular-nums ${
+        TONES[tone] || TONES.neutral
+      } ${className}`}
     >
       {children}
     </span>
