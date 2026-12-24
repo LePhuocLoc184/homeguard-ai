@@ -1,4 +1,4 @@
-"""Rule engine evaluating alert severity (GREEN/YELLOW/RED), Zone priority, snooze, and cooldown."""
+"""Rule engine evaluating alert severity, Zone priority, Maintenance Mode, snooze, and cooldown (Phase 6)."""
 
 from datetime import datetime, timezone
 from typing import Optional, Tuple
@@ -18,13 +18,13 @@ def evaluate_alert(
     face_trust_level: Optional[str] = None,
     zone_priority_override: Optional[str] = None,
     notify_on_green: bool = False,
+    system_maintenance_until: Optional[datetime] = None,
+    system_maintenance_note: str = "",
 ) -> Tuple[str, bool, str]:
-    """Determine alert level (GREEN/YELLOW/RED) respecting face trust, zone rules, snooze & cooldown."""
+    """Determine alert level (GREEN/YELLOW/RED) respecting face trust, zones, maintenance, snooze & cooldown."""
     if person_count <= 0:
         return "GREEN", False, "No person detected"
 
-    # If a specific zone explicitly triggered in 'home' mode (via active_modes), honor zone_priority_override;
-    # otherwise suppress alerts in 'home' mode.
     if house_mode == "home" and zone_priority_override is None:
         return "GREEN", False, "House mode is 'home'; alert suppressed"
 
@@ -37,9 +37,29 @@ def evaluate_alert(
     else:
         alert_level = "RED" if house_mode == "away" else "YELLOW"
 
-    # Warning zone caps unknown-person alert at YELLOW when in warning-only zone during night/home
     if zone_priority_override == "YELLOW" and house_mode != "away" and alert_level == "RED":
         alert_level = "YELLOW"
+
+    # Whole-house or per-camera Maintenance Mode suppresses Telegram notifications while keeping logs
+    if system_maintenance_until is not None:
+        sys_maint = _ensure_utc(system_maintenance_until)
+        if now < sys_maint:
+            note_s = f" ({system_maintenance_note})" if system_maintenance_note else ""
+            return (
+                alert_level,
+                False,
+                f"Toàn nhà đang Bảo trì đến {sys_maint.strftime('%H:%M UTC')}{note_s}",
+            )
+
+    if camera.maintenance_until is not None:
+        cam_maint = _ensure_utc(camera.maintenance_until)
+        if now < cam_maint:
+            note_s = f" ({camera.maintenance_note})" if camera.maintenance_note else ""
+            return (
+                alert_level,
+                False,
+                f"Camera đang Bảo trì đến {cam_maint.strftime('%H:%M UTC')}{note_s}",
+            )
 
     if camera.snoozed_until is not None:
         snooze_dt = _ensure_utc(camera.snoozed_until)

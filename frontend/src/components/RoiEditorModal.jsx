@@ -71,6 +71,7 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
   const imgRef = useRef(null);
   const videoRef = useRef(null);
   const streamRef = useRef(null);
+  const uploadBlobRef = useRef('');
 
   const stopWebcam = useCallback(() => {
     if (streamRef.current) {
@@ -80,7 +81,10 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
     setWebcamActive(false);
   }, []);
 
-  useEffect(() => () => stopWebcam(), [stopWebcam]);
+  useEffect(() => () => {
+    stopWebcam();
+    if (uploadBlobRef.current) URL.revokeObjectURL(uploadBlobRef.current);
+  }, [stopWebcam]);
 
   const startWebcam = async () => {
     setError('');
@@ -303,7 +307,10 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
                     const f = e.target.files?.[0];
                     if (f) {
                       stopWebcam();
-                      setBgUrl(URL.createObjectURL(f));
+                      if (uploadBlobRef.current) URL.revokeObjectURL(uploadBlobRef.current);
+                      const u = URL.createObjectURL(f);
+                      uploadBlobRef.current = u;
+                      setBgUrl(u);
                     }
                   }}
                 />

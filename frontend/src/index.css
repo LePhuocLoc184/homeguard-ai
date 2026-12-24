@@ -3,19 +3,19 @@
 @tailwind utilities;
 
 :root {
-  --bg-canvas: #f3f4f6;
+  --bg-canvas: #f3f5f8;
   --bg-surface: #ffffff;
-  --bg-elevated: #f9fafb;
+  --bg-elevated: #f8fafc;
   --border-line: rgba(15, 23, 42, 0.10);
   --text-primary: #0f172a;
-  --text-muted: #4b5563;
+  --text-muted: #475569;
 }
 
 html.dark {
-  --bg-canvas: #0B0F17;
+  --bg-canvas: #090D16;
   --bg-surface: #111827;
-  --bg-elevated: #1A2232;
-  --border-line: rgba(255, 255, 255, 0.08);
+  --bg-elevated: #182133;
+  --border-line: rgba(255, 255, 255, 0.07);
   --text-primary: #F3F4F6;
   --text-muted: #9CA3AF;
 }
@@ -41,5 +41,29 @@ body {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+}
+
+/* Clean PDF / Print Incident Report formatting */
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-size: 11pt;
+  }
+  aside, header, nav, .no-print, button, input[type="checkbox"] {
+    display: none !important;
+  }
+  main {
+    max-width: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+  .glass-panel, .print-card {
+    background: #ffffff !important;
+    color: #000000 !important;
+    border: 1px solid #cbd5e1 !important;
+    break-inside: avoid;
+    box-shadow: none !important;
   }
 }

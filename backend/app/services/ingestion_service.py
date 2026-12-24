@@ -92,8 +92,8 @@ def _validate_image_bytes_and_exif(
                             dt_str.strip()[:19], "%Y:%m:%d %H:%M:%S"
                         ).replace(tzinfo=ZoneInfo(settings.timezone))
                         drift_seconds = int((cam_local.astimezone(timezone.utc) - now_utc).total_seconds())
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Skipped malformed EXIF timestamp: %s", exc)
             img.verify()
     except ValueError:
         raise
@@ -259,6 +259,8 @@ def _execute_pipeline(
 
     annotated_dir = settings.snapshots_dir / camera_id / "annotated"
     annotated_path = annotated_dir / f"{raw_path.stem}.jpg"
+    thumb_dir = settings.snapshots_dir / camera_id / "thumb"
+    thumb_placeholder = thumb_dir / f"{raw_path.stem}.webp"
 
     context = PipelineContext(
         camera_id=camera.id,
@@ -267,6 +269,7 @@ def _execute_pipeline(
         confidence_threshold=camera.confidence_threshold,
         raw_image_path=raw_path,
         annotated_image_path=annotated_path,
+        thumbnail_path=thumb_placeholder,
         source=source,
         timestamp=now,
         roi_polygons=roi_polygons,
@@ -311,6 +314,8 @@ def _execute_pipeline(
         face_trust_level=result.alert_override,
         zone_priority_override=result.zone_priority_override,
         notify_on_green=result.notify_on_green,
+        system_maintenance_until=state.maintenance_until,
+        system_maintenance_note=state.maintenance_note or "",
     )
 
     if loitering_detected and alert_level != "GREEN":
@@ -323,7 +328,11 @@ def _execute_pipeline(
     if settings.burst_window_seconds > 0:
         recent_burst_event = (
             db.query(Event)
-            .filter(Event.camera_id == camera.id, Event.created_at >= burst_cutoff)
+            .filter(
+                Event.camera_id == camera.id,
+                Event.created_at >= burst_cutoff,
+                Event.deleted_at.is_(None),
+            )
             .order_by(Event.created_at.desc())
             .first()
         )
@@ -337,6 +346,7 @@ def _execute_pipeline(
 
     # Vision LLM (single or Multi-Frame Burst stitching when 2nd frame arrives)
     vision_analysis = None
+    event_fall_hit = False
     is_fall_alert = False
     should_call_vision = result.person_count > 0 and (
         camera.fall_detection_enabled
@@ -350,7 +360,6 @@ def _execute_pipeline(
         first_raw = Path(recent_burst_event.raw_image_path)
         if first_raw.is_file() and first_raw != raw_path:
             extra_frames = [first_raw, raw_path]
-        # Run one Multi-Frame upgrade if burst didn't have multi-frame yet and fall/RED is active
         if recent_burst_event.ai_description and "[Multi-Frame]" not in (recent_burst_event.notes or ""):
             if camera.fall_detection_enabled or alert_level == "RED":
                 bypass_vision_cd = True
@@ -379,17 +388,22 @@ def _execute_pipeline(
         and vision_analysis.fall_detected
         and vision_analysis.fall_confidence >= settings.fall_alert_min_confidence
     ):
+        event_fall_hit = True
         alert_level = "RED"
         reason = f"CẢNH BÁO NGHI VẤN TÉ NGÃ ({vision_analysis.fall_confidence:.0%})"
         snoozed = (
             camera.snoozed_until is not None
             and now < _ensure_utc(camera.snoozed_until)
         )
+        maint_active = (
+            (camera.maintenance_until is not None and now < _ensure_utc(camera.maintenance_until))
+            or (state.maintenance_until is not None and now < _ensure_utc(state.maintenance_until))
+        )
         fall_cd_ok = (
             camera.last_fall_alert_at is None
             or (now - _ensure_utc(camera.last_fall_alert_at)).total_seconds() >= settings.fall_cooldown_seconds
         )
-        if not snoozed and fall_cd_ok:
+        if not snoozed and not maint_active and fall_cd_ok:
             should_notify = True
             is_fall_alert = True
             camera.last_fall_alert_at = now
@@ -428,6 +442,7 @@ def _execute_pipeline(
                     "face_quality": prev_q,
                     "raw_image_url": to_storage_url(recent_burst_event.raw_image_path),
                     "annotated_image_url": to_storage_url(recent_burst_event.annotated_image_path),
+                    "thumbnail_url": to_storage_url(recent_burst_event.thumbnail_path),
                     "matched_faces": prev_faces,
                 }
             )
@@ -439,6 +454,7 @@ def _execute_pipeline(
                 "face_quality": result.best_face_quality,
                 "raw_image_url": to_storage_url(str(raw_path)),
                 "annotated_image_url": to_storage_url(str(annotated_path)),
+                "thumbnail_url": to_storage_url(str(result.thumbnail_path)) if result.thumbnail_path else None,
                 "matched_faces": result.matched_faces,
             }
         )
@@ -456,6 +472,8 @@ def _execute_pipeline(
             recent_burst_event.person_count = max(recent_burst_event.person_count, result.person_count)
             recent_burst_event.raw_image_path = str(raw_path)
             recent_burst_event.annotated_image_path = str(annotated_path)
+            if result.thumbnail_path:
+                recent_burst_event.thumbnail_path = str(result.thumbnail_path)
             recent_burst_event.detections_json = json.dumps([d.to_dict() for d in result.detections])
             recent_burst_event.matched_faces_json = json.dumps(result.matched_faces)
 
@@ -479,7 +497,7 @@ def _execute_pipeline(
             recent_burst_event.loitering_detected = True
         if result.package_detected:
             recent_burst_event.package_detected = True
-        if is_fall_alert and not recent_burst_event.fall_detected:
+        if event_fall_hit and not recent_burst_event.fall_detected:
             recent_burst_event.fall_detected = True
             recent_burst_event.fall_confidence = vision_analysis.fall_confidence if vision_analysis else None
             recent_burst_event.fall_reason_vi = vision_analysis.fall_reason_vi if vision_analysis else None
@@ -519,11 +537,12 @@ def _execute_pipeline(
         matched_faces_json=json.dumps(result.matched_faces),
         raw_image_path=str(raw_path),
         annotated_image_path=str(annotated_path),
+        thumbnail_path=str(result.thumbnail_path) if result.thumbnail_path else None,
         telegram_sent=False,
         ai_description=vision_analysis.summary_vi if vision_analysis else "",
         risk_hint=vision_analysis.risk_hint if vision_analysis else None,
-        fall_detected=vision_analysis.fall_detected if vision_analysis else False,
-        fall_confidence=vision_analysis.fall_confidence if vision_analysis else None,
+        fall_detected=event_fall_hit,
+        fall_confidence=(vision_analysis.fall_confidence if vision_analysis and event_fall_hit else (vision_analysis.fall_confidence if vision_analysis else None)),
         fall_reason_vi=vision_analysis.fall_reason_vi if vision_analysis else None,
         vision_provider=vision_analysis.provider if vision_analysis else None,
         vision_model=vision_analysis.model if vision_analysis else None,

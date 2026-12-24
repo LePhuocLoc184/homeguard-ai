@@ -7,6 +7,7 @@
 
 import io
 import json
+import logging
 import os
 import platform
 import secrets
@@ -19,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import List, Optional
 
+from urllib.parse import urlparse
 from fastapi import (
     APIRouter,
     Depends,
@@ -31,13 +33,14 @@ from fastapi import (
     status,
 )
 from fastapi.responses import StreamingResponse
+from sqlalchemy import and_, or_, text
 from sqlalchemy.orm import Session
 
 from app.ai_pipeline import get_ai_pipeline
 from app.ai_pipeline.face_recognizer import get_face_engine
-from app.config import get_settings
-from app.database import get_db
-from app.models import ApiToken, AuditLog, Camera, Event, SystemState, User
+from app.config import PROJECT_ROOT, get_settings
+from app.database import engine, get_avg_query_latency_ms, get_db
+from app.models import ApiToken, AuditLog, Camera, Event, KnownFace, SystemState, User
 from app.schemas import (
     ApiTokenCreateRequest,
     ApiTokenResponse,
@@ -47,6 +50,7 @@ from app.schemas import (
     UserResponse,
     UserUpdateRequest,
 )
+from app.services.ai_queue import get_ai_worker_pool
 from app.services.auth_service import (
     get_client_ip,
     hash_password,
@@ -64,8 +68,10 @@ from app.services.crypto_service import (
     is_encryption_ready,
 )
 from app.services.escalation_service import dispatch_multichannel_escalation
+from app.services.event_service import decode_cursor, encode_cursor
 from app.services.retention_service import cleanup_old_events
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
 _PROCESS_START_TIME = time.time()
@@ -128,9 +134,82 @@ def _get_memory_stats() -> dict:
                 "ram_used_mb": round(used / (1024 * 1024), 1),
                 "ram_percent": float(stat.dwMemoryLoad),
             }
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Memory stat read unavailable: %s", exc)
     return {"ram_total_mb": 0.0, "ram_used_mb": 0.0, "ram_percent": 0.0}
+
+
+def _get_db_metrics(db: Session) -> dict:
+    """Inspect PostgreSQL pool/cache/table metrics OR SQLite metrics without failing."""
+    settings = get_settings()
+    avg_q = get_avg_query_latency_ms()
+    if settings.is_postgres:
+        parsed = urlparse(settings.effective_database_url.replace("postgresql+psycopg://", "postgresql://"))
+        pg_info: dict = {
+            "db_backend": "postgresql",
+            "db_role": parsed.username or "unknown",
+            "db_ssl": settings.db_sslmode,
+            "avg_query_ms": avg_q,
+            "cache_hit_ratio": None,
+            "audit_append_only": False,
+            "pool": {},
+            "table_rows": {},
+        }
+        try:
+            pool = engine.pool
+            pg_info["pool"] = {
+                "size": pool.size(),
+                "checked_out": pool.checkedout(),
+                "checked_in": pool.checkedin(),
+                "overflow": pool.overflow(),
+            }
+        except Exception:
+            pass
+        try:
+            row = db.execute(
+                text(
+                    "SELECT CASE WHEN sum(heap_blks_hit + heap_blks_read) > 0 "
+                    "THEN round((sum(heap_blks_hit)::numeric * 100.0) / sum(heap_blks_hit + heap_blks_read), 2) "
+                    "ELSE 100.0 END AS hit_pct FROM pg_statio_user_tables"
+                )
+            ).fetchone()
+            if row and row[0] is not None:
+                pg_info["cache_hit_ratio"] = float(row[0])
+            can_upd = db.execute(text("SELECT has_table_privilege(current_user, 'audit_logs', 'UPDATE')")).scalar()
+            can_del = db.execute(text("SELECT has_table_privilege(current_user, 'audit_logs', 'DELETE')")).scalar()
+            pg_info["audit_append_only"] = not (bool(can_upd) or bool(can_del))
+            pg_size = db.execute(text("SELECT pg_database_size(current_database())")).scalar() or 0
+            pg_info["db_size_mb"] = round(float(pg_size) / (1024 * 1024), 2)
+        except Exception:
+            pass
+        pg_info["table_rows"] = {
+            "cameras": db.query(Camera).count(),
+            "events": db.query(Event).count(),
+            "known_faces": db.query(KnownFace).count(),
+            "audit_logs": db.query(AuditLog).count(),
+            "users": db.query(User).count(),
+        }
+        return pg_info
+
+    db_file = settings.sqlite_file_path
+    db_size_mb = round(db_file.stat().st_size / (1024 * 1024), 2) if (db_file and db_file.exists()) else 0.0
+    return {
+        "db_backend": "sqlite",
+        "db_role": "sqlite-file",
+        "db_ssl": "n/a",
+        "avg_query_ms": avg_q,
+        "cache_hit_ratio": None,
+        "audit_append_only": False,
+        "db_size_mb": db_size_mb,
+        "pool": {"size": 1, "checked_out": 0, "checked_in": 1, "overflow": 0},
+        "table_rows": {
+            "cameras": db.query(Camera).count(),
+            "events": db.query(Event).count(),
+            "known_faces": db.query(KnownFace).count(),
+            "audit_logs": db.query(AuditLog).count(),
+            "users": db.query(User).count(),
+        },
+    }
 
 
 @router.get("/system-health")
@@ -138,19 +217,21 @@ def get_system_health(
     _admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> dict:
-    """Return VPS disk/RAM/uptime, 7-day recognition quality, clock-drifted cameras & security posture."""
+    """Return VPS disk/RAM/uptime, PostgreSQL/SQLite pool metrics, 7-day quality, thumbnails & AI queue."""
     settings = get_settings()
-    disk = shutil.disk_usage(".")
-    db_file = Path("./data/homeguard.db")
-    db_size_mb = round(db_file.stat().st_size / (1024 * 1024), 2) if db_file.exists() else 0.0
+    disk = shutil.disk_usage(str(settings.storage_dir))
     storage_mb = round(_dir_size_bytes(settings.storage_dir) / (1024 * 1024), 2)
+    db_metrics = _get_db_metrics(db)
 
     state = db.query(SystemState).filter(SystemState.id == 1).first()
     configured_variant = state.yolo_model_variant if state else settings.yolo_model_variant
 
-    # 7-day quality breakdown
     cutoff_7d = datetime.now(timezone.utc) - timedelta(days=7)
-    evs_7d = db.query(Event).filter(Event.created_at >= cutoff_7d).all()
+    evs_7d = (
+        db.query(Event)
+        .filter(Event.created_at >= cutoff_7d, Event.deleted_at.is_(None))
+        .all()
+    )
     q_7d = {
         "total": len(evs_7d),
         "GREEN": sum(1 for e in evs_7d if e.alert_level == "GREEN"),
@@ -159,6 +240,13 @@ def get_system_health(
         "false_positive": sum(1 for e in evs_7d if e.is_false_positive),
         "enhanced_count": sum(1 for e in evs_7d if e.enhanced_applied),
     }
+
+    thumbnail_count = (
+        db.query(Event)
+        .filter(Event.thumbnail_path.is_not(None), Event.deleted_at.is_(None))
+        .count()
+    )
+    trash_count = db.query(Event).filter(Event.deleted_at.is_not(None)).count()
 
     drifted_cameras = [
         {"id": c.id, "name": c.name, "drift_seconds": c.clock_drift_seconds}
@@ -176,8 +264,10 @@ def get_system_health(
         "disk_free_percent": free_pct,
         "disk_used_percent": round(100.0 - free_pct, 1),
         "low_disk_warning": free_pct < settings.low_disk_warn_percent,
-        "db_size_mb": db_size_mb,
         "storage_size_mb": storage_mb,
+        "thumbnail_count": thumbnail_count,
+        "trash_count": trash_count,
+        "ai_queue": get_ai_worker_pool().stats(),
         "yolo_model": get_ai_pipeline().active_yolo_model or configured_variant,
         "yolo_configured_variant": configured_variant,
         "face_models_ready": get_face_engine().is_ready,
@@ -185,6 +275,7 @@ def get_system_health(
         "ftps_enabled": settings.ftps_configured,
         "quality_7d": q_7d,
         "clock_drifted_cameras": drifted_cameras,
+        **db_metrics,
         **_get_memory_stats(),
     }
 
@@ -215,7 +306,12 @@ def trigger_cleanup_now(
 
 def _build_raw_backup_zip(include_snapshots: bool) -> bytes:
     settings = get_settings()
-    db_path = Path("./data/homeguard.db")
+    if not settings.is_sqlite or settings.sqlite_file_path is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Hệ thống đang chạy PostgreSQL — hãy dùng script backend/scripts/backup_pg.py (pg_dump -Fc).",
+        )
+    db_path = settings.sqlite_file_path
     if not db_path.exists():
         raise HTTPException(status_code=404, detail="Không tìm thấy file database.")
 
@@ -336,7 +432,7 @@ async def verify_backup_archive(
         with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
             names = zf.namelist()
             if "data/homeguard.db" not in names:
-                raise ValueException("Không tìm thấy data/homeguard.db bên trong bản sao lưu.")
+                raise ValueError("Không tìm thấy data/homeguard.db bên trong bản sao lưu.")
             db_raw = zf.read("data/homeguard.db")
     except zipfile.BadZipFile as exc:
         raise HTTPException(status_code=400, detail="Tệp sao lưu không phải gói ZIP hợp lệ.") from exc
@@ -394,6 +490,13 @@ async def restore_backup_archive(
     except zipfile.BadZipFile as exc:
         raise HTTPException(status_code=400, detail="File backup hỏng.") from exc
 
+    settings = get_settings()
+    if not settings.is_sqlite or settings.sqlite_file_path is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Khôi phục trực tiếp qua Web chỉ hỗ trợ SQLite; với PostgreSQL hãy dùng pg_restore.",
+        )
+
     with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp:
         tmp_path = Path(tmp.name)
         tmp_path.write_bytes(db_raw)
@@ -404,7 +507,7 @@ async def restore_backup_archive(
         if not chk or chk[0] != "ok":
             src.close()
             raise HTTPException(status_code=400, detail="SQLite integrity_check thất bại.")
-        dst = sqlite3.connect("./data/homeguard.db")
+        dst = sqlite3.connect(str(settings.sqlite_file_path))
         try:
             src.backup(dst)
         finally:
@@ -435,6 +538,7 @@ async def restore_backup_archive(
 @router.get("/audit-logs", response_model=AuditLogListResponse)
 def list_audit_logs(
     action: Optional[str] = Query(default=None),
+    cursor: Optional[str] = Query(default=None, max_length=128),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     _admin: User = Depends(require_admin),
@@ -444,10 +548,37 @@ def list_audit_logs(
     if action:
         query = query.filter(AuditLog.action == action)
     total = query.count()
-    items = query.order_by(AuditLog.created_at.desc()).offset(offset).limit(limit).all()
+
+    if cursor:
+        decoded = decode_cursor(cursor)
+        if decoded is not None:
+            c_ts, c_id = decoded
+            query = query.filter(
+                or_(
+                    AuditLog.created_at < c_ts,
+                    and_(AuditLog.created_at == c_ts, AuditLog.id < c_id),
+                )
+            )
+        rows = (
+            query.order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+            .limit(limit + 1)
+            .all()
+        )
+    else:
+        rows = (
+            query.order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+            .offset(offset)
+            .limit(limit + 1)
+            .all()
+        )
+
+    has_more = len(rows) > limit
+    items = rows[:limit]
+    next_cursor = encode_cursor(items[-1].created_at, items[-1].id) if (has_more and items) else None
     return AuditLogListResponse(
         total=total,
         items=[AuditLogResponse.model_validate(i) for i in items],
+        next_cursor=next_cursor,
     )
 
 

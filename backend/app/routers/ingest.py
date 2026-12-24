@@ -20,6 +20,7 @@ from app.database import get_db
 from app.models import Camera, User
 from app.schemas import IngestResponse
 from app.services import event_service, ingestion_service
+from app.services.ai_queue import AIQueueFullError, run_ai_task
 from app.services.auth_service import get_optional_user
 from app.services.crypto_service import decrypt_secret
 
@@ -59,14 +60,26 @@ async def ingest_snapshot(
     image_bytes = await file.read()
     filename = file.filename or "snapshot.jpg"
 
+    def _run_job():
+        from app.database import db_session
+
+        with db_session() as worker_db:
+            proc_status, message, ev = ingestion_service.process_snapshot_bytes(
+                db=worker_db,
+                camera_id=camera_id,
+                image_bytes=image_bytes,
+                original_filename=filename,
+                source=source,
+            )
+            ev_resp = event_service.to_event_response(ev) if ev else None
+            return proc_status, message, ev_resp
+
     try:
-        proc_status, message, event = ingestion_service.process_snapshot_bytes(
-            db=db,
-            camera_id=camera_id,
-            image_bytes=image_bytes,
-            original_filename=filename,
-            source=source,
-        )
+        proc_status, message, ev_resp = await run_ai_task(_run_job)
+    except AIQueueFullError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)
+        ) from exc
     except LookupError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
@@ -79,5 +92,5 @@ async def ingest_snapshot(
     return IngestResponse(
         status=proc_status,
         message=message,
-        event=event_service.to_event_response(event) if event else None,
+        event=ev_resp,
     )

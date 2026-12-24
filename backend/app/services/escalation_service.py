@@ -15,6 +15,7 @@ from app.config import get_settings
 from app.database import db_session
 from app.models import Event, SystemState
 from app.services.crypto_service import decrypt_secret
+from app.services.security_utils import validate_outbound_url
 from app.services.telegram_bot import get_telegram_service
 
 logger = logging.getLogger(__name__)
@@ -39,6 +40,7 @@ def _send_webhook(webhook_url: str, message: str, event_id: Optional[int] = None
         "event_id": event_id,
     }
     try:
+        validate_outbound_url(webhook_url, allow_local_http=False)
         with httpx.Client(timeout=8.0) as client:
             resp = client.post(webhook_url, json=payload)
         return resp.status_code < 400
@@ -105,6 +107,7 @@ def check_escalations_once() -> int:
             .filter(
                 Event.created_at <= cutoff,
                 Event.created_at >= recent_floor,
+                Event.deleted_at.is_(None),
                 Event.acknowledged.is_(False),
                 Event.is_false_positive.is_(False),
                 Event.escalated_at.is_(None),
@@ -141,7 +144,7 @@ def check_escalations_once() -> int:
 async def escalation_worker(stop_event: asyncio.Event) -> None:
     while not stop_event.is_set():
         try:
-            check_escalations_once()
+            await asyncio.to_thread(check_escalations_once)
         except Exception as exc:
             logger.error("Escalation worker error: %s", exc)
         try:

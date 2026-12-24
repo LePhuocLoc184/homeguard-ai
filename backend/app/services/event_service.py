@@ -1,17 +1,21 @@
-"""Event query, signed media URL serialization & Static False-Positive Memory (Phase 1-5)."""
+"""Event query, keyset cursor pagination, full-text search, soft trash & thumbnail serialization (Phase 6)."""
 
+import base64
 import json
-from datetime import datetime, time, timezone
+from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 import cv2
+from sqlalchemy import and_, cast, or_, Text as SAText
 from sqlalchemy.orm import Session, joinedload
 
+from app.config import get_settings
 from app.models import Camera, Event
 from app.schemas import AlertLevel, EventResponse, HouseMode
 from app.services.auth_service import sign_media_url
-from app.services.camera_service import to_storage_url
+from app.services.camera_service import storage_url_to_path, to_storage_url
 
 
 def _safe_json_list(raw: Optional[str]) -> list:
@@ -30,6 +34,50 @@ def _safe_json_dict(raw: Optional[str]) -> Optional[dict]:
         return val if isinstance(val, dict) else None
     except (ValueError, TypeError):
         return None
+
+
+def ensure_utc_dt(dt: Optional[datetime]) -> Optional[datetime]:
+    if dt is None:
+        return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
+def encode_cursor(created_at: datetime, event_id: int) -> str:
+    dt = created_at if created_at.tzinfo else created_at.replace(tzinfo=timezone.utc)
+    raw = f"{dt.isoformat()}|{event_id}".encode("utf-8")
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def decode_cursor(cursor: str) -> Optional[Tuple[datetime, int]]:
+    try:
+        pad = "=" * ((4 - len(cursor) % 4) % 4)
+        decoded = base64.urlsafe_b64decode((cursor + pad).encode("ascii")).decode("utf-8")
+        ts_str, id_str = decoded.rsplit("|", 1)
+        dt = datetime.fromisoformat(ts_str)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt, int(id_str)
+    except Exception:
+        return None
+
+
+def unlink_event_files(event: Event) -> None:
+    """Safely delete raw, annotated, thumbnail, vehicle crop, and burst frame files for an event."""
+    for p_str in (
+        event.raw_image_path,
+        event.annotated_image_path,
+        event.thumbnail_path,
+        event.vehicle_crop_path,
+    ):
+        if p_str:
+            p = storage_url_to_path(p_str)
+            if p is not None:
+                p.unlink(missing_ok=True)
+    for fr in _safe_json_list(event.burst_frames_json):
+        for key in ("raw_image_url", "annotated_image_url", "thumbnail_url"):
+            p = storage_url_to_path(fr.get(key))
+            if p is not None:
+                p.unlink(missing_ok=True)
 
 
 def compute_iou(box_a: List[float], box_b: List[float]) -> float:
@@ -77,7 +125,6 @@ def record_false_positive_memory(db: Session, event: Event) -> None:
     cam.static_fp_memory_json = json.dumps(history[-25:])
     db.add(cam)
 
-    # Suggest 1-click Ignore Mask once >= 1 prior false positive overlapped at same static spot
     if matches >= 1:
         x1, y1, x2, y2 = norm_box
         pad = 0.015
@@ -107,6 +154,7 @@ def to_event_response(event: Event) -> EventResponse:
                 **fr,
                 "raw_image_url": sign_media_url(fr.get("raw_image_url")) or "",
                 "annotated_image_url": sign_media_url(fr.get("annotated_image_url")) or "",
+                "thumbnail_url": sign_media_url(fr.get("thumbnail_url")) or "",
             }
         )
 
@@ -114,7 +162,7 @@ def to_event_response(event: Event) -> EventResponse:
         id=event.id,
         camera_id=event.camera_id,
         camera_name=event.camera.name if event.camera else event.camera_id,
-        created_at=event.created_at,
+        created_at=ensure_utc_dt(event.created_at),
         house_mode=HouseMode(event.house_mode),
         alert_level=AlertLevel(event.alert_level),
         person_count=event.person_count,
@@ -122,9 +170,12 @@ def to_event_response(event: Event) -> EventResponse:
         matched_faces=_safe_json_list(event.matched_faces_json),
         raw_image_url=sign_media_url(to_storage_url(event.raw_image_path)) or "",
         annotated_image_url=sign_media_url(to_storage_url(event.annotated_image_path)) or "",
+        thumbnail_url=sign_media_url(to_storage_url(event.thumbnail_path))
+        if event.thumbnail_path
+        else None,
         telegram_sent=event.telegram_sent,
         acknowledged=event.acknowledged,
-        acknowledged_at=event.acknowledged_at,
+        acknowledged_at=ensure_utc_dt(event.acknowledged_at),
         acknowledged_by=event.acknowledged_by,
         ai_description=event.ai_description or "",
         risk_hint=event.risk_hint,
@@ -134,6 +185,7 @@ def to_event_response(event: Event) -> EventResponse:
         vision_provider=event.vision_provider,
         vision_model=event.vision_model,
         vision_latency_ms=event.vision_latency_ms,
+        camera_fall_enabled=bool(event.camera.fall_detection_enabled) if event.camera else False,
         is_starred=bool(event.is_starred),
         is_false_positive=bool(event.is_false_positive),
         suspicious_flags=_safe_json_list(event.suspicious_flags_json),
@@ -146,8 +198,9 @@ def to_event_response(event: Event) -> EventResponse:
         plate_hint=event.plate_hint,
         loitering_detected=bool(event.loitering_detected),
         package_detected=bool(event.package_detected),
-        escalated_at=event.escalated_at,
+        escalated_at=ensure_utc_dt(event.escalated_at),
         suggested_ignore_zone=_safe_json_dict(event.suggested_ignore_zone_json),
+        deleted_at=ensure_utc_dt(event.deleted_at),
         source=event.source,
         notes=event.notes,
     )
@@ -160,35 +213,73 @@ def list_events(
     date_str: Optional[str] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
+    q: Optional[str] = None,
+    hour: Optional[int] = None,
     unacknowledged_only: bool = False,
     starred_only: bool = False,
     false_positive_only: bool = False,
     fall_only: bool = False,
+    only_deleted: bool = False,
+    include_deleted: bool = False,
+    cursor: Optional[str] = None,
     limit: int = 50,
     offset: int = 0,
-) -> Tuple[int, list[Event]]:
-    query = db.query(Event).options(joinedload(Event.camera))
+) -> Tuple[int, List[Event], Optional[str], bool]:
+    settings = get_settings()
+    tz = ZoneInfo(settings.timezone)
+
+    query = db.query(Event).outerjoin(Camera, Event.camera_id == Camera.id).options(joinedload(Event.camera))
+
+    if only_deleted:
+        query = query.filter(Event.deleted_at.is_not(None))
+    elif not include_deleted:
+        query = query.filter(Event.deleted_at.is_(None))
 
     if camera_id:
         query = query.filter(Event.camera_id == camera_id)
     if alert_level:
         query = query.filter(Event.alert_level == alert_level.upper())
+
     if date_str:
         day = datetime.strptime(date_str, "%Y-%m-%d").date()
-        start_dt = datetime.combine(day, time.min, tzinfo=timezone.utc)
-        end_dt = datetime.combine(day, time.max, tzinfo=timezone.utc)
+        start_dt = datetime.combine(day, time.min, tzinfo=tz).astimezone(timezone.utc)
+        end_dt = datetime.combine(day, time.max, tzinfo=tz).astimezone(timezone.utc)
         query = query.filter(Event.created_at >= start_dt, Event.created_at <= end_dt)
     else:
         if start_date:
             s_day = datetime.strptime(start_date, "%Y-%m-%d").date()
             query = query.filter(
-                Event.created_at >= datetime.combine(s_day, time.min, tzinfo=timezone.utc)
+                Event.created_at >= datetime.combine(s_day, time.min, tzinfo=tz).astimezone(timezone.utc)
             )
         if end_date:
             e_day = datetime.strptime(end_date, "%Y-%m-%d").date()
             query = query.filter(
-                Event.created_at <= datetime.combine(e_day, time.max, tzinfo=timezone.utc)
+                Event.created_at <= datetime.combine(e_day, time.max, tzinfo=tz).astimezone(timezone.utc)
             )
+
+    if hour is not None and 0 <= hour <= 23:
+        # Filter today's matching local hour (used when clicking Activity 24h mini-bar)
+        local_today = datetime.now(timezone.utc).astimezone(tz).date()
+        h_start = datetime.combine(local_today, time(hour=hour, minute=0, second=0), tzinfo=tz)
+        h_end = h_start + timedelta(hours=1)
+        query = query.filter(
+            Event.created_at >= h_start.astimezone(timezone.utc),
+            Event.created_at < h_end.astimezone(timezone.utc),
+        )
+
+    if q and q.strip():
+        like = f"%{q.strip()}%"
+        query = query.filter(
+            or_(
+                Event.ai_description.ilike(like),
+                Event.notes.ilike(like),
+                Event.plate_hint.ilike(like),
+                Event.vehicle_info_vi.ilike(like),
+                Camera.name.ilike(like),
+                cast(Event.matched_faces_json, SAText).ilike(like),
+                cast(Event.detected_classes_json, SAText).ilike(like),
+            )
+        )
 
     if unacknowledged_only:
         query = query.filter(Event.acknowledged.is_(False))
@@ -200,10 +291,32 @@ def list_events(
         query = query.filter(Event.fall_detected.is_(True))
 
     total = query.count()
-    items = (
-        query.order_by(Event.created_at.desc())
-        .offset(offset)
-        .limit(limit)
-        .all()
-    )
-    return total, items
+
+    # Keyset cursor pagination `(created_at DESC, id DESC)`
+    if cursor:
+        decoded = decode_cursor(cursor)
+        if decoded is not None:
+            c_ts, c_id = decoded
+            query = query.filter(
+                or_(
+                    Event.created_at < c_ts,
+                    and_(Event.created_at == c_ts, Event.id < c_id),
+                )
+            )
+        rows = (
+            query.order_by(Event.created_at.desc(), Event.id.desc())
+            .limit(limit + 1)
+            .all()
+        )
+    else:
+        rows = (
+            query.order_by(Event.created_at.desc(), Event.id.desc())
+            .offset(offset)
+            .limit(limit + 1)
+            .all()
+        )
+
+    has_more = len(rows) > limit
+    items = rows[:limit]
+    next_cursor = encode_cursor(items[-1].created_at, items[-1].id) if (has_more and items) else None
+    return total, items, next_cursor, has_more

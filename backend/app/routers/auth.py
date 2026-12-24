@@ -51,6 +51,7 @@ from app.services.auth_service import (
 from app.services.crypto_service import decrypt_secret, encrypt_secret
 from app.services.totp_service import (
     build_otpauth_uri,
+    generate_qr_matrix,
     generate_qr_svg,
     generate_recovery_codes,
     generate_totp_secret,
@@ -401,17 +402,24 @@ def setup_2fa(
 
     uri = build_otpauth_uri(secret, username=user.username)
     qr_svg = generate_qr_svg(uri)
-    return TotpSetupResponse(secret=secret, otpauth_uri=uri, qr_svg=qr_svg)
+    qr_matrix = generate_qr_matrix(uri)
+    return TotpSetupResponse(
+        secret=secret,
+        otpauth_uri=uri,
+        qr_svg=qr_svg,
+        qr_matrix=qr_matrix,
+    )
 
 
 @router.post("/2fa/enable", response_model=TotpEnableResponse)
 def enable_2fa(
     payload: TotpVerifyRequest,
     request: Request,
+    response: Response,
     user: User = Depends(require_auth),
     db: Session = Depends(get_db),
 ) -> TotpEnableResponse:
-    """Confirm 6-digit code to activate 2FA and issue 8 one-time recovery codes."""
+    """Confirm 6-digit code to activate 2FA, rotate session ID (prevent fixation), and issue 8 recovery codes."""
     secret = decrypt_secret(user.totp_secret_enc)
     if not secret:
         raise HTTPException(status_code=400, detail="Vui lòng bấm Khởi tạo mã QR trước.")
@@ -423,6 +431,14 @@ def enable_2fa(
     user.totp_enabled = True
     user.recovery_codes_json = json.dumps(hashed_codes)
     db.add(user)
+
+    # Rotate current session to prevent session fixation after elevating security posture
+    _u, old_sess = resolve_user_and_session(request, db)
+    if old_sess is not None:
+        old_sess.revoked_at = datetime.now(timezone.utc)
+        db.add(old_sess)
+    _create_tracked_session(db, request, response, user, grant_initial_sudo=True)
+
     record_audit(
         db,
         action="enable_2fa",

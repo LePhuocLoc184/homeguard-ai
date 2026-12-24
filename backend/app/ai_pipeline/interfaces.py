@@ -39,6 +39,7 @@ class PipelineContext:
     annotated_image_path: Path
     source: str
     timestamp: datetime
+    thumbnail_path: Optional[Path] = None
     roi_polygons: List[Dict[str, Any]] = field(default_factory=list)
     face_match_threshold: float = 0.363
     face_ambiguity_margin: float = 0.05
@@ -56,6 +57,7 @@ class PipelineResult:
     person_count: int
     detections: List[DetectionBox]
     annotated_image_path: Path
+    thumbnail_path: Optional[Path] = None
     notes: List[str] = field(default_factory=list)
     matched_faces: List[Dict[str, Any]] = field(default_factory=list)
     alert_override: Optional[str] = None

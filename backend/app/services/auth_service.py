@@ -15,12 +15,14 @@ import ipaddress
 import json
 import logging
 import secrets
+import threading
 import time
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional, Tuple
 
 from fastapi import Depends, HTTPException, Request, status
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -34,6 +36,8 @@ CSRF_COOKIE_NAME = "hg_csrf"
 SCRYPT_N = 16384
 SCRYPT_R = 8
 SCRYPT_P = 1
+_AUDIT_WRITE_LOCK = threading.Lock()
+_AUDIT_PG_LOCK_ID = 994211
 
 
 def _ensure_utc(dt: datetime) -> datetime:
@@ -315,23 +319,27 @@ def record_audit(
     detail: str = "",
     success: bool = True,
 ) -> AuditLog:
-    """Append a hash-chained entry to audit_logs without ever recording raw secrets."""
-    last = db.query(AuditLog).order_by(AuditLog.id.desc()).first()
-    prev_hash = last.entry_hash if (last and last.entry_hash) else "GENESIS"
-    entry = AuditLog(
-        created_at=datetime.now(timezone.utc),
-        username=username,
-        role=role,
-        action=action,
-        target=target,
-        ip_address=ip_address,
-        detail=detail[:500],
-        success=success,
-        prev_hash=prev_hash,
-    )
-    entry.entry_hash = compute_audit_hash(prev_hash, entry)
-    db.add(entry)
-    return entry
+    """Append a hash-chained entry to audit_logs safely under concurrent load."""
+    with _AUDIT_WRITE_LOCK:
+        if db.bind is not None and db.bind.dialect.name == "postgresql":
+            db.execute(text(f"SELECT pg_advisory_xact_lock({_AUDIT_PG_LOCK_ID})"))
+        last = db.query(AuditLog).order_by(AuditLog.id.desc()).first()
+        prev_hash = last.entry_hash if (last and last.entry_hash) else "GENESIS"
+        entry = AuditLog(
+            created_at=datetime.now(timezone.utc),
+            username=username,
+            role=role,
+            action=action,
+            target=target,
+            ip_address=ip_address,
+            detail=detail[:500],
+            success=success,
+            prev_hash=prev_hash,
+        )
+        entry.entry_hash = compute_audit_hash(prev_hash, entry)
+        db.add(entry)
+        db.flush()
+        return entry
 
 
 def verify_audit_chain(db: Session) -> dict:

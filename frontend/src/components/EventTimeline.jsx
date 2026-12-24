@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   RefreshCw,
   X,
@@ -13,6 +13,9 @@ import {
   SlidersHorizontal,
   Ban,
   ChevronDown,
+  Search,
+  RotateCcw,
+  Printer,
 } from 'lucide-react';
 import { api } from '../api/client';
 import Card from './ui/Card';
@@ -22,33 +25,23 @@ import Modal from './ui/Modal';
 import Skeleton from './ui/Skeleton';
 import EmptyState from './ui/EmptyState';
 import ConfirmDialog from './ui/ConfirmDialog';
+import {
+  formatDateTimeVN,
+  formatTimeVN,
+  getDateGroupLabelVN,
+} from '../utils/datetime';
 
 const LEVEL_TONE = { GREEN: 'green', YELLOW: 'yellow', RED: 'red' };
-const FILTER_STORAGE_KEY = 'hg_timeline_filters_v5';
-
-function getDateGroupLabel(isoStr) {
-  const d = new Date(isoStr);
-  const today = new Date();
-  const yesterday = new Date();
-  yesterday.setDate(today.getDate() - 1);
-
-  const dStr = d.toLocaleDateString('en-CA');
-  if (dStr === today.toLocaleDateString('en-CA')) return 'Hôm nay';
-  if (dStr === yesterday.toLocaleDateString('en-CA')) return 'Hôm qua';
-  return d.toLocaleDateString('vi-VN', {
-    weekday: 'long',
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-  });
-}
+const FILTER_STORAGE_KEY = 'hg_timeline_filters_v6';
 
 export default function EventTimeline({
   cameras,
   refreshToken,
   initialCameraId = '',
+  initialHour = null,
   isAdmin = true,
   onToast,
+  onDataMutated,
 }) {
   const savedFilters = useMemo(() => {
     try {
@@ -60,20 +53,27 @@ export default function EventTimeline({
 
   const [events, setEvents] = useState([]);
   const [total, setTotal] = useState(0);
+  const [nextCursor, setNextCursor] = useState(null);
+  const [hasMore, setHasMore] = useState(false);
+
   const [cameraId, setCameraId] = useState(initialCameraId || savedFilters.cameraId || '');
   const [alertLevel, setAlertLevel] = useState(savedFilters.alertLevel || '');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
+  const [hourFilter, setHourFilter] = useState(initialHour);
   const [quickFilter, setQuickFilter] = useState(savedFilters.quickFilter || '');
+  const [searchInput, setSearchInput] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+
   const [selectedIds, setSelectedIds] = useState([]);
   const [expandedTechIds, setExpandedTechIds] = useState({});
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
 
-  // Lightbox & Interactive Before/After Slider
   const [lightboxIdx, setLightboxIdx] = useState(-1);
-  const [sliderPos, setSliderPos] = useState(85); // 0=all Raw, 100=all Annotated
+  const [sliderPos, setSliderPos] = useState(85);
   const [burstIdx, setBurstIdx] = useState(0);
-  const [confirmDeleteBulk, setConfirmDeleteBulk] = useState(false);
+  const [confirmPermanentBulk, setConfirmPermanentBulk] = useState(false);
 
   // Active Learning Face Enrollment Modal
   const [enrollEvent, setEnrollEvent] = useState(null);
@@ -83,9 +83,21 @@ export default function EventTimeline({
   const [enrollTrust, setEnrollTrust] = useState('GREEN');
   const [enrolling, setEnrolling] = useState(false);
 
+  const abortRef = useRef(null);
+
   useEffect(() => {
-    if (initialCameraId) setCameraId(initialCameraId);
+    if (initialCameraId !== undefined && initialCameraId !== '') setCameraId(initialCameraId);
   }, [initialCameraId]);
+
+  useEffect(() => {
+    if (initialHour !== undefined && initialHour !== null) setHourFilter(initialHour);
+  }, [initialHour]);
+
+  // 250ms search debounce
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedQuery(searchInput.trim()), 250);
+    return () => clearTimeout(t);
+  }, [searchInput]);
 
   useEffect(() => {
     try {
@@ -98,37 +110,139 @@ export default function EventTimeline({
     }
   }, [cameraId, alertLevel, quickFilter]);
 
+  const buildFilterArgs = useCallback(
+    () => ({
+      cameraId: cameraId || undefined,
+      alertLevel: alertLevel || undefined,
+      startDate: startDate || undefined,
+      endDate: endDate || undefined,
+      q: debouncedQuery || undefined,
+      hour: hourFilter !== null && hourFilter !== undefined ? hourFilter : undefined,
+      unacknowledgedOnly: quickFilter === 'unack',
+      starredOnly: quickFilter === 'starred',
+      falsePositiveOnly: quickFilter === 'fp',
+      fallOnly: quickFilter === 'fall',
+      onlyDeleted: quickFilter === 'trash',
+      limit: 40,
+    }),
+    [cameraId, alertLevel, startDate, endDate, debouncedQuery, hourFilter, quickFilter]
+  );
+
   const loadEvents = useCallback(async () => {
+    if (abortRef.current) abortRef.current.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+
     setLoading(true);
     try {
-      const data = await api.listEvents({
-        cameraId: cameraId || undefined,
-        alertLevel: alertLevel || undefined,
-        startDate: startDate || undefined,
-        endDate: endDate || undefined,
-        unacknowledgedOnly: quickFilter === 'unack',
-        starredOnly: quickFilter === 'starred',
-        falsePositiveOnly: quickFilter === 'fp',
-        fallOnly: quickFilter === 'fall',
-        limit: 50,
-      });
+      const data = await api.listEvents({ ...buildFilterArgs(), signal: ctrl.signal });
       setEvents(data.items || []);
       setTotal(data.total || 0);
+      setNextCursor(data.next_cursor || null);
+      setHasMore(Boolean(data.has_more));
       setSelectedIds([]);
+    } catch (err) {
+      if (err.name !== 'AbortError' && onToast) onToast('error', err.message);
     } finally {
-      setLoading(false);
+      if (!ctrl.signal.aborted) setLoading(false);
     }
-  }, [cameraId, alertLevel, startDate, endDate, quickFilter]);
+  }, [buildFilterArgs, onToast]);
+
+  const loadMoreEvents = async () => {
+    if (!nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const data = await api.listEvents({ ...buildFilterArgs(), cursor: nextCursor });
+      setEvents((prev) => [...prev, ...(data.items || [])]);
+      setNextCursor(data.next_cursor || null);
+      setHasMore(Boolean(data.has_more));
+    } catch (err) {
+      if (onToast) onToast('error', err.message);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   useEffect(() => {
     loadEvents();
+    return () => abortRef.current?.abort();
   }, [loadEvents, refreshToken]);
+
+  const runActionWithOptimisticUndo = useCallback(
+    async (ids, action, label) => {
+      const snapshot = events;
+      // Optimistic UI update
+      setEvents((prev) => {
+        if (action === 'soft_delete' || action === 'restore') {
+          return prev.filter((e) => !ids.includes(e.id));
+        }
+        return prev.map((e) => {
+          if (!ids.includes(e.id)) return e;
+          if (action === 'ack') return { ...e, acknowledged: true };
+          if (action === 'star') return { ...e, is_starred: true };
+          if (action === 'unstar') return { ...e, is_starred: false };
+          if (action === 'false_positive') return { ...e, is_false_positive: true, acknowledged: true };
+          if (action === 'clear_fp') return { ...e, is_false_positive: false };
+          return e;
+        });
+      });
+
+      try {
+        await api.bulkEvents(ids, action);
+        if (onDataMutated) onDataMutated();
+
+        const undoActionMap = {
+          soft_delete: 'restore',
+          restore: 'soft_delete',
+          star: 'unstar',
+          unstar: 'star',
+          false_positive: 'clear_fp',
+        };
+        const undoAction = undoActionMap[action];
+        if (onToast) {
+          onToast(
+            'success',
+            label || `Đã cập nhật ${ids.length} sự kiện.`,
+            undoAction
+              ? {
+                  actionLabel: 'Hoàn tác (Undo)',
+                  durationMs: 5000,
+                  onAction: async () => {
+                    await api.bulkEvents(ids, undoAction);
+                    await loadEvents();
+                    if (onDataMutated) onDataMutated();
+                  },
+                }
+              : {}
+          );
+        }
+      } catch (err) {
+        // Rollback optimistic change cleanly
+        setEvents(snapshot);
+        if (onToast) onToast('error', err.message);
+      }
+    },
+    [events, loadEvents, onDataMutated, onToast]
+  );
+
+  const runPermanentDelete = async (ids) => {
+    setConfirmPermanentBulk(false);
+    try {
+      await api.bulkEvents(ids, 'delete');
+      if (onToast) onToast('success', `Đã xóa vĩnh viễn ${ids.length} sự kiện.`);
+      await loadEvents();
+      if (onDataMutated) onDataMutated();
+    } catch (err) {
+      if (onToast) onToast('error', err.message);
+    }
+  };
 
   const selectedEvent = lightboxIdx >= 0 ? events[lightboxIdx] || null : null;
 
   useEffect(() => {
-    if (lightboxIdx < 0) return undefined;
+    if (lightboxIdx < 0 || !selectedEvent) return undefined;
     const onKey = (e) => {
+      if (['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target?.tagName)) return;
       if (e.key === 'Escape') setLightboxIdx(-1);
       else if (e.key === 'ArrowRight' && lightboxIdx < events.length - 1) {
         setLightboxIdx((i) => i + 1);
@@ -136,17 +250,30 @@ export default function EventTimeline({
       } else if (e.key === 'ArrowLeft' && lightboxIdx > 0) {
         setLightboxIdx((i) => i - 1);
         setBurstIdx(0);
+      } else if (e.key === ' ') {
+        e.preventDefault();
+        setSliderPos((p) => (p > 50 ? 0 : 100));
+      } else if (e.key.toLowerCase() === 'a') {
+        runActionWithOptimisticUndo([selectedEvent.id], 'ack', 'Đã đánh dấu An toàn.');
+      } else if (e.key.toLowerCase() === 's') {
+        runActionWithOptimisticUndo(
+          [selectedEvent.id],
+          selectedEvent.is_starred ? 'unstar' : 'star',
+          selectedEvent.is_starred ? 'Đã bỏ sao.' : 'Đã gắn sao quan trọng.'
+        );
+      } else if (e.key.toLowerCase() === 'f') {
+        runActionWithOptimisticUndo([selectedEvent.id], 'false_positive', 'Đã đánh dấu Báo nhầm.');
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [lightboxIdx, events.length]);
+  }, [lightboxIdx, events.length, selectedEvent, runActionWithOptimisticUndo]);
 
   const groupedEvents = useMemo(() => {
     const groups = [];
     let currentLabel = null;
     events.forEach((ev, idx) => {
-      const lbl = getDateGroupLabel(ev.created_at);
+      const lbl = getDateGroupLabelVN(ev.created_at);
       if (lbl !== currentLabel) {
         currentLabel = lbl;
         groups.push({ label: lbl, items: [] });
@@ -162,23 +289,12 @@ export default function EventTimeline({
     );
   };
 
-  const runBulkAction = async (ids, action) => {
-    try {
-      await api.bulkEvents(ids, action);
-      if (onToast) onToast('success', `Đã cập nhật ${ids.length} sự kiện.`);
-      await loadEvents();
-    } catch (err) {
-      if (onToast) onToast('error', err.message);
-    }
-  };
-
   const openEnrollModal = async (ev) => {
     setEnrollEvent(ev);
     setEnrollFaceId('');
     setEnrollNewName('');
     try {
-      const faces = await api.listFaces();
-      setKnownFaces(faces);
+      setKnownFaces(await api.listFaces());
     } catch {
       setKnownFaces([]);
     }
@@ -195,10 +311,7 @@ export default function EventTimeline({
         trust_level: enrollTrust,
       });
       if (onToast) {
-        onToast(
-          'success',
-          `Đã học khuôn mặt cho "${res.name}" (Chất lượng: ${res.quality_score}/100)`
-        );
+        onToast('success', `Đã học khuôn mặt "${res.name}" (Chất lượng: ${res.quality_score}/100)`);
       }
       setEnrollEvent(null);
       await loadEvents();
@@ -232,10 +345,43 @@ export default function EventTimeline({
 
   return (
     <section className="space-y-4">
-      {/* Filter Toolbar */}
-      <Card className="space-y-3">
+      {/* Print Header */}
+      <div className="hidden print:block border-b pb-3 mb-4">
+        <h2 className="text-xl font-bold">Báo cáo Sự cố An ninh — HomeGuard AI</h2>
+        <p className="text-xs text-slate-600">
+          Xuất lúc: {formatDateTimeVN(new Date())} • Tổng cộng {total} sự kiện
+        </p>
+      </div>
+
+      {/* Search & Filter Toolbar */}
+      <Card className="no-print space-y-3">
         <div className="flex flex-wrap items-end justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-1 flex-wrap items-end gap-2.5">
+            <div className="min-w-[200px] flex-1 max-w-sm">
+              <label className="mb-1 block text-[11px] text-muted">
+                Tìm toàn văn (mô tả AI, camera, tên người, biển số)
+              </label>
+              <div className="relative">
+                <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-muted" />
+                <input
+                  type="text"
+                  placeholder="VD: shipper, Cổng trước, 59A..."
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.target.value)}
+                  className="w-full rounded-lg border border-line bg-elevated pl-8 pr-7 py-1.5 text-xs text-ink"
+                />
+                {searchInput && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchInput('')}
+                    className="absolute right-2 top-2 text-muted hover:text-ink"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
             <div>
               <label className="mb-1 block text-[11px] text-muted">Camera</label>
               <select
@@ -287,13 +433,18 @@ export default function EventTimeline({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="secondary" size="sm" onClick={() => window.print()}>
+              <Printer className="h-3.5 w-3.5" />
+              <span>In / Xuất PDF</span>
+            </Button>
+
             <a
               href={api.exportEventsCsvUrl({ cameraId, alertLevel, startDate, endDate })}
               className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-elevated px-3 py-1.5 text-xs font-medium text-ink hover:bg-slate-800/20"
             >
               <Download className="h-3.5 w-3.5" />
-              <span>Xuất CSV</span>
+              <span>CSV</span>
             </a>
 
             <Button variant="secondary" size="sm" onClick={loadEvents} disabled={loading}>
@@ -311,6 +462,7 @@ export default function EventTimeline({
               ['starred', '⭐ Đã lưu sao'],
               ['fp', 'Báo nhầm'],
               ['fall', '⚠️ Té ngã'],
+              ['trash', '🗑️ Thùng rác'],
             ].map(([val, label]) => (
               <button
                 key={val}
@@ -318,32 +470,88 @@ export default function EventTimeline({
                 onClick={() => setQuickFilter(val)}
                 className={`rounded-full px-3 py-1 text-xs font-medium transition ${
                   quickFilter === val
-                    ? 'bg-indigo-600 text-white'
+                    ? val === 'trash'
+                      ? 'bg-rose-600 text-white'
+                      : 'bg-indigo-600 text-white'
                     : 'border border-line bg-elevated text-muted hover:text-ink'
                 }`}
               >
                 {label}
               </button>
             ))}
+
+            {hourFilter !== null && hourFilter !== undefined && (
+              <button
+                type="button"
+                onClick={() => setHourFilter(null)}
+                className="inline-flex items-center gap-1 rounded-full border border-indigo-500/40 bg-indigo-500/15 px-3 py-1 text-xs font-medium text-indigo-300"
+              >
+                <span>Khung {hourFilter}:00–{hourFilter}:59 hôm nay</span>
+                <X className="h-3 w-3" />
+              </button>
+            )}
           </div>
 
           {selectedIds.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-xs text-muted tabular-nums">Đã chọn {selectedIds.length}:</span>
-              <Button size="xs" variant="success" onClick={() => runBulkAction(selectedIds, 'ack')}>
-                An toàn
-              </Button>
-              <Button size="xs" variant="secondary" onClick={() => runBulkAction(selectedIds, 'star')}>
-                Lưu sao
-              </Button>
-              <Button size="xs" variant="secondary" onClick={() => runBulkAction(selectedIds, 'false_positive')}>
-                Báo nhầm
-              </Button>
-              {isAdmin && (
-                <Button size="xs" variant="danger" onClick={() => setConfirmDeleteBulk(true)}>
-                  <Trash2 className="h-3 w-3" />
-                  <span>Xóa</span>
-                </Button>
+              {quickFilter === 'trash' ? (
+                <>
+                  <Button
+                    size="xs"
+                    variant="success"
+                    onClick={() =>
+                      runActionWithOptimisticUndo(selectedIds, 'restore', 'Đã khôi phục sự kiện.')
+                    }
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    <span>Khôi phục</span>
+                  </Button>
+                  {isAdmin && (
+                    <Button size="xs" variant="danger" onClick={() => setConfirmPermanentBulk(true)}>
+                      <Trash2 className="h-3 w-3" />
+                      <span>Xóa vĩnh viễn</span>
+                    </Button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <Button
+                    size="xs"
+                    variant="success"
+                    onClick={() => runActionWithOptimisticUndo(selectedIds, 'ack')}
+                  >
+                    An toàn
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    onClick={() => runActionWithOptimisticUndo(selectedIds, 'star')}
+                  >
+                    Lưu sao
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    onClick={() => runActionWithOptimisticUndo(selectedIds, 'false_positive')}
+                  >
+                    Báo nhầm
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="danger"
+                    onClick={() =>
+                      runActionWithOptimisticUndo(
+                        selectedIds,
+                        'soft_delete',
+                        `Đã chuyển ${selectedIds.length} sự kiện vào Thùng rác (lưu 7 ngày).`
+                      )
+                    }
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    <span>Bỏ vào thùng rác</span>
+                  </Button>
+                </>
               )}
             </div>
           )}
@@ -360,12 +568,24 @@ export default function EventTimeline({
       ) : groupedEvents.length === 0 ? (
         <EmptyState
           icon={SlidersHorizontal}
-          title="Chưa có sự kiện nào khớp bộ lọc"
-          description="Hãy thử đổi bộ lọc ngày/camera hoặc gửi ảnh từ Webcam Simulator."
+          title={quickFilter === 'trash' ? 'Thùng rác đang trống' : 'Chưa có sự kiện nào khớp bộ lọc'}
+          description={
+            quickFilter === 'trash'
+              ? 'Sự kiện bị xóa sẽ nằm tại đây 7 ngày để bạn khôi phục nếu xóa nhầm.'
+              : 'Hãy thử đổi từ khóa tìm kiếm, bỏ bộ lọc ngày/giờ hoặc gửi ảnh từ Simulator.'
+          }
           action={
-            quickFilter && (
-              <Button size="sm" variant="secondary" onClick={() => setQuickFilter('')}>
-                Xóa bộ lọc nhanh
+            (quickFilter || searchInput || hourFilter !== null) && (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  setQuickFilter('');
+                  setSearchInput('');
+                  setHourFilter(null);
+                }}
+              >
+                Xóa toàn bộ bộ lọc
               </Button>
             )
           }
@@ -383,16 +603,14 @@ export default function EventTimeline({
               <div className="space-y-3">
                 {group.items.map(({ ev, idx }) => {
                   const techOpen = Boolean(expandedTechIds[ev.id]);
-                  const faceNames = (ev.matched_faces || [])
-                    .map((f) => f.name)
-                    .filter(Boolean);
+                  const faceNames = (ev.matched_faces || []).map((f) => f.name).filter(Boolean);
 
                   return (
                     <Card
                       key={ev.id}
-                      className="flex flex-col gap-4 p-3.5 sm:flex-row sm:items-start transition hover:border-slate-600"
+                      className="print-card flex flex-col gap-4 p-3.5 sm:flex-row sm:items-start transition hover:border-slate-600"
                     >
-                      {/* Left Image Preview */}
+                      {/* Thumbnail preview */}
                       <div
                         onClick={() => {
                           setLightboxIdx(idx);
@@ -402,10 +620,11 @@ export default function EventTimeline({
                         className="relative aspect-video w-full shrink-0 cursor-pointer overflow-hidden rounded-xl bg-black sm:w-64"
                       >
                         <img
-                          src={ev.annotated_image_url}
+                          src={ev.thumbnail_url || ev.annotated_image_url}
                           alt={`Event ${ev.id}`}
-                          className="h-full w-full object-cover"
                           loading="lazy"
+                          decoding="async"
+                          className="h-full w-full object-cover"
                         />
                         <div className="absolute left-2 top-2 flex flex-wrap gap-1">
                           <Badge tone={LEVEL_TONE[ev.alert_level] || 'green'}>
@@ -424,11 +643,10 @@ export default function EventTimeline({
                           checked={selectedIds.includes(ev.id)}
                           onClick={(e) => e.stopPropagation()}
                           onChange={() => toggleSelect(ev.id)}
-                          className="absolute bottom-2 left-2 h-4 w-4 rounded"
+                          className="no-print absolute bottom-2 left-2 h-4 w-4 rounded"
                         />
                       </div>
 
-                      {/* Right Story Content */}
                       <div className="min-w-0 flex-1 space-y-2">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -436,12 +654,12 @@ export default function EventTimeline({
                               {ev.camera_name || ev.camera_id}
                             </span>
                             <span className="text-muted tabular-nums">
-                              {new Date(ev.created_at).toLocaleTimeString('vi-VN')}
+                              {formatTimeVN(ev.created_at)}
                             </span>
                             {faceNames.length > 0 ? (
                               <Badge tone="green">{faceNames.join(', ')}</Badge>
                             ) : ev.person_count > 0 ? (
-                              <Badge tone="red">{ev.person_count} người (Chưa rõ danh tính)</Badge>
+                              <Badge tone="red">{ev.person_count} người (Chưa rõ)</Badge>
                             ) : null}
                             {ev.plate_hint && <Badge tone="yellow">🚗 {ev.plate_hint}</Badge>}
                           </div>
@@ -453,7 +671,6 @@ export default function EventTimeline({
                           </div>
                         </div>
 
-                        {/* Primary Vietnamese Summary */}
                         <p className="text-sm font-semibold text-ink leading-snug">
                           {ev.ai_description ||
                             (ev.person_count > 0
@@ -461,61 +678,108 @@ export default function EventTimeline({
                               : 'Không phát hiện người trong vùng giám sát.')}
                         </p>
 
-                        {/* Quick Story Actions */}
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <div className="no-print flex flex-wrap items-center justify-between gap-2 pt-1">
                           <div className="flex flex-wrap gap-1.5">
-                            {!ev.acknowledged && (
-                              <Button
-                                size="xs"
-                                variant="success"
-                                onClick={() => runBulkAction([ev.id], 'ack')}
-                              >
-                                <CheckCircle2 className="h-3.5 w-3.5" />
-                                <span>An toàn</span>
-                              </Button>
-                            )}
-                            <Button
-                              size="xs"
-                              variant={ev.is_starred ? 'primary' : 'secondary'}
-                              onClick={() =>
-                                runBulkAction([ev.id], ev.is_starred ? 'unstar' : 'star')
-                              }
-                            >
-                              <Star className="h-3.5 w-3.5" />
-                              <span>{ev.is_starred ? 'Bỏ sao' : 'Lưu sao'}</span>
-                            </Button>
-                            <Button
-                              size="xs"
-                              variant="secondary"
-                              onClick={() =>
-                                runBulkAction(
-                                  [ev.id],
-                                  ev.is_false_positive ? 'clear_fp' : 'false_positive'
-                                )
-                              }
-                            >
-                              <AlertOctagon className="h-3.5 w-3.5" />
-                              <span>{ev.is_false_positive ? 'Hủy báo nhầm' : 'Báo nhầm'}</span>
-                            </Button>
-                            {isAdmin && ev.person_count > 0 && (
-                              <Button
-                                size="xs"
-                                variant="secondary"
-                                onClick={() => openEnrollModal(ev)}
-                              >
-                                <UserPlus className="h-3.5 w-3.5 text-sky-400" />
-                                <span>Thêm mặt</span>
-                              </Button>
-                            )}
-                            {isAdmin && ev.suggested_ignore_zone && (
-                              <Button
-                                size="xs"
-                                variant="secondary"
-                                onClick={() => handleApplyIgnoreZone(ev)}
-                              >
-                                <Ban className="h-3.5 w-3.5 text-amber-400" />
-                                <span>Tạo vùng bỏ qua</span>
-                              </Button>
+                            {quickFilter === 'trash' ? (
+                              <>
+                                <Button
+                                  size="xs"
+                                  variant="success"
+                                  onClick={() =>
+                                    runActionWithOptimisticUndo([ev.id], 'restore', 'Đã khôi phục sự kiện.')
+                                  }
+                                >
+                                  <RotateCcw className="h-3.5 w-3.5" />
+                                  <span>Khôi phục</span>
+                                </Button>
+                                {isAdmin && (
+                                  <Button
+                                    size="xs"
+                                    variant="danger"
+                                    onClick={() => runPermanentDelete([ev.id])}
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                    <span>Xóa vĩnh viễn</span>
+                                  </Button>
+                                )}
+                              </>
+                            ) : (
+                              <>
+                                {!ev.acknowledged && (
+                                  <Button
+                                    size="xs"
+                                    variant="success"
+                                    onClick={() =>
+                                      runActionWithOptimisticUndo([ev.id], 'ack', 'Đã xác nhận An toàn.')
+                                    }
+                                  >
+                                    <CheckCircle2 className="h-3.5 w-3.5" />
+                                    <span>An toàn</span>
+                                  </Button>
+                                )}
+                                <Button
+                                  size="xs"
+                                  variant={ev.is_starred ? 'primary' : 'secondary'}
+                                  onClick={() =>
+                                    runActionWithOptimisticUndo(
+                                      [ev.id],
+                                      ev.is_starred ? 'unstar' : 'star',
+                                      ev.is_starred ? 'Đã bỏ sao.' : 'Đã lưu sao quan trọng.'
+                                    )
+                                  }
+                                >
+                                  <Star className="h-3.5 w-3.5" />
+                                  <span>{ev.is_starred ? 'Bỏ sao' : 'Lưu sao'}</span>
+                                </Button>
+                                <Button
+                                  size="xs"
+                                  variant="secondary"
+                                  onClick={() =>
+                                    runActionWithOptimisticUndo(
+                                      [ev.id],
+                                      ev.is_false_positive ? 'clear_fp' : 'false_positive',
+                                      ev.is_false_positive ? 'Đã bỏ nhãn Báo nhầm.' : 'Đã đánh dấu Báo nhầm.'
+                                    )
+                                  }
+                                >
+                                  <AlertOctagon className="h-3.5 w-3.5" />
+                                  <span>{ev.is_false_positive ? 'Hủy báo nhầm' : 'Báo nhầm'}</span>
+                                </Button>
+                                {isAdmin && ev.person_count > 0 && (
+                                  <Button
+                                    size="xs"
+                                    variant="secondary"
+                                    onClick={() => openEnrollModal(ev)}
+                                  >
+                                    <UserPlus className="h-3.5 w-3.5 text-sky-400" />
+                                    <span>Thêm mặt</span>
+                                  </Button>
+                                )}
+                                {isAdmin && ev.suggested_ignore_zone && (
+                                  <Button
+                                    size="xs"
+                                    variant="secondary"
+                                    onClick={() => handleApplyIgnoreZone(ev)}
+                                  >
+                                    <Ban className="h-3.5 w-3.5 text-amber-400" />
+                                    <span>Tạo vùng bỏ qua</span>
+                                  </Button>
+                                )}
+                                <Button
+                                  size="xs"
+                                  variant="ghost"
+                                  onClick={() =>
+                                    runActionWithOptimisticUndo(
+                                      [ev.id],
+                                      'soft_delete',
+                                      'Đã chuyển sự kiện vào Thùng rác (7 ngày).'
+                                    )
+                                  }
+                                  title="Chuyển vào Thùng rác"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5 text-muted hover:text-rose-400" />
+                                </Button>
+                              </>
                             )}
                           </div>
 
@@ -526,7 +790,7 @@ export default function EventTimeline({
                             }
                             className="inline-flex items-center gap-1 text-[11px] text-muted hover:text-ink"
                           >
-                            <span>Xem chi tiết kỹ thuật</span>
+                            <span>Chi tiết kỹ thuật</span>
                             <ChevronDown
                               className={`h-3.5 w-3.5 transition ${techOpen ? 'rotate-180' : ''}`}
                             />
@@ -539,6 +803,14 @@ export default function EventTimeline({
                               Event #{ev.id} • Source: {ev.source} • Enhanced:{' '}
                               {ev.enhanced_applied ? 'CLAHE+Gamma ON' : 'OFF'} • Objects:{' '}
                               {(ev.detected_classes || []).join(', ') || 'none'}
+                            </div>
+                            <div>
+                              F10 Té ngã:{' '}
+                              {ev.fall_detected
+                                ? `PHÁT HIỆN (${Math.round((ev.fall_confidence || 0) * 100)}%)${ev.fall_reason_vi ? ` — ${ev.fall_reason_vi}` : ''}`
+                                : ev.camera_fall_enabled
+                                  ? 'Đang bật (không phát hiện té ngã)'
+                                  : 'Đang tắt trên camera (bật F10 ở trang Camera/Tổng quan nếu muốn nhận cảnh báo té ngã)'}
                             </div>
                             {ev.vision_provider && (
                               <div>
@@ -559,15 +831,23 @@ export default function EventTimeline({
               </div>
             </div>
           ))}
+
+          {hasMore && (
+            <div className="no-print flex justify-center pt-2">
+              <Button variant="secondary" size="sm" onClick={loadMoreEvents} disabled={loadingMore}>
+                {loadingMore ? 'Đang tải...' : 'Xem thêm sự kiện cũ hơn'}
+              </Button>
+            </div>
+          )}
         </div>
       )}
 
-      {/* Lightbox with Interactive Before/After Comparison Slider */}
+      {/* Lightbox with Before/After Slider + Keyboard Shortcuts (A/S/F/Space/←/→/Esc) */}
       {selectedEvent && (() => {
         const pair = getPairImages(selectedEvent);
         return (
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm"
+            className="no-print fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm"
             onClick={() => setLightboxIdx(-1)}
           >
             <div
@@ -588,7 +868,7 @@ export default function EventTimeline({
                     )}
                   </div>
                   <p className="text-xs text-muted tabular-nums">
-                    {new Date(selectedEvent.created_at).toLocaleString('vi-VN')} • Kéo thanh trượt để soi Ảnh gốc ↔ Ảnh AI
+                    {formatDateTimeVN(selectedEvent.created_at)} • Phím tắt: ←/→ chuyển • Space so sánh • A an toàn • S sao • F báo nhầm
                   </p>
                 </div>
 
@@ -625,7 +905,6 @@ export default function EventTimeline({
                 </div>
               </div>
 
-              {/* Interactive Before/After Image Comparison Slider */}
               <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-line bg-black select-none">
                 <img
                   src={pair.raw}
@@ -675,7 +954,7 @@ export default function EventTimeline({
                       }`}
                     >
                       <img
-                        src={fr.annotated_image_url}
+                        src={fr.thumbnail_url || fr.annotated_image_url}
                         alt={`Khung ${i + 1}`}
                         className="h-14 w-24 object-cover"
                       />
@@ -801,16 +1080,13 @@ export default function EventTimeline({
       )}
 
       <ConfirmDialog
-        open={confirmDeleteBulk}
-        title="Xóa các sự kiện đã chọn?"
-        message={`Xóa vĩnh viễn ${selectedIds.length} sự kiện và ảnh kèm theo? (Yêu cầu Sudo Mode)`}
+        open={confirmPermanentBulk}
+        title="Xóa vĩnh viễn sự kiện?"
+        message={`Xóa vĩnh viễn ${selectedIds.length} sự kiện cùng ảnh gốc và ảnh AI? Thao tác này không thể hoàn tác.`}
         confirmLabel="Xóa vĩnh viễn"
         danger
-        onConfirm={() => {
-          setConfirmDeleteBulk(false);
-          runBulkAction(selectedIds, 'delete');
-        }}
-        onCancel={() => setConfirmDeleteBulk(false)}
+        onConfirm={() => runPermanentDelete(selectedIds)}
+        onCancel={() => setConfirmPermanentBulk(false)}
       />
     </section>
   );

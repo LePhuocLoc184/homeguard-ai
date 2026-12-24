@@ -1,19 +1,29 @@
-"""Application configuration loaded from environment variables (Phase 1-5 Pro Edition)."""
+"""Application configuration loaded from environment variables (Phase 1-6 Production)."""
 
 import secrets
 from functools import lru_cache
 from pathlib import Path
 from typing import List
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+
+
+def _resolve_project_path(val: Path) -> Path:
+    """Resolve relative paths against PROJECT_ROOT so starting from root or backend/ both work."""
+    p = Path(val)
+    if p.is_absolute():
+        return p
+    return (PROJECT_ROOT / p).resolve()
 
 
 class Settings(BaseSettings):
     """Central configuration for HomeGuard AI."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=str(PROJECT_ROOT / ".env"),
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -27,7 +37,7 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     timezone: str = "Asia/Ho_Chi_Minh"
 
-    # Phase 4 & 5 Security & Defense-in-Depth
+    # Phase 4-6 Security & Defense-in-Depth
     auth_secret_key: str = ""
     secrets_encryption_key: str = ""
     admin_password: str = ""
@@ -40,19 +50,33 @@ class Settings(BaseSettings):
     trusted_proxies: str = "127.0.0.1,::1"
     admin_ip_allowlist: str = ""
     require_camera_token: bool = False
+    allow_local_llm_http: bool = False
     max_upload_mb: int = 8
     max_image_pixels: int = 25_000_000
     ftp_max_failed_attempts: int = 5
     ftp_block_seconds: int = 600
 
-    # Storage & Database (relative paths by default)
+    # Database & PostgreSQL Connection Pool (Phase 6)
     database_url: str = "sqlite:///./data/homeguard.db"
+    migration_database_url: str = ""
+    db_sslmode: str = "prefer"  # disable | prefer | require | verify-full
+    db_pool_size: int = 8
+    db_max_overflow: int = 6
+    db_pool_recycle: int = 1800
+    db_pool_timeout: int = 15
+    db_statement_timeout_ms: int = 10000
+    db_lock_timeout_ms: int = 5000
+    db_idle_tx_timeout_ms: int = 15000
+
+    # Storage & Static Directories
     storage_dir: Path = Path("./storage")
     ftp_root_dir: Path = Path("./ftp_root")
     frontend_dist_dir: Path = Path("./frontend/dist")
     models_dir: Path = Path("./backend/models")
+    pg_backup_dir: Path = Path("./data/pg_backups")
+    pg_backup_keep_count: int = 7
 
-    # AI Model & CPU Accuracy (Phase 5)
+    # AI Model, Performance Queue & CPU Tuning (Phase 5-6)
     yolo_model_variant: str = "yolo11n"  # yolo11n | yolo11s
     yolo_model_path: str = "yolo11n.pt"
     yolo_use_onnx: bool = True
@@ -61,14 +85,20 @@ class Settings(BaseSettings):
     yolo_twopass_enabled: bool = True
     yolo_twopass_low_conf: float = 0.28
     auto_enhance_low_light: bool = True
+    ai_queue_max_size: int = 30
+    ai_worker_threads: int = 2
+    onnx_intra_threads: int = 2
+    onnx_inter_threads: int = 1
+    thumbnail_max_side: int = 480
+    thumbnail_webp_quality: int = 72
 
-    # Phase 2 & 5 Face Recognition
+    # Face Recognition
     face_match_threshold: float = 0.363
     face_detection_threshold: float = 0.60
     face_ambiguity_margin: float = 0.05
     anti_spoof_enabled: bool = True
 
-    # Phase 3 & 5 Vision LLM ("Quan gia AI")
+    # Vision LLM ("Quan gia AI")
     vision_llm_provider: str = "mock"  # mock | gemini | openai_compatible
     vision_llm_api_key: str = ""
     vision_llm_model: str = "gemini-2.5-flash"
@@ -84,7 +114,7 @@ class Settings(BaseSettings):
     fall_cooldown_seconds: int = 120
     snapshot_stale_minutes: int = 10
 
-    # Phase 4 & 5 Operations: Burst, Digest, Escalation, Loitering, Diagnostics
+    # Operations: Burst, Digest, Escalation, Loitering, Trash, Diagnostics
     burst_window_seconds: int = 8
     daily_digest_enabled: bool = True
     daily_digest_time: str = "21:00"
@@ -92,6 +122,7 @@ class Settings(BaseSettings):
     loitering_threshold_seconds: int = 90
     clock_drift_warn_seconds: int = 120
     low_disk_warn_percent: int = 15
+    trash_retention_days: int = 7
 
     # Multi-channel Escalation
     webhook_escalation_url: str = ""
@@ -124,6 +155,51 @@ class Settings(BaseSettings):
     # Telegram Bot
     telegram_bot_token: str = ""
     allowed_chat_ids: str = Field(default="")
+
+    @field_validator(
+        "storage_dir",
+        "ftp_root_dir",
+        "frontend_dist_dir",
+        "models_dir",
+        "pg_backup_dir",
+        mode="after",
+    )
+    @classmethod
+    def _anchor_paths(cls, v: Path) -> Path:
+        return _resolve_project_path(v)
+
+    @property
+    def effective_database_url(self) -> str:
+        url = self.database_url.strip()
+        if url.startswith("sqlite:///./"):
+            rel = url[len("sqlite:///./") :]
+            abs_p = (PROJECT_ROOT / rel).resolve()
+            return f"sqlite:///{abs_p.as_posix()}"
+        return url
+
+    @property
+    def effective_migration_url(self) -> str:
+        if self.migration_database_url.strip():
+            return self.migration_database_url.strip()
+        return self.effective_database_url
+
+    @property
+    def is_postgres(self) -> bool:
+        return self.effective_database_url.startswith("postgresql")
+
+    @property
+    def is_sqlite(self) -> bool:
+        return self.effective_database_url.startswith("sqlite")
+
+    @property
+    def sqlite_file_path(self) -> Path | None:
+        url = self.effective_database_url
+        if not url.startswith("sqlite:///"):
+            return None
+        raw = url[len("sqlite:///") :]
+        if raw == ":memory:":
+            return None
+        return Path(raw)
 
     @property
     def is_production(self) -> bool:
@@ -168,12 +244,13 @@ class Settings(BaseSettings):
         """Return AUTH_SECRET_KEY or persist a strong random key in ./data/.auth_secret."""
         if self.auth_secret_key.strip():
             return self.auth_secret_key.strip()
-        secret_file = Path("./data/.auth_secret")
+        data_dir = PROJECT_ROOT / "data"
+        secret_file = data_dir / ".auth_secret"
         if secret_file.exists():
             val = secret_file.read_text(encoding="utf-8").strip()
             if val:
                 return val
-        Path("./data").mkdir(parents=True, exist_ok=True)
+        data_dir.mkdir(parents=True, exist_ok=True)
         generated = secrets.token_urlsafe(48)
         secret_file.write_text(generated, encoding="utf-8")
         return generated
@@ -208,7 +285,7 @@ class Settings(BaseSettings):
         return self.models_dir / "face_recognition_sface_2021dec.onnx"
 
     def ensure_directories(self) -> None:
-        Path("./data").mkdir(parents=True, exist_ok=True)
+        (PROJECT_ROOT / "data").mkdir(parents=True, exist_ok=True)
         self.storage_dir.mkdir(parents=True, exist_ok=True)
         self.snapshots_dir.mkdir(parents=True, exist_ok=True)
         self.faces_dir.mkdir(parents=True, exist_ok=True)

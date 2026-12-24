@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.ai_pipeline.vision_llm import get_vision_llm_service
 from app.config import get_settings
 from app.models import Camera, Event, SystemState
+from app.services.auth_service import sign_media_url
 from app.services.camera_service import to_storage_url
 
 
@@ -99,7 +100,7 @@ class AssistantService:
         query = (
             db.query(Event)
             .options(joinedload(Event.camera))
-            .filter(Event.created_at >= start_utc)
+            .filter(Event.created_at >= start_utc, Event.deleted_at.is_(None))
         )
         if matched_cams:
             query = query.filter(Event.camera_id.in_([c.id for c in matched_cams]))
@@ -137,7 +138,7 @@ class AssistantService:
         latest_urls: List[str] = []
         if events[0].annotated_image_path and Path(events[0].annotated_image_path).exists():
             latest_paths.append(Path(events[0].annotated_image_path))
-            url = to_storage_url(events[0].annotated_image_path)
+            url = sign_media_url(to_storage_url(events[0].annotated_image_path))
             if url:
                 latest_urls.append(url)
 
@@ -200,7 +201,7 @@ class AssistantService:
             )
             answers.append(f"• {cam.name} (chụp lúc {time_str}){warn_text}:\n{llm_ans}")
             paths.append(snap_path)
-            url = to_storage_url(str(snap_path))
+            url = sign_media_url(to_storage_url(str(snap_path)))
             if url:
                 urls.append(url)
 

@@ -1,11 +1,68 @@
 services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: homeguard-postgres
+    restart: unless-stopped
+    mem_limit: 384m
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-homeguard}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ChangeMe_PgSuper_Pass!}
+      POSTGRES_MIGRATOR_USER: ${POSTGRES_MIGRATOR_USER:-homeguard_migrator}
+      POSTGRES_MIGRATOR_PASSWORD: ${POSTGRES_MIGRATOR_PASSWORD:-ChangeMe_Migrator_Pass!}
+      POSTGRES_APP_USER: ${POSTGRES_APP_USER:-homeguard_app}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:-ChangeMe_App_Pass!}
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+    # Port 5432 is NOT exposed publicly; kept strictly on internal_net.
+    # For temporary local migration from host, bind loopback only via:
+    ports: # - "127.0.0.1:5432:5432"
+    command:
+      - postgres
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - effective_cache_size=384MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - maintenance_work_mem=32MB
+      - -c
+      - wal_buffers=4MB
+      - -c
+      - max_connections=25
+      - -c
+      - checkpoint_completion_target=0.9
+      - -c
+      - log_min_duration_statement=300
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./deploy/postgres/init-roles.sh:/docker-entrypoint-initdb.d/01-init-roles.sh:ro
+    networks:
+      - internal_net
+      # - default
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-homeguard}" ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
   homeguard:
     build:
       context: .
       dockerfile: Dockerfile
     container_name: homeguard-ai
     restart: unless-stopped
-    mem_limit: 1536m
+    mem_limit: 1400m
+    depends_on:
+      postgres:
+        condition: service_healthy
     env_file:
       - .env
     ports:
@@ -19,6 +76,14 @@ services:
       - ./backend/models:/app/backend/models
       # FTPS (tùy chọn): mount chứng chỉ rồi đặt FTP_TLS_CERT=/app/certs/fullchain.pem, FTP_TLS_KEY=/app/certs/privkey.pem
       # - ./certs:/app/certs:ro
+    networks:
+      - default
+      - internal_net
+    healthcheck:
+      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')" ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     # Container chạy user non-root "homeguard" (UID 1000). Trên VPS Linux chạy 1 lần:
     #   sudo chown -R 1000:1000 data storage ftp_root backend/models
     security_opt:
@@ -28,8 +93,11 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
+
+networks:
+  internal_net:
+    driver: bridge
+    internal: true
+
+volumes:
+  pg_data:

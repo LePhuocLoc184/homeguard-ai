@@ -202,7 +202,12 @@ class VisionLLMService:
             return "".join(p.get("text", "") for p in parts).strip()
 
         if provider == "openai_compatible":
+            from app.services.security_utils import validate_outbound_url
+
             base_url = self._settings.vision_llm_base_url.rstrip("/")
+            validate_outbound_url(
+                base_url, allow_local_http=self._settings.allow_local_llm_http
+            )
             url = f"{base_url}/chat/completions"
             body = {
                 "model": model,
@@ -246,13 +251,21 @@ class VisionLLMService:
     @staticmethod
     def _strip_json_fences(raw_text: str) -> str:
         text = raw_text.strip()
-        if text.startswith("```"):
-            lines = text.splitlines()
-            if lines and lines[0].startswith("```"):
-                lines = lines[1:]
-            if lines and lines[-1].strip() == "```":
-                lines = lines[:-1]
-            text = "\n".join(lines).strip()
+        if "```" in text:
+            # Handle markdown fences even when model adds short text before/after ```json ... ```
+            first_fence = text.find("```")
+            last_fence = text.rfind("```")
+            if last_fence > first_fence:
+                inner = text[first_fence + 3 : last_fence].strip()
+                if inner.lower().startswith("json"):
+                    inner = inner[4:].strip()
+                if inner.startswith("{"):
+                    return inner
+        # Fallback: extract outermost JSON object {...}
+        start = text.find("{")
+        end = text.rfind("}")
+        if start != -1 and end > start:
+            return text[start : end + 1].strip()
         return text
 
     def _parse_event_response(
@@ -334,8 +347,10 @@ class VisionLLMService:
             else ""
         )
         fall_instruction = (
-            "Kiểm tra kỹ tư thế té ngã (F10): chỉ đặt fall_detected=true nếu thấy rõ người đang "
-            "ngã/nằm sấp/nằm bất thường dưới sàn; KHÔNG nhầm với ngồi ghế hay cúi nhặt đồ."
+            "Kiểm tra kỹ tư thế té ngã (F10): nếu thấy rõ người đang nằm ngã, ngã quỵ, nằm sấp hoặc "
+            "nằm bất thường dưới sàn/bên cầu thang -> BẮT BUỘC đặt fall_detected=true, chấm fall_confidence "
+            "từ 0.85 đến 0.98 và ghi fall_reason_vi ngắn gọn. KHÔNG đánh dấu té ngã nếu người đang ngồi ghế, "
+            "ngồi sofa hoặc chỉ hơi cúi nhẹ."
             if fall_enabled
             else "Đặt fall_detected=false, fall_confidence=0.0, fall_reason_vi=null."
         )

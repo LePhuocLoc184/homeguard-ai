@@ -1,11 +1,18 @@
-"""SQLite database engine, session management, and safe Phase 2-5 migration."""
+"""Database engine (PostgreSQL + SQLite fallback), connection pooling, slow query monitor,
+advisory-locked versioned migrations, and index management (Phase 6)."""
 
+import hashlib
 import logging
 import secrets
+import threading
+import time
+from collections import deque
 from contextlib import contextmanager
-from typing import Dict, Generator
+from datetime import datetime, timezone
+from typing import Dict, Generator, Optional
 
 from sqlalchemy import create_engine, event, text
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.config import get_settings
@@ -13,25 +20,78 @@ from app.config import get_settings
 logger = logging.getLogger(__name__)
 settings = get_settings()
 
-connect_args = {}
-if settings.database_url.startswith("sqlite"):
-    connect_args["check_same_thread"] = False
-
-engine = create_engine(
-    settings.database_url,
-    connect_args=connect_args,
-    pool_pre_ping=True,
-)
+_QUERY_LATENCIES_MS: deque[float] = deque(maxlen=250)
+_QUERY_LATENCIES_LOCK = threading.Lock()
+_MIGRATION_ADVISORY_LOCK_ID = 884210
 
 
-if settings.database_url.startswith("sqlite"):
-    @event.listens_for(engine, "connect")
-    def _set_sqlite_pragma(dbapi_connection, _connection_record) -> None:
-        cursor = dbapi_connection.cursor()
-        cursor.execute("PRAGMA journal_mode=WAL;")
-        cursor.execute("PRAGMA foreign_keys=ON;")
-        cursor.close()
+def get_avg_query_latency_ms() -> float:
+    with _QUERY_LATENCIES_LOCK:
+        if not _QUERY_LATENCIES_MS:
+            return 0.0
+        return round(sum(_QUERY_LATENCIES_MS) / len(_QUERY_LATENCIES_MS), 2)
 
+
+def build_engine(url: str) -> Engine:
+    """Create a tuned SQLAlchemy Engine for PostgreSQL (`psycopg`) or SQLite."""
+    if url.startswith("sqlite"):
+        return create_engine(
+            url,
+            connect_args={"check_same_thread": False},
+            pool_pre_ping=True,
+        )
+
+    # PostgreSQL (psycopg3) tuned for low-RAM VPS (1-2 vCPU, 1-2GB RAM)
+    pg_options = (
+        f"-c statement_timeout={int(settings.db_statement_timeout_ms)} "
+        f"-c lock_timeout={int(settings.db_lock_timeout_ms)} "
+        f"-c idle_in_transaction_session_timeout={int(settings.db_idle_tx_timeout_ms)}"
+    )
+    connect_args: Dict[str, str] = {"options": pg_options}
+    if settings.db_sslmode.strip():
+        connect_args["sslmode"] = settings.db_sslmode.strip()
+
+    return create_engine(
+        url,
+        connect_args=connect_args,
+        pool_size=settings.db_pool_size,
+        max_overflow=settings.db_max_overflow,
+        pool_pre_ping=True,
+        pool_recycle=settings.db_pool_recycle,
+        pool_timeout=settings.db_pool_timeout,
+    )
+
+
+engine = build_engine(settings.effective_database_url)
+
+
+def _attach_listeners(target_engine: Engine, is_sqlite: bool) -> None:
+    if is_sqlite:
+        @event.listens_for(target_engine, "connect")
+        def _set_sqlite_pragma(dbapi_connection, _connection_record) -> None:
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA journal_mode=WAL;")
+            cursor.execute("PRAGMA foreign_keys=ON;")
+            cursor.close()
+
+    @event.listens_for(target_engine, "before_cursor_execute")
+    def _before_cursor_execute(_conn, _cursor, _stmt, _params, context, _executemany) -> None:
+        context._hg_query_start = time.perf_counter()
+
+    @event.listens_for(target_engine, "after_cursor_execute")
+    def _after_cursor_execute(_conn, _cursor, statement, _params, context, _executemany) -> None:
+        start = getattr(context, "_hg_query_start", None)
+        if start is None:
+            return
+        elapsed_ms = (time.perf_counter() - start) * 1000.0
+        with _QUERY_LATENCIES_LOCK:
+            _QUERY_LATENCIES_MS.append(elapsed_ms)
+        if elapsed_ms > 200.0:
+            snippet = " ".join((statement or "").split())[:140]
+            logger.warning("Slow SQL query (%.1fms): %s", elapsed_ms, snippet)
+
+
+_attach_listeners(engine, settings.is_sqlite)
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
@@ -61,11 +121,8 @@ def db_session() -> Generator[Session, None, None]:
         db.close()
 
 
-def _migrate_sqlite_columns() -> None:
-    """Safely add Phase 2-5 columns to existing SQLite tables without data loss."""
-    if not settings.database_url.startswith("sqlite"):
-        return
-
+def _migrate_sqlite_columns(mig_engine: Engine) -> None:
+    """Safely add Phase 2-6 columns to existing SQLite tables without data loss."""
     migrations: Dict[str, Dict[str, str]] = {
         "users": {
             "totp_secret_enc": "TEXT",
@@ -97,6 +154,8 @@ def _migrate_sqlite_columns() -> None:
             "webhook_escalation_url_enc": "TEXT NOT NULL DEFAULT ''",
             "vision_api_key_enc": "TEXT NOT NULL DEFAULT ''",
             "low_disk_alerted_date": "VARCHAR(16)",
+            "maintenance_until": "DATETIME",
+            "maintenance_note": "VARCHAR(200) NOT NULL DEFAULT ''",
         },
         "cameras": {
             "roi_polygons_json": "TEXT NOT NULL DEFAULT '[]'",
@@ -105,7 +164,10 @@ def _migrate_sqlite_columns() -> None:
             "last_seen_at": "DATETIME",
             "is_offline": "BOOLEAN NOT NULL DEFAULT 0",
             "offline_alerted_at": "DATETIME",
+            "offline_events_count": "INTEGER NOT NULL DEFAULT 0",
             "snoozed_until": "DATETIME",
+            "maintenance_until": "DATETIME",
+            "maintenance_note": "VARCHAR(200) NOT NULL DEFAULT ''",
             "fall_detection_enabled": "BOOLEAN NOT NULL DEFAULT 0",
             "last_fall_alert_at": "DATETIME",
             "last_vision_call_at": "DATETIME",
@@ -149,10 +211,12 @@ def _migrate_sqlite_columns() -> None:
             "package_detected": "BOOLEAN NOT NULL DEFAULT 0",
             "escalated_at": "DATETIME",
             "suggested_ignore_zone_json": "TEXT",
+            "thumbnail_path": "VARCHAR(512)",
+            "deleted_at": "DATETIME",
         },
     }
 
-    with engine.begin() as conn:
+    with mig_engine.begin() as conn:
         for table_name, columns in migrations.items():
             rows = conn.execute(text(f"PRAGMA table_info({table_name})")).fetchall()
             if not rows:
@@ -166,13 +230,180 @@ def _migrate_sqlite_columns() -> None:
                     )
 
 
+def _apply_postgres_migrations(mig_engine: Engine) -> None:
+    """Apply idempotent, advisory-locked PostgreSQL schema, partial/GIN/pg_trgm indexes & least-privilege locks."""
+    pg_steps = [
+        (
+            "006_phase6_columns",
+            "Ensure Phase 6 operational columns exist on existing PostgreSQL tables",
+            [
+                "ALTER TABLE system_state ADD COLUMN IF NOT EXISTS maintenance_until TIMESTAMPTZ",
+                "ALTER TABLE system_state ADD COLUMN IF NOT EXISTS maintenance_note VARCHAR(200) NOT NULL DEFAULT ''",
+                "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS offline_events_count INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS maintenance_until TIMESTAMPTZ",
+                "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS maintenance_note VARCHAR(200) NOT NULL DEFAULT ''",
+                "ALTER TABLE events ADD COLUMN IF NOT EXISTS thumbnail_path VARCHAR(512)",
+                "ALTER TABLE events ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ",
+            ],
+        ),
+        (
+            "006_phase6_indexes",
+            "Create composite, partial, and JSONB GIN performance indexes",
+            [
+                "CREATE INDEX IF NOT EXISTS ix_events_cam_created_desc ON events (camera_id, created_at DESC)",
+                "CREATE INDEX IF NOT EXISTS ix_events_lvl_created_desc ON events (alert_level, created_at DESC)",
+                "CREATE INDEX IF NOT EXISTS ix_events_state_created_desc ON events (acknowledged, is_starred, deleted_at, created_at DESC)",
+                "CREATE INDEX IF NOT EXISTS ix_events_unack_hot ON events (created_at DESC) WHERE acknowledged = false AND deleted_at IS NULL",
+                "CREATE INDEX IF NOT EXISTS ix_events_fall_hot ON events (created_at DESC) WHERE fall_detected = true AND deleted_at IS NULL",
+                "CREATE INDEX IF NOT EXISTS ix_events_starred_hot ON events (created_at DESC) WHERE is_starred = true",
+                "CREATE INDEX IF NOT EXISTS ix_events_valid_hot ON events (camera_id, created_at DESC) WHERE is_false_positive = false AND deleted_at IS NULL",
+                "CREATE INDEX IF NOT EXISTS ix_events_flags_gin ON events USING GIN (suspicious_flags_json)",
+                "CREATE INDEX IF NOT EXISTS ix_events_dets_gin ON events USING GIN (detections_json)",
+                "CREATE INDEX IF NOT EXISTS ix_audit_created_action_desc ON audit_logs (created_at DESC, action)",
+                "CREATE INDEX IF NOT EXISTS ix_user_sessions_hot ON user_sessions (user_id, revoked_at, expires_at)",
+            ],
+        ),
+        (
+            "006_phase6_trgm",
+            "Enable pg_trgm full-text search index on events.ai_description when permitted",
+            [
+                """
+                DO $$
+                BEGIN
+                    CREATE EXTENSION IF NOT EXISTS pg_trgm;
+                EXCEPTION WHEN insufficient_privilege THEN
+                    RAISE NOTICE 'pg_trgm extension requires superuser; skipping CREATE EXTENSION.';
+                END $$;
+                """,
+                """
+                DO $$
+                BEGIN
+                    IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm') THEN
+                        CREATE INDEX IF NOT EXISTS ix_events_ai_desc_trgm
+                            ON events USING GIN (ai_description gin_trgm_ops);
+                    END IF;
+                EXCEPTION WHEN OTHERS THEN
+                    RAISE NOTICE 'Skipping ix_events_ai_desc_trgm: %', SQLERRM;
+                END $$;
+                """,
+            ],
+        ),
+        (
+            "006_least_privilege_audit",
+            "Enforce append-only audit_logs privileges for runtime role homeguard_app",
+            [
+                """
+                DO $$
+                BEGIN
+                    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'homeguard_app') THEN
+                        REVOKE UPDATE, DELETE, TRUNCATE ON TABLE audit_logs FROM homeguard_app;
+                        GRANT SELECT, INSERT ON TABLE audit_logs TO homeguard_app;
+                        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+                            users, user_sessions, ip_lockouts, api_tokens, system_state,
+                            cameras, events, known_faces, face_embeddings, house_mode_schedules
+                            TO homeguard_app;
+                        GRANT SELECT ON TABLE schema_migrations TO homeguard_app;
+                        GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO homeguard_app;
+                    END IF;
+                EXCEPTION WHEN insufficient_privilege THEN
+                    RAISE NOTICE 'Role grant update requires migrator/owner privileges; skipped.';
+                END $$;
+                """,
+            ],
+        ),
+    ]
+
+    with mig_engine.connect() as conn:
+        conn.execute(text(f"SELECT pg_advisory_lock({_MIGRATION_ADVISORY_LOCK_ID})"))
+        conn.commit()
+        try:
+            for version, desc, stmts in pg_steps:
+                checksum = hashlib.sha256("\n".join(stmts).encode("utf-8")).hexdigest()[:16]
+                existing = conn.execute(
+                    text("SELECT checksum FROM schema_migrations WHERE version = :v"),
+                    {"v": version},
+                ).fetchone()
+                if existing is not None:
+                    continue
+                for stmt in stmts:
+                    conn.execute(text(stmt))
+                conn.execute(
+                    text(
+                        "INSERT INTO schema_migrations (version, description, checksum, applied_at) "
+                        "VALUES (:v, :d, :c, :t) ON CONFLICT (version) DO NOTHING"
+                    ),
+                    {
+                        "v": version,
+                        "d": desc,
+                        "c": checksum,
+                        "t": datetime.now(timezone.utc),
+                    },
+                )
+                conn.commit()
+                logger.info("Applied PostgreSQL migration %s: %s", version, desc)
+        finally:
+            conn.execute(text(f"SELECT pg_advisory_unlock({_MIGRATION_ADVISORY_LOCK_ID})"))
+            conn.commit()
+
+
+def _create_sqlite_indexes(mig_engine: Engine) -> None:
+    stmts = [
+        "CREATE INDEX IF NOT EXISTS ix_events_cam_created_desc ON events (camera_id, created_at DESC)",
+        "CREATE INDEX IF NOT EXISTS ix_events_lvl_created_desc ON events (alert_level, created_at DESC)",
+        "CREATE INDEX IF NOT EXISTS ix_events_unack_hot ON events (created_at DESC) WHERE acknowledged = 0 AND deleted_at IS NULL",
+        "CREATE INDEX IF NOT EXISTS ix_events_fall_hot ON events (created_at DESC) WHERE fall_detected = 1 AND deleted_at IS NULL",
+        "CREATE INDEX IF NOT EXISTS ix_events_starred_hot ON events (created_at DESC) WHERE is_starred = 1",
+    ]
+    with mig_engine.begin() as conn:
+        for stmt in stmts:
+            conn.execute(text(stmt))
+
+
 def init_db() -> None:
-    """Create tables, run safe migrations, backfill tokens & audit hash chain, bootstrap state."""
+    """Create tables, run advisory-locked versioned migrations, backfill tokens & hash chain."""
     from app import models  # noqa: F401
     from app.services.auth_service import compute_audit_hash, hash_password
 
-    Base.metadata.create_all(bind=engine)
-    _migrate_sqlite_columns()
+    mig_url = settings.effective_migration_url
+    mig_engine = (
+        engine
+        if mig_url == settings.effective_database_url
+        else build_engine(mig_url)
+    )
+
+    try:
+        try:
+            Base.metadata.create_all(bind=mig_engine)
+        except Exception as exc:
+            if settings.is_postgres and not settings.migration_database_url.strip():
+                logger.warning(
+                    "create_all skipped/partial under runtime role (set MIGRATION_DATABASE_URL to homeguard_migrator for DDL): %s",
+                    exc,
+                )
+            else:
+                raise
+
+        if mig_url.startswith("sqlite"):
+            _migrate_sqlite_columns(mig_engine)
+            _create_sqlite_indexes(mig_engine)
+            with mig_engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "INSERT OR IGNORE INTO schema_migrations (version, description, checksum, applied_at) "
+                        "VALUES (:v, :d, :c, :t)"
+                    ),
+                    {
+                        "v": "006_sqlite_base",
+                        "d": "SQLite Phase 6 schema & partial indexes",
+                        "c": "sqlite-p6",
+                        "t": datetime.now(timezone.utc).isoformat(),
+                    },
+                )
+        else:
+            _apply_postgres_migrations(mig_engine)
+    finally:
+        if mig_engine is not engine:
+            mig_engine.dispose()
 
     with db_session() as db:
         state = db.query(models.SystemState).filter(models.SystemState.id == 1).first()
@@ -199,7 +430,6 @@ def init_db() -> None:
                 )
             )
 
-        # Backfill ingest_token for existing cameras
         cameras_without_token = (
             db.query(models.Camera)
             .filter(
@@ -211,7 +441,7 @@ def init_db() -> None:
             cam.ingest_token = secrets.token_urlsafe(24)
             db.add(cam)
 
-        # Backfill hash chain on pre-Phase-5 audit_logs rows that lack entry_hash
+        # Backfill hash chain only when empty (skip if homeguard_app has append-only lock and chain is intact)
         unchained = (
             db.query(models.AuditLog)
             .filter(models.AuditLog.entry_hash == "")
@@ -219,16 +449,19 @@ def init_db() -> None:
             .all()
         )
         if unchained:
-            all_logs = db.query(models.AuditLog).order_by(models.AuditLog.id.asc()).all()
-            prev_h = "GENESIS"
-            for log in all_logs:
-                if not log.entry_hash:
-                    log.prev_hash = prev_h
-                    log.entry_hash = compute_audit_hash(prev_h, log)
-                    db.add(log)
-                prev_h = log.entry_hash
+            try:
+                all_logs = db.query(models.AuditLog).order_by(models.AuditLog.id.asc()).all()
+                prev_h = "GENESIS"
+                for log in all_logs:
+                    if not log.entry_hash:
+                        log.prev_hash = prev_h
+                        log.entry_hash = compute_audit_hash(prev_h, log)
+                        db.add(log)
+                    prev_h = log.entry_hash
+            except Exception as exc:
+                logger.info("Audit backfill skipped (append-only role active): %s", exc)
+                db.rollback()
 
-        # Optional ADMIN_PASSWORD bootstrap when users table is empty
         if settings.admin_password.strip():
             user_count = db.query(models.User).count()
             if user_count == 0:

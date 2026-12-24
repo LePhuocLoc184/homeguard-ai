@@ -15,6 +15,7 @@ import numpy as np
 from app.ai_pipeline.interfaces import DetectionBox, PipelineContext, PipelineStage
 from app.config import get_settings
 from app.database import db_session
+from app.services.cache_service import get_hot_cache
 from app.models import KnownFace
 
 logger = logging.getLogger(__name__)
@@ -325,30 +326,12 @@ class FaceRecognizerStage(PipelineStage):
         h, w = image.shape[:2]
 
         with db_session() as db:
-            known_faces = db.query(KnownFace).all()
-            profiles: List[Dict[str, Any]] = []
-            for kf in known_faces:
-                vecs = []
-                for emb in kf.embeddings:
-                    try:
-                        vecs.append(json.loads(emb.embedding_json))
-                    except (ValueError, TypeError):
-                        continue
-                if not vecs:
-                    continue
-                profiles.append(
-                    {
-                        "id": kf.id,
-                        "name": kf.name,
-                        "trust_level": kf.trust_level,
-                        "always_allowed": kf.always_allowed,
-                        "allowed_days_json": kf.allowed_days_json,
-                        "allowed_start": kf.allowed_start,
-                        "allowed_end": kf.allowed_end,
-                        "notify_on_green": kf.notify_on_green,
-                        "vectors": vecs,
-                    }
-                )
+            face_index = get_hot_cache().get_face_index(db)
+
+        profiles = face_index.profiles
+        sample_mat = face_index.sample_matrix
+        sample_prof_idx = face_index.sample_profile_idx
+        centroid_mat = face_index.centroid_matrix
 
         notes: List[str] = []
         for det in person_dets:
@@ -382,14 +365,21 @@ class FaceRecognizerStage(PipelineStage):
                 notes.append("Anti-spoof heuristic triggered -> possible_spoof")
                 continue
 
-            ranked = sorted(
-                (
-                    (engine.score_against_profile(feat, prof["vectors"]), prof)
-                    for prof in profiles
-                ),
-                key=lambda item: item[0],
-                reverse=True,
-            )
+            if profiles and sample_mat is not None and centroid_mat is not None:
+                q_vec = _l2_normalize(feat.astype(np.float32))
+                all_sample_sims = sample_mat @ q_vec
+                all_centroid_sims = centroid_mat @ q_vec
+
+                scored = []
+                for p_i, prof in enumerate(profiles):
+                    p_sims = np.sort(all_sample_sims[sample_prof_idx == p_i])[::-1]
+                    k = min(3, len(p_sims))
+                    topk_mean = float(np.mean(p_sims[:k])) if k > 0 else -1.0
+                    c_sim = float(all_centroid_sims[p_i])
+                    scored.append((0.7 * topk_mean + 0.3 * c_sim, prof))
+                ranked = sorted(scored, key=lambda item: item[0], reverse=True)
+            else:
+                ranked = []
 
             best_score = ranked[0][0] if ranked else -1.0
             best_profile = ranked[0][1] if ranked else None

@@ -26,7 +26,11 @@ def build_daily_digest_text(db: Session) -> str:
     start_local = datetime.combine(local_now.date(), time.min, tzinfo=tz)
     start_utc = start_local.astimezone(timezone.utc)
 
-    events = db.query(Event).filter(Event.created_at >= start_utc).all()
+    events = (
+        db.query(Event)
+        .filter(Event.created_at >= start_utc, Event.deleted_at.is_(None))
+        .all()
+    )
     red_cnt = sum(1 for e in events if e.alert_level == "RED")
     yellow_cnt = sum(1 for e in events if e.alert_level == "YELLOW")
     green_cnt = sum(1 for e in events if e.alert_level == "GREEN")
@@ -122,7 +126,7 @@ async def schedule_worker(stop_event: asyncio.Event) -> None:
 
     while not stop_event.is_set():
         try:
-            evaluate_schedules_once()
+            await asyncio.to_thread(evaluate_schedules_once)
         except Exception as exc:
             logger.error("Schedule worker error: %s", exc)
 

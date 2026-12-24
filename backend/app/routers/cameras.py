@@ -8,7 +8,14 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models import User
-from app.schemas import CameraCreate, CameraResponse, CameraUpdate, ROIConfigUpdate, ROIPolygon
+from app.schemas import (
+    CameraCreate,
+    CameraResponse,
+    CameraUpdate,
+    MaintenanceRequest,
+    ROIConfigUpdate,
+    ROIPolygon,
+)
 from app.services import camera_service
 from app.services.auth_service import (
     get_client_ip,
@@ -21,6 +28,7 @@ from app.services.auth_service import (
     resolve_user_and_session,
 )
 from app.services.sse_service import get_sse_hub
+from app.services.telegram_bot import get_telegram_service
 
 router = APIRouter(prefix="/api/cameras", tags=["cameras"])
 
@@ -235,6 +243,53 @@ def snooze_camera(
     db.refresh(camera)
     get_sse_hub().publish_threadsafe("camera_updated", {"camera_id": camera_id})
     return camera_service.to_camera_response(camera, include_secrets=(user.role == "admin"))
+
+
+@router.post("/{camera_id}/maintenance", response_model=CameraResponse)
+def set_camera_maintenance(
+    camera_id: str,
+    payload: MaintenanceRequest,
+    request: Request,
+    user: User = Depends(require_auth),
+    db: Session = Depends(get_db),
+) -> CameraResponse:
+    """Enable or cancel per-camera Maintenance Mode (e.g. electrician visit, guests)."""
+    camera = camera_service.get_camera(db, camera_id)
+    if camera is None:
+        raise HTTPException(status_code=404, detail=f"Camera '{camera_id}' not found")
+    now = datetime.now(timezone.utc)
+    if payload.minutes > 0:
+        camera.maintenance_until = now + timedelta(minutes=payload.minutes)
+        camera.maintenance_note = payload.note.strip()
+        detail = f"on {payload.minutes}m ({camera.maintenance_note})"
+        tg_msg = f"🔧 [BẢO TRÌ CAMERA] '{camera.name}' tạm ngưng cảnh báo {payload.minutes} phút." + (
+            f" Ghi chú: {camera.maintenance_note}" if camera.maintenance_note else ""
+        )
+    else:
+        camera.maintenance_until = None
+        camera.maintenance_note = ""
+        detail = "cancelled"
+        tg_msg = f"✅ [BẢO TRÌ CAMERA] '{camera.name}' đã bật lại cảnh báo sớm."
+
+    db.add(camera)
+    record_audit(
+        db,
+        action="camera_maintenance",
+        username=user.username,
+        role=user.role,
+        target=camera_id,
+        ip_address=get_client_ip(request),
+        detail=detail,
+    )
+    db.commit()
+    db.refresh(camera)
+    get_telegram_service().send_text_sync(tg_msg)
+    get_sse_hub().publish_threadsafe("camera_updated", {"camera_id": camera_id})
+    _u, sess = resolve_user_and_session(request, db)
+    sudo_on, _ = is_sudo_active(sess)
+    return camera_service.to_camera_response(
+        camera, include_secrets=(user.role == "admin"), secrets_unlocked=(user.role == "admin" and sudo_on)
+    )
 
 
 @router.delete("/{camera_id}", status_code=status.HTTP_204_NO_CONTENT)

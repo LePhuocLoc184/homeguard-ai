@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Minimize2, Radio, Shield } from 'lucide-react';
 import Badge from './ui/Badge';
+import { formatTimeVN } from '../utils/datetime';
 
 export default function WallboardModal({
   open,
@@ -119,7 +120,7 @@ export default function WallboardModal({
               {ev.ai_description || ev.notes}
             </span>
             <span className="tabular-nums text-slate-400">
-              ({new Date(ev.created_at).toLocaleTimeString('vi-VN')})
+              ({formatTimeVN(ev.created_at)})
             </span>
           </div>
         ))}

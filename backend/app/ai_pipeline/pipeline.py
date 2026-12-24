@@ -11,7 +11,9 @@ from app.ai_pipeline.face_recognizer import FaceRecognizerStage
 from app.ai_pipeline.image_enhancer import (
     apply_privacy_masks,
     enhance_low_light_if_needed,
+    generate_thumbnail,
 )
+from app.config import get_settings
 from app.ai_pipeline.interfaces import (
     DetectionBox,
     PipelineContext,
@@ -87,6 +89,17 @@ class AIPipeline:
         if not written:
             raise IOError(f"Failed to write annotated image to {context.annotated_image_path}")
 
+        thumb_path = None
+        if context.thumbnail_path is not None:
+            cfg = get_settings()
+            thumb_path = generate_thumbnail(
+                annotated,
+                out_dir=context.thumbnail_path.parent,
+                stem=context.thumbnail_path.stem,
+                max_side=cfg.thumbnail_max_side,
+                quality=cfg.thumbnail_webp_quality,
+            )
+
         person_dets = [d for d in detections if d.label == "person"]
         detected_classes = sorted({d.label for d in detections})
         vehicle_boxes = [d.bbox for d in detections if d.label in VEHICLE_LABELS]
@@ -137,6 +150,7 @@ class AIPipeline:
             person_count=len(person_dets),
             detections=detections,
             annotated_image_path=context.annotated_image_path,
+            thumbnail_path=thumb_path,
             notes=notes,
             matched_faces=matched_faces,
             alert_override=highest_trust,

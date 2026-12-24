@@ -2,11 +2,13 @@
 
 import asyncio
 import logging
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -27,6 +29,7 @@ from app.routers import (
     stream,
     system,
 )
+from app.services.ai_queue import get_ai_worker_pool
 from app.services.escalation_service import escalation_worker
 from app.services.ftp_server import FTPServerManager
 from app.services.health_service import health_check_worker
@@ -81,6 +84,7 @@ async def lifespan(_app: FastAPI):
         await asyncio.gather(*bg_tasks, return_exceptions=True)
         await telegram_service.stop()
         ftp_manager.stop()
+        get_ai_worker_pool().shutdown()
         logger.info("%s shut down cleanly.", settings.app_name)
 
 
@@ -97,6 +101,22 @@ app = FastAPI(
     lifespan=lifespan,
     **docs_kwargs,
 )
+
+class SelectiveGZipMiddleware:
+    """Apply GZip to normal responses while bypassing SSE `/api/stream/*` to prevent buffering."""
+
+    def __init__(self, asgi_app, minimum_size: int = 1000) -> None:
+        self.raw_app = asgi_app
+        self.gzip_app = GZipMiddleware(asgi_app, minimum_size=minimum_size)
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] == "http" and scope.get("path", "").startswith("/api/stream"):
+            await self.raw_app(scope, receive, send)
+            return
+        await self.gzip_app(scope, receive, send)
+
+
+app.add_middleware(SelectiveGZipMiddleware, minimum_size=1000)
 
 app.add_middleware(
     CORSMiddleware,
@@ -121,8 +141,18 @@ CSP_POLICY = (
 
 
 @app.middleware("http")
-async def add_security_headers(request: Request, call_next):
+async def add_security_and_perf_headers(request: Request, call_next):
+    start_ts = time.perf_counter()
     response = await call_next(request)
+    elapsed_ms = (time.perf_counter() - start_ts) * 1000.0
+    if elapsed_ms > 500.0 and not request.url.path.startswith("/api/stream"):
+        logger.warning(
+            "Slow endpoint %s %s took %.1fms",
+            request.method,
+            request.url.path,
+            elapsed_ms,
+        )
+
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
@@ -130,6 +160,11 @@ async def add_security_headers(request: Request, call_next):
     response.headers["Content-Security-Policy"] = CSP_POLICY
     if settings.cookie_secure:
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+
+    # Long-term immutable cache ONLY for hashed Vite assets (never media or JSON APIs)
+    if request.url.path.startswith("/assets/"):
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+
     return response
 
 

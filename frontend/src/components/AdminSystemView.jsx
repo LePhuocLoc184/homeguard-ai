@@ -21,12 +21,14 @@ import {
   Send,
   HardDrive,
   ChevronDown,
+  Database,
 } from 'lucide-react';
 import { api } from '../api/client';
 import Card from './ui/Card';
 import Badge from './ui/Badge';
 import Button from './ui/Button';
 import ConfirmDialog from './ui/ConfirmDialog';
+import { formatDateTimeVN } from '../utils/datetime';
 
 const inputCls =
   'w-full rounded-lg border border-line bg-elevated px-3 py-2 text-xs text-ink placeholder:text-muted/70';
@@ -61,6 +63,29 @@ function Stat({ label, value, warn = false }) {
         {value}
       </div>
     </div>
+  );
+}
+
+function QrMatrixSvg({ matrix }) {
+  if (!Array.isArray(matrix) || matrix.length === 0) return null;
+  const n = matrix.length;
+  const pad = 2;
+  const size = n + pad * 2;
+  return (
+    <svg
+      viewBox={`0 0 ${size} ${size}`}
+      className="h-full w-full"
+      shapeRendering="crispEdges"
+      role="img"
+      aria-label="Mã QR 2FA"
+    >
+      <rect width={size} height={size} fill="#ffffff" />
+      {matrix.map((row, y) =>
+        row.map((cell, x) =>
+          cell ? <rect key={`${x}-${y}`} x={x + pad} y={y + pad} width={1} height={1} fill="#000000" /> : null
+        )
+      )}
+    </svg>
   );
 }
 
@@ -309,7 +334,7 @@ export default function AdminSystemView({ currentUser, status, onStatusRefresh, 
     });
 
   const fmtUptime = (sec = 0) => `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m`;
-  const fmtDate = (d) => (d ? new Date(d).toLocaleString('vi-VN') : '—');
+  const fmtDate = (d) => (d ? formatDateTimeVN(d) : '—');
   const hookUrl = `${window.location.origin}/api/hooks/mode`;
   const tokenForGuide = createdToken?.raw_token || '<TOKEN_MODE_WRITE>';
   const curlSample = `curl -X POST "${hookUrl}" \\\n  -H "Authorization: Bearer ${tokenForGuide}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"house_mode":"away","source_label":"iphone"}'`;
@@ -361,11 +386,9 @@ export default function AdminSystemView({ currentUser, status, onStatusRefresh, 
 
           {totpSetup && (
             <div className="flex flex-col gap-3 sm:flex-row">
-              {/* Server-generated pure SVG QR (no user input embedded) */}
-              <div
-                className="h-44 w-44 shrink-0 rounded-xl bg-white p-2 [&>svg]:h-full [&>svg]:w-full"
-                dangerouslySetInnerHTML={{ __html: totpSetup.qr_svg }}
-              />
+              <div className="h-44 w-44 shrink-0 rounded-xl bg-white p-2">
+                <QrMatrixSvg matrix={totpSetup.qr_matrix} />
+              </div>
               <form onSubmit={confirm2fa} className="min-w-0 flex-1 space-y-2">
                 <div className="text-[11px] text-muted">Hoặc nhập tay khóa Base32:</div>
                 <div className="flex items-center gap-1.5">
@@ -590,6 +613,60 @@ export default function AdminSystemView({ currentUser, status, onStatusRefresh, 
               </>
             )}
           </Card>
+
+          {/* ============ POSTGRESQL & PERFORMANCE HEALTH ============ */}
+          {health && (
+            <Card className="space-y-4">
+              <SectionTitle
+                icon={Database}
+                color="text-indigo-400"
+                right={
+                  <Badge tone={health.db_backend === 'postgresql' ? 'green' : 'yellow'}>
+                    {health.db_backend === 'postgresql' ? 'PostgreSQL Production' : 'SQLite (Dev fallback)'}
+                  </Badge>
+                }
+              >
+                PostgreSQL & Hiệu năng hệ thống
+              </SectionTitle>
+
+              {health.db_backend !== 'postgresql' && (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+                  Đang chạy SQLite. Khi deploy Cloud VPS, hãy chuyển sang PostgreSQL dual-role bằng{' '}
+                  <code>backend/scripts/migrate_sqlite_to_pg.py</code> để có append-only audit_logs và tìm kiếm nhanh.
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+                <Stat label="Runtime Role" value={health.db_role || 'n/a'} />
+                <Stat label="SSL / TLS DB" value={health.db_ssl || 'n/a'} />
+                <Stat
+                  label="Pool (out/in/size)"
+                  value={`${health.pool?.checked_out ?? 0}/${health.pool?.checked_in ?? 0}/${health.pool?.size ?? 1}`}
+                />
+                <Stat
+                  label="Cache Hit Ratio"
+                  value={health.cache_hit_ratio !== null && health.cache_hit_ratio !== undefined ? `${health.cache_hit_ratio}%` : 'SQLite'}
+                />
+                <Stat label="Độ trễ SQL TB" value={`${health.avg_query_ms ?? 0} ms`} />
+                <Stat
+                  label="Thumbnails / Rác"
+                  value={`${health.thumbnail_count ?? 0} / ${health.trash_count ?? 0}`}
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted tabular-nums">
+                <Badge tone={health.audit_append_only ? 'green' : 'yellow'}>
+                  audit_logs {health.audit_append_only ? 'Append-Only (OK)' : 'Chưa khóa UPDATE/DELETE ở DB'}
+                </Badge>
+                {health.table_rows &&
+                  Object.entries(health.table_rows).map(([tbl, cnt]) => (
+                    <span key={tbl} className="rounded-lg border border-line bg-elevated px-2 py-0.5">
+                      {tbl}: <strong className="text-ink">{cnt}</strong>
+                    </span>
+                  ))}
+              </div>
+            </Card>
+          )}
 
           {/* ============ AI & ESCALATION SETTINGS ============ */}
           {aiForm && (

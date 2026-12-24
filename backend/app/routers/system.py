@@ -2,6 +2,7 @@
 
 import os
 import shutil
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -9,14 +10,16 @@ from sqlalchemy.orm import Session
 
 from app.ai_pipeline.face_recognizer import get_face_engine
 from app.config import get_settings
-from app.database import get_db
+from app.database import get_avg_query_latency_ms, get_db
 from app.models import Camera, SystemState, User
 from app.schemas import (
     HouseMode,
+    MaintenanceRequest,
     SystemModeUpdate,
     SystemSettingsUpdate,
     SystemStatusResponse,
 )
+from app.services.ai_queue import get_ai_worker_pool
 from app.services.auth_service import (
     enforce_ip_allowlist,
     get_client_ip,
@@ -28,6 +31,7 @@ from app.services.auth_service import (
 )
 from app.services.crypto_service import decrypt_secret, encrypt_secret, is_encryption_ready
 from app.services.escalation_service import resolve_webhook_url
+from app.services.security_utils import validate_outbound_url
 from app.services.sse_service import get_sse_hub
 from app.services.telegram_bot import get_telegram_service
 
@@ -96,8 +100,13 @@ def _build_status(db: Session) -> SystemStatusResponse:
         .filter(Camera.is_active.is_(True), Camera.is_offline.is_(True))
         .count()
     )
-    disk = shutil.disk_usage(".")
+    disk = shutil.disk_usage(str(settings.storage_dir))
     free_pct = round((disk.free / disk.total) * 100.0, 1) if disk.total else 100.0
+
+    from app.routers.admin import _get_memory_stats
+
+    mem = _get_memory_stats()
+    q_stats = get_ai_worker_pool().stats()
 
     db_vision_key = decrypt_secret(state.vision_api_key_enc) if state.vision_api_key_enc else ""
     eff_vision_key = db_vision_key or settings.vision_llm_api_key.strip()
@@ -140,6 +149,14 @@ def _build_status(db: Session) -> SystemStatusResponse:
         storage_used_mb=_storage_size_mb(settings.storage_dir),
         disk_free_gb=round(disk.free / (1024**3), 2),
         disk_free_percent=free_pct,
+        maintenance_until=state.maintenance_until,
+        maintenance_note=state.maintenance_note or "",
+        db_backend="postgresql" if settings.is_postgres else "sqlite",
+        avg_query_ms=get_avg_query_latency_ms(),
+        ai_queue_active=q_stats["pending"],
+        ai_queue_max=q_stats["max_size"],
+        ram_used_mb=mem["ram_used_mb"],
+        ram_total_mb=mem["ram_total_mb"],
     )
 
 
@@ -181,6 +198,46 @@ def set_house_mode(
     return _build_status(db)
 
 
+@router.post("/maintenance", response_model=SystemStatusResponse)
+def set_system_maintenance(
+    payload: MaintenanceRequest,
+    request: Request,
+    user: User = Depends(require_auth),
+    db: Session = Depends(get_db),
+) -> SystemStatusResponse:
+    """Enable or cancel whole-house Maintenance Mode (suppresses Telegram alerts, keeps logging)."""
+    enforce_ip_allowlist(request)
+    state = _get_or_create_state(db)
+    now = datetime.now(timezone.utc)
+    if payload.minutes > 0:
+        state.maintenance_until = now + timedelta(minutes=payload.minutes)
+        state.maintenance_note = payload.note.strip()
+        detail = f"on {payload.minutes}m ({state.maintenance_note})"
+        tg_msg = f"🔧 [BẢO TRÌ TOÀN NHÀ] {user.username} đã bật chế độ Bảo trì {payload.minutes} phút." + (
+            f" Ghi chú: {state.maintenance_note}" if state.maintenance_note else ""
+        )
+    else:
+        state.maintenance_until = None
+        state.maintenance_note = ""
+        detail = "cancelled"
+        tg_msg = f"✅ [BẢO TRÌ TOÀN NHÀ] {user.username} đã tắt chế độ Bảo trì sớm."
+
+    state.updated_by = user.username
+    record_audit(
+        db,
+        action="system_maintenance",
+        username=user.username,
+        role=user.role,
+        target="system_state",
+        ip_address=get_client_ip(request),
+        detail=detail,
+    )
+    db.commit()
+    get_telegram_service().send_text_sync(tg_msg)
+    get_sse_hub().publish_threadsafe("mode_changed", {"house_mode": state.house_mode})
+    return _build_status(db)
+
+
 @router.put("/settings", response_model=SystemStatusResponse)
 def update_system_settings(
     payload: SystemSettingsUpdate,
@@ -209,6 +266,11 @@ def update_system_settings(
 
     if "webhook_escalation_url" in data and data["webhook_escalation_url"] is not None:
         raw_wh = data.pop("webhook_escalation_url").strip()
+        if raw_wh:
+            try:
+                raw_wh = validate_outbound_url(raw_wh, allow_local_http=False)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         state.webhook_escalation_url_enc = encrypt_secret(raw_wh) if raw_wh else ""
         changed.append("webhook_escalation_url")
 

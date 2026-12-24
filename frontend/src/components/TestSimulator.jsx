@@ -44,6 +44,13 @@ export default function TestSimulator({ cameras, onEventCreated }) {
   const prevFrameRef = useRef(null);
   const lastAutoSendRef = useRef(0);
   const lastHeartbeatRef = useRef(0);
+  const blobUrlRef = useRef('');
+
+  useEffect(() => {
+    return () => {
+      if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
+    };
+  }, []);
 
   const effectiveCameraId = cameras.some((c) => c.id === selectedCameraId)
     ? selectedCameraId
@@ -182,10 +189,13 @@ export default function TestSimulator({ cameras, onEventCreated }) {
 
   const handleFilePick = (picked) => {
     if (!picked) return;
+    if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
+    const url = URL.createObjectURL(picked);
+    blobUrlRef.current = url;
     setFile(picked);
     setResult(null);
     setError('');
-    setPreviewUrl(URL.createObjectURL(picked));
+    setPreviewUrl(url);
   };
 
   const handleRunUploadTest = async () => {
@@ -205,17 +215,17 @@ export default function TestSimulator({ cameras, onEventCreated }) {
 
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-      <div className="lg:col-span-5 rounded-2xl border border-slate-800 bg-slate-900/70 p-4 space-y-4">
+      <div className="lg:col-span-5 rounded-2xl border border-line bg-surface p-4 space-y-4">
         <div className="flex items-center justify-between gap-2">
-          <h2 className="text-base font-semibold text-white">Test Simulator</h2>
-          <div className="flex rounded-lg border border-slate-700 bg-slate-950 p-0.5 text-xs">
+          <h2 className="text-base font-semibold text-ink">Test Simulator</h2>
+          <div className="flex rounded-lg border border-line bg-elevated p-0.5 text-xs">
             <button
               type="button"
               onClick={() => setModeTab('webcam')}
               className={`rounded-md px-2.5 py-1 font-medium ${
                 modeTab === 'webcam'
                   ? 'bg-indigo-600 text-white'
-                  : 'text-slate-400 hover:text-white'
+                  : 'text-muted hover:text-ink'
               }`}
             >
               Webcam trực tiếp
@@ -229,7 +239,7 @@ export default function TestSimulator({ cameras, onEventCreated }) {
               className={`rounded-md px-2.5 py-1 font-medium ${
                 modeTab === 'upload'
                   ? 'bg-indigo-600 text-white'
-                  : 'text-slate-400 hover:text-white'
+                  : 'text-muted hover:text-ink'
               }`}
             >
               Upload ảnh
@@ -238,13 +248,13 @@ export default function TestSimulator({ cameras, onEventCreated }) {
         </div>
 
         <div>
-          <label className="mb-1 block text-xs font-medium text-slate-300">
+          <label className="mb-1 block text-xs font-medium text-muted">
             Chọn Camera đích
           </label>
           <select
             value={effectiveCameraId}
             onChange={(e) => setSelectedCameraId(e.target.value)}
-            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+            className="w-full rounded-lg border border-line bg-elevated px-3 py-2 text-sm text-ink"
           >
             {cameras.length === 0 ? (
               <option value="">-- Hãy tạo ít nhất 1 camera ở tab Camera --</option>
@@ -299,8 +309,8 @@ export default function TestSimulator({ cameras, onEventCreated }) {
                   </button>
                 </div>
 
-                <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 space-y-2.5 text-xs">
-                  <label className="flex items-center justify-between font-medium text-slate-200">
+                <div className="rounded-xl border border-line bg-elevated p-3 space-y-2.5 text-xs">
+                  <label className="flex items-center justify-between font-medium text-ink">
                     <span>Giám sát tự động (Motion Gate)</span>
                     <input
                       type="checkbox"
@@ -311,7 +321,7 @@ export default function TestSimulator({ cameras, onEventCreated }) {
 
                   <div className="grid grid-cols-2 gap-2">
                     <div>
-                      <span className="text-slate-400">
+                      <span className="text-muted tabular-nums">
                         Độ nhạy ({motionSensitivity}) • Mức: {motionScore}
                       </span>
                       <input
@@ -324,20 +334,20 @@ export default function TestSimulator({ cameras, onEventCreated }) {
                       />
                     </div>
                     <div>
-                      <span className="text-slate-400">Cooldown gửi (s)</span>
+                      <span className="text-muted">Cooldown gửi (s)</span>
                       <input
                         type="number"
                         min="2"
                         max="120"
                         value={motionCooldown}
                         onChange={(e) => setMotionCooldown(Number(e.target.value))}
-                        className="mt-0.5 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+                        className="mt-0.5 w-full rounded border border-line bg-canvas px-2 py-1 text-ink tabular-nums"
                       />
                     </div>
                   </div>
 
                   <div>
-                    <span className="text-slate-400">
+                    <span className="text-muted">
                       Heartbeat định kỳ (giây, 0 = tắt, dùng test F05)
                     </span>
                     <input
@@ -346,7 +356,7 @@ export default function TestSimulator({ cameras, onEventCreated }) {
                       max="3600"
                       value={heartbeatSec}
                       onChange={(e) => setHeartbeatSec(Number(e.target.value))}
-                      className="mt-0.5 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+                      className="mt-0.5 w-full rounded border border-line bg-canvas px-2 py-1 text-ink tabular-nums"
                     />
                   </div>
                 </div>
@@ -369,11 +379,11 @@ export default function TestSimulator({ cameras, onEventCreated }) {
               className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed p-6 text-center transition ${
                 dragActive
                   ? 'border-indigo-400 bg-indigo-500/10'
-                  : 'border-slate-700 bg-slate-950/60 hover:border-slate-600'
+                  : 'border-line bg-elevated hover:border-indigo-500/40'
               }`}
             >
               <UploadCloud className="mb-2 h-8 w-8 text-indigo-400" />
-              <span className="text-sm font-medium text-slate-200">
+              <span className="text-sm font-medium text-ink">
                 {file ? file.name : 'Kéo-thả ảnh vào đây hoặc bấm để chọn'}
               </span>
               <input
@@ -412,19 +422,19 @@ export default function TestSimulator({ cameras, onEventCreated }) {
         )}
       </div>
 
-      <div className="lg:col-span-7 rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
-        <h2 className="mb-3 text-base font-semibold text-white">
+      <div className="lg:col-span-7 rounded-2xl border border-line bg-surface p-4">
+        <h2 className="mb-3 text-base font-semibold text-ink">
           Kết quả AI Pipeline (ROI + YOLO + Face ID + Vision LLM)
         </h2>
 
         {!result ? (
-          <div className="flex h-64 items-center justify-center rounded-xl border border-dashed border-slate-800 bg-slate-950/40 text-sm text-slate-500">
+          <div className="flex h-64 items-center justify-center rounded-xl border border-dashed border-line bg-elevated/60 px-4 text-center text-sm text-muted">
             Kết quả bounding box, vùng ROI, khuôn mặt, mô tả tiếng Việt và Telegram sẽ hiển thị tại đây.
           </div>
         ) : (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="inline-flex items-center gap-1 rounded-full bg-slate-800 px-2.5 py-1 text-slate-200">
+              <span className="inline-flex items-center gap-1 rounded-full border border-line bg-elevated px-2.5 py-1 text-ink">
                 <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
                 {result.status.toUpperCase()}
               </span>
@@ -438,24 +448,24 @@ export default function TestSimulator({ cameras, onEventCreated }) {
                     {result.event.alert_level}
                   </span>
                   {result.event.fall_detected && (
-                    <span className="rounded-full border border-rose-500 bg-rose-600/20 px-2.5 py-1 font-semibold text-rose-200">
+                    <span className="rounded-full border border-rose-500 bg-rose-600/20 px-2.5 py-1 font-semibold text-rose-400">
                       ⚠️ NGHI VẤN TÉ NGÃ ({Math.round((result.event.fall_confidence || 0) * 100)}%)
                     </span>
                   )}
-                  <span className="rounded-full bg-slate-800 px-2.5 py-1 text-slate-200">
+                  <span className="rounded-full border border-line bg-elevated px-2.5 py-1 text-ink tabular-nums">
                     Người trong ROI: {result.event.person_count}
                   </span>
-                  <span className="rounded-full bg-slate-800 px-2.5 py-1 text-slate-200">
+                  <span className="rounded-full border border-line bg-elevated px-2.5 py-1 text-ink">
                     Telegram: {result.event.telegram_sent ? 'Đã gửi' : 'Không gửi'}
                   </span>
                 </>
               )}
             </div>
 
-            <p className="text-xs text-slate-300">{result.message}</p>
+            <p className="text-xs text-muted">{result.message}</p>
 
             {result.event?.ai_description && (
-              <div className="rounded-xl border border-purple-500/30 bg-purple-500/10 px-3 py-2 text-xs text-purple-100">
+              <div className="rounded-xl border border-purple-500/30 bg-purple-500/10 px-3 py-2 text-xs text-ink">
                 <strong>Mô tả AI ({result.event.vision_provider}):</strong>{' '}
                 {result.event.ai_description}
                 {result.event.fall_reason_vi ? ` • Té ngã: ${result.event.fall_reason_vi}` : ''}
@@ -467,7 +477,7 @@ export default function TestSimulator({ cameras, onEventCreated }) {
                 {result.event.matched_faces.map((mf, i) => (
                   <span
                     key={i}
-                    className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-slate-200"
+                    className="rounded-lg border border-line bg-elevated px-2.5 py-1 text-ink tabular-nums"
                   >
                     {mf.name || 'Chưa rõ'} ({mf.trust_level}) • {mf.reason}
                     {mf.similarity !== undefined ? ` • sim=${mf.similarity}` : ''}
@@ -480,7 +490,7 @@ export default function TestSimulator({ cameras, onEventCreated }) {
               <img
                 src={result.event.annotated_image_url}
                 alt="AI Annotated Result"
-                className="max-h-96 w-full rounded-xl border border-slate-800 bg-slate-950 object-contain"
+                className="max-h-96 w-full rounded-xl border border-line bg-black object-contain"
               />
             )}
           </div>

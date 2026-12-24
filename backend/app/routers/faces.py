@@ -1,5 +1,6 @@
-"""F08/F09/F22 + Phase 5 Threshold Lab: Known faces CRUD, quality-scored samples & 2-face comparator."""
+"""F08/F09/F22 + Phase 6: Known faces CRUD, non-blocking OpenCV extraction, hot-cache invalidation."""
 
+import asyncio
 import json
 import uuid
 from pathlib import Path
@@ -28,6 +29,7 @@ from app.services.auth_service import (
     require_auth,
     sign_media_url,
 )
+from app.services.cache_service import get_hot_cache
 from app.services.camera_service import to_storage_url
 
 router = APIRouter(prefix="/api/faces", tags=["faces"])
@@ -90,17 +92,19 @@ async def compare_two_face_photos(
     """Visual Threshold Lab: compare 2 photos directly and return similarity, quality & verdict."""
     bytes_a = await file_a.read()
     bytes_b = await file_b.read()
-    img_a = cv2.imdecode(np.frombuffer(bytes_a, dtype=np.uint8), cv2.IMREAD_COLOR)
-    img_b = cv2.imdecode(np.frombuffer(bytes_b, dtype=np.uint8), cv2.IMREAD_COLOR)
-    if img_a is None or img_b is None:
-        raise HTTPException(status_code=400, detail="Vui lòng chọn 2 file ảnh hợp lệ.")
-
     state = db.query(SystemState).filter(SystemState.id == 1).first()
     eff_thresh = threshold if threshold > 0 else (state.face_match_threshold if state else 0.363)
-
     engine = get_face_engine()
-    try:
+
+    def _run_compare():
+        img_a = cv2.imdecode(np.frombuffer(bytes_a, dtype=np.uint8), cv2.IMREAD_COLOR)
+        img_b = cv2.imdecode(np.frombuffer(bytes_b, dtype=np.uint8), cv2.IMREAD_COLOR)
+        if img_a is None or img_b is None:
+            raise ValueError("Vui lòng chọn 2 file ảnh hợp lệ.")
         return engine.compare_two_images(img_a, img_b, threshold=eff_thresh)
+
+    try:
+        return await asyncio.to_thread(_run_compare)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
@@ -136,6 +140,7 @@ def create_face(
     )
     db.commit()
     db.refresh(kf)
+    get_hot_cache().invalidate("faces")
     return _to_face_response(kf)
 
 
@@ -172,6 +177,7 @@ def update_face(
     )
     db.commit()
     db.refresh(kf)
+    get_hot_cache().invalidate("faces")
     return _to_face_response(kf)
 
 
@@ -198,6 +204,7 @@ def delete_face(
     )
     db.delete(kf)
     db.commit()
+    get_hot_cache().invalidate("faces")
 
 
 @router.post("/{face_id}/samples", response_model=KnownFaceResponse)
@@ -219,22 +226,26 @@ async def upload_face_samples(
 
     for upload in files:
         raw_bytes = await upload.read()
-        arr = np.frombuffer(raw_bytes, dtype=np.uint8)
-        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-        if img is None:
-            raise HTTPException(
-                status_code=400, detail=f"File '{upload.filename}' không phải ảnh hợp lệ."
-            )
+
+        def _extract_one(data: bytes, fname: str):
+            arr = np.frombuffer(data, dtype=np.uint8)
+            img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            if img is None:
+                raise ValueError(f"File '{fname}' không phải ảnh hợp lệ.")
+            emb, qs, qw = engine.extract_single_face_with_quality(img)
+            out_path = face_dir / f"{uuid.uuid4().hex[:10]}.jpg"
+            cv2.imwrite(str(out_path), img)
+            return emb, qs, qw, out_path
 
         try:
-            embedding, q_score, q_warns = engine.extract_single_face_with_quality(img)
+            embedding, q_score, q_warns, sample_path = await asyncio.to_thread(
+                _extract_one, raw_bytes, upload.filename or "sample.jpg"
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-        sample_path = face_dir / f"{uuid.uuid4().hex[:10]}.jpg"
-        cv2.imwrite(str(sample_path), img)
         db.add(
             FaceEmbedding(
                 face_id=kf.id,
@@ -256,6 +267,7 @@ async def upload_face_samples(
     )
     db.commit()
     db.refresh(kf)
+    get_hot_cache().invalidate("faces")
     return _to_face_response(kf)
 
 
@@ -277,3 +289,4 @@ def delete_face_sample(
         Path(emb.sample_image_path).unlink(missing_ok=True)
     db.delete(emb)
     db.commit()
+    get_hot_cache().invalidate("faces")

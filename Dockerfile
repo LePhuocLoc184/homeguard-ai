@@ -6,7 +6,7 @@ RUN npm install
 COPY frontend/ ./
 RUN npm run build
 
-# Stage 2: Python 3.11 runtime (lightweight CPU image, non-root user)
+# Stage 2: Python 3.11 runtime (lightweight CPU image, non-root user, pg_dump ready)
 FROM python:3.11-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -19,6 +19,7 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libglib2.0-0 \
     libgl1 \
+    postgresql-client \
     && rm -rf /var/lib/apt/lists/*
 
 COPY backend/requirements.txt ./backend/requirements.txt
@@ -35,5 +36,5 @@ USER homeguard
 
 EXPOSE 8000 2121 30000-30010
 
-# Single worker keeps RAM low and ensures embedded FTP/SSE/Telegram/SQLite stay coordinated
+# Single worker keeps RAM low and ensures embedded FTP/SSE/Telegram/Queue stay coordinated
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]

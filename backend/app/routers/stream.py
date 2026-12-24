@@ -23,12 +23,13 @@ async def stream_events(
 
     async def event_generator():
         try:
+            yield ": stream-open\n\n"
             yield hub.format_sse("connected", {"status": "ok"})
             while True:
                 if await request.is_disconnected():
                     break
                 try:
-                    msg = await asyncio.wait_for(queue.get(), timeout=20.0)
+                    msg = await asyncio.wait_for(queue.get(), timeout=15.0)
                     yield hub.format_sse(msg["type"], msg["data"])
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"
@@ -39,7 +40,7 @@ async def stream_events(
         event_generator(),
         media_type="text/event-stream",
         headers={
-            "Cache-Control": "no-cache",
+            "Cache-Control": "no-cache, no-transform",
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no",
         },

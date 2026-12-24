@@ -1,6 +1,7 @@
 """Telegram Bot ('Quản gia AI') with Phase 2-4 buttons, /digest, suspicious flags, and feedback."""
 
 import asyncio
+import html
 import logging
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
@@ -9,6 +10,7 @@ from typing import List, Optional
 from zoneinfo import ZoneInfo
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.constants import ParseMode
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -98,6 +100,17 @@ class TelegramBotService:
             mode = state.house_mode if state else "unknown"
             cameras = db.query(Camera).order_by(Camera.created_at.asc()).all()
             lines = [f"Chế độ nhà hiện tại: {mode.upper()}", f"Tổng số camera: {len(cameras)}"]
+            if state and state.maintenance_until is not None:
+                mt = (
+                    state.maintenance_until.replace(tzinfo=timezone.utc)
+                    if state.maintenance_until.tzinfo is None
+                    else state.maintenance_until
+                )
+                if mt > now:
+                    lines.append(
+                        f"🔧 BẢO TRÌ TOÀN NHÀ đến {self._fmt_local(mt)}"
+                        + (f" ({state.maintenance_note})" if state.maintenance_note else "")
+                    )
 
             for cam in cameras:
                 active_lbl = "BẬT" if cam.is_active else "TẮT"
@@ -120,13 +133,23 @@ class TelegramBotService:
                             ]
                         )
 
+                maint_lbl = ""
+                if cam.maintenance_until is not None:
+                    cmt = (
+                        cam.maintenance_until.replace(tzinfo=timezone.utc)
+                        if cam.maintenance_until.tzinfo is None
+                        else cam.maintenance_until
+                    )
+                    if cmt > now:
+                        maint_lbl = f" | BẢO TRÌ đến {self._fmt_local(cmt)}"
+
                 last_snap = (
                     self._fmt_local(cam.last_snapshot_at)
                     if cam.last_snapshot_at
                     else "Chưa có ảnh"
                 )
                 lines.append(
-                    f"- {cam.name} ({cam.id}): {active_lbl} | {conn_lbl}{snooze_lbl} | {last_snap}"
+                    f"- {cam.name} ({cam.id}): {active_lbl} | {conn_lbl}{snooze_lbl}{maint_lbl} | {last_snap}"
                 )
 
         reply_markup = InlineKeyboardMarkup(buttons) if buttons else None
@@ -189,8 +212,12 @@ class TelegramBotService:
             return
 
         question = update.message.text.strip()
-        with db_session() as db:
-            reply = get_assistant_service().answer_question(db=db, question=question)
+
+        def _ask():
+            with db_session() as db:
+                return get_assistant_service().answer_question(db=db, question=question)
+
+        reply = await asyncio.to_thread(_ask)
 
         keyboard = None
         if reply.pending_action and reply.pending_action.get("type") == "set_mode":
@@ -455,29 +482,29 @@ class TelegramBotService:
         lines: List[str] = []
 
         if house_mode in {"away", "night"} and "face_concealed" in flags:
-            lines.append("⚠️ *PHÁT HIỆN CHE KÍN MẶT / KHẢ NGHI*")
+            lines.append("⚠️ <b>PHÁT HIỆN CHE KÍN MẶT / KHẢ NGHI</b>")
 
         header = (
-            f"⚠️ CẢNH BÁO NGHI VẤN TÉ NGÃ (#{event_id})"
+            f"<b>⚠️ CẢNH BÁO NGHI VẤN TÉ NGÃ (#{event_id})</b>"
             if is_fall_alert
-            else f"[{alert_level}] HomeGuard AI Alert (#{event_id})"
+            else f"<b>[{html.escape(alert_level)}] HomeGuard AI Alert (#{event_id})</b>"
         )
         lines.extend(
             [
                 header,
-                f"Camera: {camera_name} ({camera_id})",
-                f"Chế độ nhà: {house_mode.upper()} | Số người: {person_count}",
-                f"Thời gian: {self._fmt_local(timestamp)}",
+                f"Camera: <b>{html.escape(camera_name)}</b> (<code>{html.escape(camera_id)}</code>)",
+                f"Chế độ nhà: {html.escape(house_mode.upper())} | Số người: {person_count}",
+                f"Thời gian: {html.escape(self._fmt_local(timestamp))}",
             ]
         )
         if flags:
-            lines.append(f"Cờ nghi vấn: {', '.join(flags)}")
+            lines.append(f"Cờ nghi vấn: {html.escape(', '.join(flags))}")
         if is_fall_alert and fall_reason:
-            lines.append(f"Lý do té ngã: {fall_reason}")
+            lines.append(f"Lý do té ngã: {html.escape(fall_reason)}")
         if ai_description:
-            lines.append(f"Mô tả AI: {ai_description}")
+            lines.append(f"Mô tả AI: {html.escape(ai_description)}")
         elif notes:
-            lines.append(f"Chi tiết: {notes[:220]}")
+            lines.append(f"Chi tiết: {html.escape(notes[:220])}")
 
         caption = "\n".join(lines)[:1024]
 
@@ -515,6 +542,7 @@ class TelegramBotService:
                         chat_id=chat_id,
                         photo=photo_file,
                         caption=caption,
+                        parse_mode=ParseMode.HTML,
                         reply_markup=keyboard,
                     )
                 sent_any = True

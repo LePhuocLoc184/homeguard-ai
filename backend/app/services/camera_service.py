@@ -3,14 +3,16 @@
 import json
 import re
 import secrets
+from pathlib import Path
 from typing import List, Optional
 
 from sqlalchemy.orm import Session
 
-from app.config import get_settings
+from app.config import PROJECT_ROOT, get_settings
 from app.models import Camera
 from app.schemas import CameraCreate, CameraResponse, CameraUpdate, ConnectionInfo, ROIPolygon
 from app.services.auth_service import sign_media_url
+from app.services.cache_service import get_hot_cache
 from app.services.crypto_service import decrypt_secret, encrypt_secret
 
 
@@ -22,12 +24,37 @@ def _slugify(value: str) -> str:
 def to_storage_url(file_path: Optional[str]) -> Optional[str]:
     if not file_path:
         return None
-    normalized = file_path.replace("\\", "/")
-    if normalized.startswith("./"):
-        normalized = normalized[2:]
-    if not normalized.startswith("/"):
-        normalized = "/" + normalized
-    return normalized
+    settings = get_settings()
+    try:
+        rel = Path(file_path).resolve().relative_to(settings.storage_dir.resolve())
+        return "/storage/" + rel.as_posix()
+    except Exception:
+        normalized = file_path.replace("\\", "/")
+        if "/storage/" in normalized:
+            return normalized[normalized.index("/storage/") :]
+        if normalized.startswith("storage/"):
+            return "/" + normalized
+        if not normalized.startswith("/"):
+            normalized = "/" + normalized
+        return normalized
+
+
+def storage_url_to_path(url_or_path: Optional[str]) -> Optional[Path]:
+    """Resolve a `/storage/...?exp=...` URL or filesystem string to an absolute Path safely."""
+    if not url_or_path:
+        return None
+    clean = url_or_path.split("?", 1)[0]
+    settings = get_settings()
+    if clean.startswith("/storage/"):
+        sub = clean[len("/storage/") :]
+        cand = (settings.storage_dir / sub).resolve()
+        if cand.is_relative_to(settings.storage_dir.resolve()):
+            return cand
+        return None
+    p = Path(clean)
+    if not p.is_absolute():
+        p = (PROJECT_ROOT / p).resolve()
+    return p
 
 
 def build_connection_info(camera: Camera, secrets_unlocked: bool = False) -> ConnectionInfo:
@@ -94,6 +121,8 @@ def to_camera_response(
         last_seen_at=camera.last_seen_at,
         is_offline=camera.is_offline,
         snoozed_until=camera.snoozed_until,
+        maintenance_until=camera.maintenance_until,
+        maintenance_note=camera.maintenance_note or "",
         last_alert_at=camera.last_alert_at,
         last_snapshot_at=camera.last_snapshot_at,
         last_snapshot_url=snap_url,
@@ -150,6 +179,7 @@ def create_camera(db: Session, payload: CameraCreate) -> Camera:
     db.add(camera)
     db.commit()
     db.refresh(camera)
+    get_hot_cache().invalidate("cameras")
 
     (settings.ftp_root_dir / camera.id).mkdir(parents=True, exist_ok=True)
     return camera
@@ -166,6 +196,7 @@ def update_camera(db: Session, camera: Camera, payload: CameraUpdate) -> Camera:
     db.add(camera)
     db.commit()
     db.refresh(camera)
+    get_hot_cache().invalidate("cameras")
     return camera
 
 
@@ -187,9 +218,11 @@ def update_camera_roi(db: Session, camera: Camera, polygons: List[ROIPolygon]) -
     db.add(camera)
     db.commit()
     db.refresh(camera)
+    get_hot_cache().invalidate("cameras")
     return camera
 
 
 def delete_camera(db: Session, camera: Camera) -> None:
     db.delete(camera)
     db.commit()
+    get_hot_cache().invalidate("cameras")

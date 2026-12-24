@@ -1,10 +1,23 @@
-"""SQLAlchemy ORM models for HomeGuard AI (Phase 1-5 Pro Edition)."""
+"""SQLAlchemy ORM models for HomeGuard AI (Phase 1-6: Dual PostgreSQL & SQLite)."""
 
+import json
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import Any, List, Optional
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+)
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.types import TypeDecorator
 
 from app.database import Base
 
@@ -12,6 +25,111 @@ from app.database import Base
 def utcnow() -> datetime:
     """Return timezone-aware UTC timestamp."""
     return datetime.now(timezone.utc)
+
+
+class UtcDateTime(TypeDecorator):
+    """Guarantees timezone-aware UTC datetimes on both PostgreSQL TIMESTAMPTZ and SQLite."""
+
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect):
+        return dialect.type_descriptor(DateTime(timezone=True))
+
+    def process_bind_param(self, value: Any, dialect):
+        if value is None:
+            return None
+        if isinstance(value, str):
+            value = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        if isinstance(value, datetime) and value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value
+
+    def process_result_value(self, value: Any, dialect):
+        if value is None:
+            return None
+        if isinstance(value, str):
+            value = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        if isinstance(value, datetime) and value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value
+
+
+class JsonbText(TypeDecorator):
+    """Stores structured JSONB on PostgreSQL (GIN-indexable) and Text on SQLite."""
+
+    impl = Text
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect):
+        if dialect.name == "postgresql":
+            return dialect.type_descriptor(postgresql.JSONB(astext_type=Text()))
+        return dialect.type_descriptor(Text())
+
+    def process_bind_param(self, value: Any, dialect):
+        if value is None:
+            return None
+        if dialect.name == "postgresql":
+            if isinstance(value, str):
+                try:
+                    return json.loads(value)
+                except (ValueError, TypeError):
+                    return value
+            return value
+        if isinstance(value, (list, dict)):
+            return json.dumps(value)
+        return str(value)
+
+    def process_result_value(self, value: Any, dialect):
+        if value is None:
+            return None
+        if dialect.name == "postgresql" and not isinstance(value, str):
+            return json.dumps(value)
+        return value
+
+
+class FloatArrayText(TypeDecorator):
+    """Stores DOUBLE PRECISION[] on PostgreSQL and JSON Text on SQLite for SFace embeddings."""
+
+    impl = Text
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect):
+        if dialect.name == "postgresql":
+            return dialect.type_descriptor(postgresql.ARRAY(Float(precision=53)))
+        return dialect.type_descriptor(Text())
+
+    def process_bind_param(self, value: Any, dialect):
+        if value is None:
+            return None
+        if dialect.name == "postgresql":
+            if isinstance(value, str):
+                parsed = json.loads(value)
+                return [float(x) for x in parsed]
+            return [float(x) for x in value]
+        if isinstance(value, str):
+            return value
+        return json.dumps([float(x) for x in value])
+
+    def process_result_value(self, value: Any, dialect):
+        if value is None:
+            return "[]"
+        if dialect.name == "postgresql" and not isinstance(value, str):
+            return json.dumps([float(x) for x in value])
+        return value
+
+
+class SchemaMigration(Base):
+    """Versioned schema migration tracker (Phase 6)."""
+
+    __tablename__ = "schema_migrations"
+
+    version: Mapped[str] = mapped_column(String(32), primary_key=True)
+    description: Mapped[str] = mapped_column(String(256), nullable=False)
+    checksum: Mapped[str] = mapped_column(String(64), nullable=False)
+    applied_at: Mapped[datetime] = mapped_column(
+        UtcDateTime(), default=utcnow, nullable=False
+    )
 
 
 class User(Base):
@@ -27,12 +145,12 @@ class User(Base):
     token_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     totp_secret_enc: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     totp_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    recovery_codes_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    recovery_codes_json: Mapped[str] = mapped_column(JsonbText, default="[]", nullable=False)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, nullable=False
+        UtcDateTime(), default=utcnow, nullable=False
     )
     last_login_at: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UtcDateTime(), nullable=True
     )
 
 
@@ -40,6 +158,9 @@ class UserSession(Base):
     """Server-tracked login session (stores SHA-256 hash of session token, never raw token)."""
 
     __tablename__ = "user_sessions"
+    __table_args__ = (
+        Index("ix_user_sessions_active", "user_id", "revoked_at", "expires_at"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
@@ -50,17 +171,17 @@ class UserSession(Base):
     user_agent: Mapped[str] = mapped_column(String(256), nullable=False, default="")
     device_label: Mapped[str] = mapped_column(String(128), nullable=False, default="Web Browser")
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, nullable=False
+        UtcDateTime(), default=utcnow, nullable=False
     )
     last_seen_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, nullable=False
+        UtcDateTime(), default=utcnow, nullable=False
     )
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False)
     revoked_at: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UtcDateTime(), nullable=True
     )
     sudo_until: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UtcDateTime(), nullable=True
     )
 
 
@@ -75,10 +196,10 @@ class IpLockout(Base):
     username_key: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     failed_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     locked_until: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UtcDateTime(), nullable=True
     )
     last_failed_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, nullable=False
+        UtcDateTime(), default=utcnow, nullable=False
     )
 
 
@@ -91,30 +212,35 @@ class ApiToken(Base):
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     token_prefix: Mapped[str] = mapped_column(String(16), nullable=False)
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
-    scopes_json: Mapped[str] = mapped_column(Text, nullable=False, default='["mode:write"]')
+    scopes_json: Mapped[str] = mapped_column(JsonbText, nullable=False, default='["mode:write"]')
     created_by: Mapped[str] = mapped_column(String(64), nullable=False, default="admin")
     expires_at: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UtcDateTime(), nullable=True
     )
     revoked_at: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UtcDateTime(), nullable=True
     )
     last_used_at: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UtcDateTime(), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, nullable=False
+        UtcDateTime(), default=utcnow, nullable=False
     )
 
 
 class AuditLog(Base):
-    """Tamper-evident hash-chained security and administrative audit trail."""
+    """Tamper-evident append-only hash-chained security & administrative audit trail."""
 
     __tablename__ = "audit_logs"
+    __table_args__ = (
+        Index("ix_audit_logs_created_action", "created_at", "action"),
+    )
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True
+    )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, nullable=False, index=True
+        UtcDateTime(), default=utcnow, nullable=False, index=True
     )
     username: Mapped[str] = mapped_column(String(64), nullable=False, default="anonymous")
     role: Mapped[str] = mapped_column(String(16), nullable=False, default="")
@@ -128,7 +254,7 @@ class AuditLog(Base):
 
 
 class SystemState(Base):
-    """Singleton row storing global house mode, AI settings, quota, and escalation config."""
+    """Singleton row storing global house mode, maintenance mode, AI settings, quota, and escalation."""
 
     __tablename__ = "system_state"
 
@@ -141,19 +267,19 @@ class SystemState(Base):
         Boolean, nullable=False, default=True
     )
 
-    # Phase 3: Vision LLM overrides & daily quota tracking
+    # Vision LLM overrides & daily quota tracking
     vision_provider: Mapped[str] = mapped_column(String(32), nullable=False, default="mock")
     vision_model: Mapped[str] = mapped_column(String(120), nullable=False, default="gemini-2.5-flash")
     vision_enable_on_yellow: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     vision_daily_date: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
     vision_daily_calls: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
-    # Phase 4: Daily Digest
+    # Daily Digest
     daily_digest_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     daily_digest_time: Mapped[str] = mapped_column(String(8), nullable=False, default="21:00")
     last_digest_date: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
 
-    # Phase 5: Pro AI, Security & Escalation overrides
+    # Pro AI, Security, Escalation & Maintenance Mode
     yolo_model_variant: Mapped[str] = mapped_column(String(32), nullable=False, default="yolo11n")
     face_ambiguity_margin: Mapped[float] = mapped_column(Float, nullable=False, default=0.05)
     anti_spoof_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
@@ -165,8 +291,14 @@ class SystemState(Base):
     vision_api_key_enc: Mapped[str] = mapped_column(Text, nullable=False, default="")
     low_disk_alerted_date: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
 
+    # Phase 6: Whole-house Maintenance Mode
+    maintenance_until: Mapped[Optional[datetime]] = mapped_column(
+        UtcDateTime(), nullable=True
+    )
+    maintenance_note: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+        UtcDateTime(), default=utcnow, onupdate=utcnow, nullable=False
     )
     updated_by: Mapped[str] = mapped_column(String(64), nullable=False, default="system")
 
@@ -186,59 +318,66 @@ class Camera(Base):
     confidence_threshold: Mapped[float] = mapped_column(Float, default=0.45, nullable=False)
     cooldown_seconds: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
 
-    # Phase 2 & 5: Zone Studio polygons (forbidden / warning / ignore / privacy + active_modes)
-    roi_polygons_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    # Zone Studio polygons
+    roi_polygons_json: Mapped[str] = mapped_column(JsonbText, default="[]", nullable=False)
 
-    # Phase 2: F05 Health Check & F19 Snooze
+    # Health Check, Snooze & Maintenance Mode
     heartbeat_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     offline_timeout_minutes: Mapped[int] = mapped_column(Integer, default=15, nullable=False)
     last_seen_at: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UtcDateTime(), nullable=True
     )
     is_offline: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     offline_alerted_at: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UtcDateTime(), nullable=True
     )
+    offline_events_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     snoozed_until: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UtcDateTime(), nullable=True
     )
+    maintenance_until: Mapped[Optional[datetime]] = mapped_column(
+        UtcDateTime(), nullable=True
+    )
+    maintenance_note: Mapped[str] = mapped_column(String(200), nullable=False, default="")
 
-    # Phase 3: F10 Fall Detection & F11 Vision LLM per-camera cooldown
+    # Fall Detection & Vision LLM cooldown
     fall_detection_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     last_fall_alert_at: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UtcDateTime(), nullable=True
     )
     last_vision_call_at: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UtcDateTime(), nullable=True
     )
 
-    # Phase 5: Low-light enhancer, Multi-class tracking, Package Watch, Loitering & Diagnostics
+    # Low-light enhancer, Multi-class tracking, Package Watch, Loitering & Diagnostics
     auto_enhance_low_light: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     tracked_classes_json: Mapped[str] = mapped_column(
-        Text, default='["person", "car", "motorcycle", "backpack", "handbag", "suitcase"]', nullable=False
+        JsonbText,
+        default='["person", "car", "motorcycle", "backpack", "handbag", "suitcase"]',
+        nullable=False,
     )
     package_watch_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     clock_drift_seconds: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
-    static_fp_memory_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    static_fp_memory_json: Mapped[str] = mapped_column(JsonbText, default="[]", nullable=False)
     last_person_seen_start_at: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UtcDateTime(), nullable=True
     )
     last_person_seen_at: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UtcDateTime(), nullable=True
     )
 
     last_alert_at: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UtcDateTime(), nullable=True
     )
     last_snapshot_at: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UtcDateTime(), nullable=True
     )
     last_snapshot_path: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, nullable=False
+        UtcDateTime(), default=utcnow, nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+        UtcDateTime(), default=utcnow, onupdate=utcnow, nullable=False
     )
 
     events: Mapped[List["Event"]] = relationship(
@@ -247,32 +386,46 @@ class Camera(Base):
 
 
 class Event(Base):
-    """Processed AI detection event from a camera snapshot."""
+    """Processed AI detection event from a camera snapshot (supports soft-delete & thumbnail)."""
 
     __tablename__ = "events"
+    __table_args__ = (
+        Index("ix_events_camera_created", "camera_id", "created_at"),
+        Index("ix_events_level_created", "alert_level", "created_at"),
+        Index(
+            "ix_events_state_created",
+            "acknowledged",
+            "is_starred",
+            "deleted_at",
+            "created_at",
+        ),
+    )
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True
+    )
     camera_id: Mapped[str] = mapped_column(
         String(64), ForeignKey("cameras.id", ondelete="CASCADE"), nullable=False, index=True
     )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, nullable=False, index=True
+        UtcDateTime(), default=utcnow, nullable=False, index=True
     )
     house_mode: Mapped[str] = mapped_column(String(20), nullable=False)
     alert_level: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
     person_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    detections_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
-    matched_faces_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    detections_json: Mapped[str] = mapped_column(JsonbText, default="[]", nullable=False)
+    matched_faces_json: Mapped[str] = mapped_column(JsonbText, default="[]", nullable=False)
     raw_image_path: Mapped[str] = mapped_column(String(512), nullable=False)
     annotated_image_path: Mapped[str] = mapped_column(String(512), nullable=False)
+    thumbnail_path: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
     telegram_sent: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     acknowledged: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     acknowledged_at: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UtcDateTime(), nullable=True
     )
     acknowledged_by: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
 
-    # Phase 3: Vision LLM (F10 + F11)
+    # Vision LLM (F10 + F11)
     ai_description: Mapped[str] = mapped_column(Text, default="", nullable=False)
     risk_hint: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
     fall_detected: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -282,27 +435,32 @@ class Event(Base):
     vision_model: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     vision_latency_ms: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 
-    # Phase 4: Starred, False Positive, Suspicious Flags & Burst Grouping
+    # Starred, False Positive, Suspicious Flags & Burst Grouping
     is_starred: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
     is_false_positive: Mapped[bool] = mapped_column(
         Boolean, default=False, nullable=False, index=True
     )
-    suspicious_flags_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    suspicious_flags_json: Mapped[str] = mapped_column(JsonbText, default="[]", nullable=False)
     burst_group_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
-    burst_frames_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    burst_frames_json: Mapped[str] = mapped_column(JsonbText, default="[]", nullable=False)
 
-    # Phase 5: Enhancer, Multi-class, Vehicle/Plate Hint, Loitering, Package Watch, Escalation
+    # Enhancer, Multi-class, Vehicle/Plate Hint, Loitering, Package Watch, Escalation
     enhanced_applied: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    detected_classes_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    detected_classes_json: Mapped[str] = mapped_column(JsonbText, default="[]", nullable=False)
     vehicle_crop_path: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
     vehicle_info_vi: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     plate_hint: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     loitering_detected: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     package_detected: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     escalated_at: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UtcDateTime(), nullable=True
     )
-    suggested_ignore_zone_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    suggested_ignore_zone_json: Mapped[Optional[str]] = mapped_column(
+        JsonbText, nullable=True
+    )
+    deleted_at: Mapped[Optional[datetime]] = mapped_column(
+        UtcDateTime(), nullable=True, index=True
+    )
 
     source: Mapped[str] = mapped_column(String(20), default="http", nullable=False)
     notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
@@ -320,16 +478,16 @@ class KnownFace(Base):
     trust_level: Mapped[str] = mapped_column(String(16), nullable=False, default="GREEN")
     always_allowed: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     allowed_days_json: Mapped[str] = mapped_column(
-        Text, default="[0, 1, 2, 3, 4, 5, 6]", nullable=False
+        JsonbText, default="[0, 1, 2, 3, 4, 5, 6]", nullable=False
     )
     allowed_start: Mapped[str] = mapped_column(String(8), default="00:00", nullable=False)
     allowed_end: Mapped[str] = mapped_column(String(8), default="23:59", nullable=False)
     notify_on_green: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, nullable=False
+        UtcDateTime(), default=utcnow, nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+        UtcDateTime(), default=utcnow, onupdate=utcnow, nullable=False
     )
 
     embeddings: Mapped[List["FaceEmbedding"]] = relationship(
@@ -346,12 +504,14 @@ class FaceEmbedding(Base):
     face_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("known_faces.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    embedding_json: Mapped[str] = mapped_column(Text, nullable=False)
+    embedding_json: Mapped[str] = mapped_column(FloatArrayText, nullable=False)
     sample_image_path: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
     quality_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
-    quality_warnings_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    quality_warnings_json: Mapped[str] = mapped_column(
+        JsonbText, default="[]", nullable=False
+    )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, nullable=False
+        UtcDateTime(), default=utcnow, nullable=False
     )
 
     face: Mapped["KnownFace"] = relationship("KnownFace", back_populates="embeddings")
@@ -367,13 +527,13 @@ class HouseModeSchedule(Base):
     target_mode: Mapped[str] = mapped_column(String(20), nullable=False)
     trigger_time: Mapped[str] = mapped_column(String(8), nullable=False)  # HH:MM
     days_of_week_json: Mapped[str] = mapped_column(
-        Text, default="[0, 1, 2, 3, 4, 5, 6]", nullable=False
+        JsonbText, default="[0, 1, 2, 3, 4, 5, 6]", nullable=False
     )
     is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     last_triggered_date: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, nullable=False
+        UtcDateTime(), default=utcnow, nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+        UtcDateTime(), default=utcnow, onupdate=utcnow, nullable=False
     )

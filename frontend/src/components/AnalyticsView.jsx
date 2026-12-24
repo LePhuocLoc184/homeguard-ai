@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { BarChart3, Clock, AlertTriangle, Sparkles } from 'lucide-react';
+import { BarChart3, Clock, AlertTriangle, Sparkles, ShieldCheck, Printer } from 'lucide-react';
 import { api } from '../api/client';
 import Card from './ui/Card';
 import Button from './ui/Button';
+import Badge from './ui/Badge';
 
 export default function AnalyticsView() {
   const [days, setDays] = useState(7);
@@ -29,13 +30,13 @@ export default function AnalyticsView() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-base font-semibold text-ink">
-            Phân tích hoạt động & Hiệu năng AI
+            Phân tích hoạt động, Điểm tin cậy Camera & Hiệu năng AI
           </h2>
           <p className="text-xs text-muted">
-            Thống kê theo múi giờ Asia/Ho_Chi_Minh từ dữ liệu SQLite.
+            Thống kê theo múi giờ Asia/Ho_Chi_Minh (đã loại bỏ sự kiện trong Thùng rác).
           </p>
         </div>
-        <div className="flex gap-1.5">
+        <div className="no-print flex flex-wrap gap-1.5">
           {[7, 30].map((d) => (
             <Button
               key={d}
@@ -46,6 +47,10 @@ export default function AnalyticsView() {
               {d} ngày
             </Button>
           ))}
+          <Button size="sm" variant="secondary" onClick={() => window.print()}>
+            <Printer className="h-3.5 w-3.5" />
+            <span>In / Xuất PDF</span>
+          </Button>
         </div>
       </div>
 
@@ -88,7 +93,7 @@ export default function AnalyticsView() {
 
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
             {/* 0-23h hourly distribution */}
-            <Card className="space-y-3">
+            <Card className="print-card space-y-3">
               <div className="flex items-center gap-2 text-sm font-semibold text-ink">
                 <Clock className="h-4 w-4 text-sky-400" />
                 <span>Mật độ sự kiện theo khung giờ (0h–23h)</span>
@@ -115,7 +120,7 @@ export default function AnalyticsView() {
             </Card>
 
             {/* Daily stacked bar chart */}
-            <Card className="space-y-3">
+            <Card className="print-card space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-sm font-semibold text-ink">
                   Phân bổ RED / YELLOW / GREEN theo ngày
@@ -155,8 +160,63 @@ export default function AnalyticsView() {
             </Card>
           </div>
 
+          {/* Camera Reliability Score + Actionable Recommendations */}
+          <Card className="print-card space-y-3">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="h-4 w-4 text-emerald-400" />
+              <h3 className="text-sm font-semibold text-ink">
+                Điểm Tin Cậy Camera (Camera Reliability Score)
+              </h3>
+            </div>
+            {!data.camera_reliability?.length ? (
+              <p className="text-xs text-muted">Chưa có camera nào.</p>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {data.camera_reliability.map((cam) => {
+                  const tone =
+                    cam.reliability_score >= 85
+                      ? 'green'
+                      : cam.reliability_score >= 60
+                        ? 'yellow'
+                        : 'red';
+                  const bar =
+                    cam.reliability_score >= 85
+                      ? 'bg-emerald-500'
+                      : cam.reliability_score >= 60
+                        ? 'bg-amber-400'
+                        : 'bg-rose-500';
+                  return (
+                    <div
+                      key={cam.camera_id}
+                      className="rounded-xl border border-line bg-elevated p-3 space-y-2 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-ink">{cam.camera_name}</span>
+                        <Badge tone={tone} className="tabular-nums">
+                          {cam.reliability_score}/100
+                        </Badge>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-canvas">
+                        <div className={`h-full ${bar}`} style={{ width: `${cam.reliability_score}%` }} />
+                      </div>
+                      <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted tabular-nums">
+                        <span>Uptime: {cam.uptime_pct}%</span>
+                        <span>Mất kết nối: {cam.offline_events} lần</span>
+                        <span>Báo nhầm: {cam.false_positive_rate}%</span>
+                        {cam.clock_drift_seconds !== null && cam.clock_drift_seconds !== undefined && (
+                          <span>Lệch giờ: {cam.clock_drift_seconds}s</span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-ink/90">{cam.recommendation_vi}</p>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Card>
+
           {/* False Positive Rate by Camera */}
-          <Card className="space-y-3">
+          <Card className="print-card space-y-3">
             <h3 className="text-sm font-semibold text-ink">
               Tỉ lệ báo nhầm (False Positive) theo từng Camera
             </h3>
@@ -172,7 +232,7 @@ export default function AnalyticsView() {
                         {c.false_positive}/{c.total} ({c.false_positive_rate}%)
                       </span>
                     </div>
-                    <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800/60">
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-elevated">
                       <div
                         className="h-full rounded-full bg-amber-500"
                         style={{ width: `${Math.min(100, c.false_positive_rate)}%` }}

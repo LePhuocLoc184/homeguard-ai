@@ -1,6 +1,7 @@
 """Phase 5: Multi-class CPU/ONNX YOLO detector (yolo11n / yolo11s) with 2-Pass Zoom Re-check."""
 
 import logging
+import os
 import threading
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -105,6 +106,16 @@ class YoloObjectDetector:
         with self._init_lock:
             if cache_key in self._models:
                 return self._models[cache_key]
+
+            # Tune CPU thread counts for low-RAM 1-2 vCPU VPS before ONNX/YOLO init
+            os.environ.setdefault("OMP_NUM_THREADS", str(max(1, self._settings.onnx_intra_threads)))
+            os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+            try:
+                import onnxruntime as ort
+
+                ort.set_default_logger_severity(3)
+            except Exception as exc:
+                logger.debug("ONNXRuntime pre-config note: %s", exc)
 
             from ultralytics import YOLO
 

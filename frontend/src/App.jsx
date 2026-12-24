@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import {
   LayoutDashboard,
   History,
@@ -20,7 +20,6 @@ import {
   Plane,
   MoonStar,
   Video,
-  Radio,
   Maximize2,
   Volume2,
   VolumeX,
@@ -28,21 +27,25 @@ import {
   Unlock,
 } from 'lucide-react';
 import { api, setUnauthorizedHandler, setSudoRequiredHandler } from './api/client';
-import SudoModal from './components/SudoModal';
-import WallboardModal from './components/WallboardModal';
+import { parseServerDate } from './utils/datetime';
 import LoginScreen from './components/LoginScreen';
 import CommandCenter from './components/CommandCenter';
-import AnalyticsView from './components/AnalyticsView';
-import EventTimeline from './components/EventTimeline';
-import CameraManager from './components/CameraManager';
-import FaceManager from './components/FaceManager';
-import ScheduleManager from './components/ScheduleManager';
-import AssistantChat from './components/AssistantChat';
-import TestSimulator from './components/TestSimulator';
-import AdminSystemView from './components/AdminSystemView';
-import RoiEditorModal from './components/RoiEditorModal';
+import SudoModal from './components/SudoModal';
 import CommandPalette from './components/CommandPalette';
 import ToastContainer from './components/ui/Toast';
+import Skeleton from './components/ui/Skeleton';
+
+// Route-level Code Splitting for secondary & heavy views
+const AnalyticsView = lazy(() => import('./components/AnalyticsView'));
+const EventTimeline = lazy(() => import('./components/EventTimeline'));
+const CameraManager = lazy(() => import('./components/CameraManager'));
+const FaceManager = lazy(() => import('./components/FaceManager'));
+const ScheduleManager = lazy(() => import('./components/ScheduleManager'));
+const AssistantChat = lazy(() => import('./components/AssistantChat'));
+const TestSimulator = lazy(() => import('./components/TestSimulator'));
+const AdminSystemView = lazy(() => import('./components/AdminSystemView'));
+const RoiEditorModal = lazy(() => import('./components/RoiEditorModal'));
+const WallboardModal = lazy(() => import('./components/WallboardModal'));
 
 const NAV_ITEMS = [
   { id: 'overview', label: 'Tổng quan', icon: LayoutDashboard },
@@ -92,6 +95,8 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState('overview');
   const [timelineCameraFilter, setTimelineCameraFilter] = useState('');
+  const [timelineHourFilter, setTimelineHourFilter] = useState(null);
+  const [todayHourly, setTodayHourly] = useState([]);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [darkMode, setDarkMode] = useState(true);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -147,12 +152,22 @@ export default function App() {
     return () => clearInterval(t);
   }, [sudoUntil]);
 
-  const addToast = useCallback((type, message) => {
+  const addToast = useCallback((type, message, opts = {}) => {
     const id = Date.now() + Math.random();
-    setToasts((prev) => [...prev.slice(-3), { id, type, message }]);
+    const duration = opts.durationMs || 4500;
+    setToasts((prev) => [
+      ...prev.slice(-3),
+      {
+        id,
+        type,
+        message,
+        actionLabel: opts.actionLabel || '',
+        onAction: opts.onAction || null,
+      },
+    ]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4500);
+    }, duration);
   }, []);
 
   // Theme sync
@@ -178,7 +193,10 @@ export default function App() {
   const checkAuth = useCallback(async () => {
     try {
       const res = await api.getAuthStatus();
-      if (res.sudo_active && res.sudo_until) setSudoUntil(new Date(res.sudo_until).getTime());
+      if (res.sudo_active && res.sudo_until) {
+        const parsedSudo = parseServerDate(res.sudo_until);
+        if (parsedSudo) setSudoUntil(parsedSudo.getTime());
+      }
       setAuthState({
         loading: false,
         needsSetup: res.needs_setup,
@@ -200,14 +218,16 @@ export default function App() {
   const loadAll = useCallback(async () => {
     if (!authState.authenticated) return;
     try {
-      const [sys, cams, evs] = await Promise.all([
+      const [sys, cams, evs, ana] = await Promise.all([
         api.getStatus(),
         api.listCameras(),
         api.listEvents({ limit: 20 }),
+        api.getAnalytics(1).catch(() => null),
       ]);
       setStatus(sys);
       setCameras(cams);
       setRecentEvents(evs.items || []);
+      if (ana?.today_hourly) setTodayHourly(ana.today_hourly);
     } catch (err) {
       addToast('error', err.message);
     }
@@ -227,6 +247,7 @@ export default function App() {
     const connect = () => {
       if (closed) return;
       es = new EventSource('/api/stream/events', { withCredentials: true });
+      es.onopen = () => setSseConnected(true);
       es.addEventListener('connected', () => setSseConnected(true));
       es.addEventListener('new_event', (e) => {
         try {
@@ -266,12 +287,15 @@ export default function App() {
   }, [authState.authenticated, addToast, loadAll]);
 
   const handleModeChange = async (mode) => {
+    const prevStatus = status;
     setUpdatingMode(true);
+    setStatus((s) => (s ? { ...s, house_mode: mode } : s));
     try {
       const updated = await api.setHouseMode(mode);
       setStatus(updated);
       addToast('success', `Đã chuyển chế độ nhà sang ${mode.toUpperCase()}`);
     } catch (err) {
+      setStatus(prevStatus);
       addToast('error', err.message);
     } finally {
       setUpdatingMode(false);
@@ -281,6 +305,8 @@ export default function App() {
   const handleNavigate = (tabId, opts = {}) => {
     if (opts.cameraId !== undefined) setTimelineCameraFilter(opts.cameraId);
     else if (tabId !== 'timeline') setTimelineCameraFilter('');
+    if (opts.hour !== undefined) setTimelineHourFilter(opts.hour);
+    else if (tabId !== 'timeline') setTimelineHourFilter(null);
     setActiveTab(tabId);
   };
 
@@ -527,14 +553,54 @@ export default function App() {
               status={status}
               cameras={cameras}
               recentEvents={recentEvents}
+              todayHourly={todayHourly}
+              sseConnected={sseConnected}
               isAdmin={isAdmin}
+              onSystemMaintenance={async (minutes, note) => {
+                try {
+                  const updated = await api.setSystemMaintenance(minutes, note);
+                  setStatus(updated);
+                  addToast(
+                    'success',
+                    minutes > 0 ? `Đã bật Bảo trì toàn nhà ${minutes} phút.` : 'Đã tắt Bảo trì toàn nhà.'
+                  );
+                } catch (err) {
+                  addToast('error', err.message);
+                }
+              }}
               onQuickActionEvent={async (eventId, action) => {
+                const prev = recentEvents;
+                setRecentEvents((list) =>
+                  list.map((e) =>
+                    e.id === eventId
+                      ? {
+                          ...e,
+                          acknowledged: true,
+                          is_false_positive: action === 'false_positive' ? true : e.is_false_positive,
+                        }
+                      : e
+                  )
+                );
                 try {
                   await api.bulkEvents([eventId], action);
-                  addToast('success', action === 'false_positive' ? 'Đã đánh dấu báo nhầm.' : 'Đã xác nhận an toàn.');
+                  addToast(
+                    'success',
+                    action === 'false_positive' ? 'Đã đánh dấu báo nhầm.' : 'Đã xác nhận an toàn.',
+                    action === 'false_positive'
+                      ? {
+                          actionLabel: 'Hoàn tác',
+                          durationMs: 5000,
+                          onAction: async () => {
+                            await api.bulkEvents([eventId], 'clear_fp');
+                            loadAll();
+                          },
+                        }
+                      : {}
+                  );
                   setEventRefreshToken((n) => n + 1);
                   await loadAll();
                 } catch (err) {
+                  setRecentEvents(prev);
                   addToast('error', err.message);
                 }
               }}
@@ -553,69 +619,73 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'timeline' && (
-            <EventTimeline
-              cameras={cameras}
-              refreshToken={eventRefreshToken}
-              initialCameraId={timelineCameraFilter}
-              isAdmin={isAdmin}
-              onToast={addToast}
-            />
-          )}
+          <Suspense fallback={<Skeleton className="h-64 w-full" />}>
+            {activeTab === 'timeline' && (
+              <EventTimeline
+                cameras={cameras}
+                refreshToken={eventRefreshToken}
+                initialCameraId={timelineCameraFilter}
+                initialHour={timelineHourFilter}
+                isAdmin={isAdmin}
+                onToast={addToast}
+                onDataMutated={loadAll}
+              />
+            )}
 
-          {activeTab === 'analytics' && <AnalyticsView />}
+            {activeTab === 'analytics' && <AnalyticsView />}
 
-          {activeTab === 'assistant' && (
-            <AssistantChat cameras={cameras} onModeConfirmed={loadAll} />
-          )}
+            {activeTab === 'assistant' && (
+              <AssistantChat cameras={cameras} onModeConfirmed={loadAll} />
+            )}
 
-          {activeTab === 'cameras' && (
-            <CameraManager
-              cameras={cameras}
-              onRefresh={loadAll}
-              isAdmin={isAdmin}
-              onToast={addToast}
-              onRequestSudo={requestSudo}
-            />
-          )}
+            {activeTab === 'cameras' && (
+              <CameraManager
+                cameras={cameras}
+                onRefresh={loadAll}
+                isAdmin={isAdmin}
+                onToast={addToast}
+                onRequestSudo={requestSudo}
+              />
+            )}
 
-          {activeTab === 'faces' && (
-            <FaceManager
-              status={status}
-              onStatusRefresh={loadAll}
-              isAdmin={isAdmin}
-              onToast={addToast}
-            />
-          )}
+            {activeTab === 'faces' && (
+              <FaceManager
+                status={status}
+                onStatusRefresh={loadAll}
+                isAdmin={isAdmin}
+                onToast={addToast}
+              />
+            )}
 
-          {activeTab === 'schedules' && (
-            <ScheduleManager
-              status={status}
-              onStatusRefresh={loadAll}
-              isAdmin={isAdmin}
-              onToast={addToast}
-            />
-          )}
+            {activeTab === 'schedules' && (
+              <ScheduleManager
+                status={status}
+                onStatusRefresh={loadAll}
+                isAdmin={isAdmin}
+                onToast={addToast}
+              />
+            )}
 
-          {activeTab === 'simulator' && (
-            <TestSimulator
-              cameras={cameras}
-              onEventCreated={() => {
-                setEventRefreshToken((n) => n + 1);
-                loadAll();
-              }}
-            />
-          )}
+            {activeTab === 'simulator' && (
+              <TestSimulator
+                cameras={cameras}
+                onEventCreated={() => {
+                  setEventRefreshToken((n) => n + 1);
+                  loadAll();
+                }}
+              />
+            )}
 
-          {activeTab === 'system' && (
-            <AdminSystemView
-              currentUser={authState.user}
-              status={status}
-              onStatusRefresh={loadAll}
-              onUserRefresh={checkAuth}
-              onToast={addToast}
-            />
-          )}
+            {activeTab === 'system' && (
+              <AdminSystemView
+                currentUser={authState.user}
+                status={status}
+                onStatusRefresh={loadAll}
+                onUserRefresh={checkAuth}
+                onToast={addToast}
+              />
+            )}
+          </Suspense>
         </main>
       </div>
 
@@ -650,22 +720,26 @@ export default function App() {
         </button>
       </nav>
 
-      {roiModalCam && (
-        <RoiEditorModal
-          camera={roiModalCam}
-          onClose={() => setRoiModalCam(null)}
-          onSaved={loadAll}
-        />
-      )}
+      <Suspense fallback={null}>
+        {roiModalCam && (
+          <RoiEditorModal
+            camera={roiModalCam}
+            onClose={() => setRoiModalCam(null)}
+            onSaved={loadAll}
+          />
+        )}
 
-      <WallboardModal
-        open={wallboardOpen}
-        onClose={() => setWallboardOpen(false)}
-        status={status}
-        cameras={cameras}
-        recentEvents={recentEvents}
-        sseConnected={sseConnected}
-      />
+        {wallboardOpen && (
+          <WallboardModal
+            open={wallboardOpen}
+            onClose={() => setWallboardOpen(false)}
+            status={status}
+            cameras={cameras}
+            recentEvents={recentEvents}
+            sseConnected={sseConnected}
+          />
+        )}
+      </Suspense>
 
       <SudoModal
         open={sudoOpen}

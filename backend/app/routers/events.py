@@ -1,8 +1,10 @@
-"""Event timeline query, Active Learning face enrollment, bulk actions, CSV & evidence zip."""
+"""Event timeline query, keyset cursor, search, trash/restore, Active Learning, CSV & zip (Phase 6)."""
 
+import asyncio
 import csv
 import io
 import json
+import logging
 import uuid
 import zipfile
 from datetime import datetime, timezone
@@ -34,7 +36,10 @@ from app.services.auth_service import (
     require_auth,
     resolve_user_and_session,
 )
+from app.services.cache_service import get_hot_cache
+from app.services.camera_service import storage_url_to_path
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/events", tags=["events"])
 
 
@@ -45,27 +50,37 @@ def list_events(
     date: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     start_date: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     end_date: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    q: Optional[str] = Query(default=None, max_length=120),
+    hour: Optional[int] = Query(default=None, ge=0, le=23),
     unacknowledged_only: bool = Query(default=False),
     starred_only: bool = Query(default=False),
     false_positive_only: bool = Query(default=False),
     fall_only: bool = Query(default=False),
+    only_deleted: bool = Query(default=False),
+    include_deleted: bool = Query(default=False),
+    cursor: Optional[str] = Query(default=None, max_length=128),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     _user: User = Depends(require_auth),
     db: Session = Depends(get_db),
 ) -> EventListResponse:
     try:
-        total, items = event_service.list_events(
+        total, items, next_cursor, has_more = event_service.list_events(
             db=db,
             camera_id=camera_id,
             alert_level=alert_level.value if alert_level else None,
             date_str=date,
             start_date=start_date,
             end_date=end_date,
+            q=q,
+            hour=hour,
             unacknowledged_only=unacknowledged_only,
             starred_only=starred_only,
             false_positive_only=false_positive_only,
             fall_only=fall_only,
+            only_deleted=only_deleted,
+            include_deleted=include_deleted,
+            cursor=cursor,
             limit=limit,
             offset=offset,
         )
@@ -77,6 +92,8 @@ def list_events(
     return EventListResponse(
         total=total,
         items=[event_service.to_event_response(ev) for ev in items],
+        next_cursor=next_cursor,
+        has_more=has_more,
     )
 
 
@@ -99,44 +116,46 @@ def acknowledge_event(
 
 
 @router.post("/{event_id}/enroll-face")
-def active_enroll_face_from_event(
+async def active_enroll_face_from_event(
     event_id: int,
     payload: ActiveEnrollFaceRequest,
     request: Request,
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> dict:
-    """Phase 5 Active Learning: extract clearest face from event snapshot and add to KnownFace."""
+    """Phase 5/6 Active Learning: extract clearest face off-event-loop & invalidate cache."""
     ev = db.query(Event).filter(Event.id == event_id).first()
     if ev is None or not ev.raw_image_path or not Path(ev.raw_image_path).is_file():
         raise HTTPException(status_code=404, detail="Không tìm thấy ảnh gốc của sự kiện.")
 
-    img = cv2.imread(ev.raw_image_path)
-    if img is None or img.size == 0:
-        raise HTTPException(status_code=400, detail="Không đọc được ảnh sự kiện.")
+    def _extract_face_sync():
+        img = cv2.imread(ev.raw_image_path)
+        if img is None or img.size == 0:
+            raise ValueError("Không đọc được ảnh sự kiện.")
+        crop_target = img
+        try:
+            dets = json.loads(ev.detections_json or "[]")
+            person_dets = [d for d in dets if d.get("label") == "person" and len(d.get("bbox", [])) == 4]
+            if person_dets:
+                h, w = img.shape[:2]
+                x1, y1, x2, y2 = person_dets[0]["bbox"]
+                bw, bh = x2 - x1, y2 - y1
+                cx1 = max(0, int(round(x1 - 0.15 * bw)))
+                cx2 = min(w, int(round(x2 + 0.15 * bw)))
+                cy1 = max(0, int(round(y1 - 0.12 * bh)))
+                cy2 = min(h, int(round(y1 + 0.72 * bh)))
+                sub = img[cy1:cy2, cx1:cx2]
+                if sub.size > 0:
+                    crop_target = sub
+        except (ValueError, TypeError, KeyError) as exc:
+            logger.debug("Active enroll bbox parse fallback: %s", exc)
 
-    # Crop person upper body if YOLO bbox available, otherwise scan full frame
-    crop_target = img
-    try:
-        dets = json.loads(ev.detections_json or "[]")
-        person_dets = [d for d in dets if d.get("label") == "person" and len(d.get("bbox", [])) == 4]
-        if person_dets:
-            h, w = img.shape[:2]
-            x1, y1, x2, y2 = person_dets[0]["bbox"]
-            bw, bh = x2 - x1, y2 - y1
-            cx1 = max(0, int(round(x1 - 0.15 * bw)))
-            cx2 = min(w, int(round(x2 + 0.15 * bw)))
-            cy1 = max(0, int(round(y1 - 0.12 * bh)))
-            cy2 = min(h, int(round(y1 + 0.72 * bh)))
-            sub = img[cy1:cy2, cx1:cx2]
-            if sub.size > 0:
-                crop_target = sub
-    except Exception:
-        pass
-
-    engine = get_face_engine()
-    try:
+        engine = get_face_engine()
         emb_vec, q_score, q_warns = engine.extract_single_face_with_quality(crop_target)
+        return crop_target, emb_vec, q_score, q_warns
+
+    try:
+        crop_target, emb_vec, q_score, q_warns = await asyncio.to_thread(_extract_face_sync)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
@@ -167,7 +186,7 @@ def active_enroll_face_from_event(
     face_dir = settings.faces_dir / str(kf.id)
     face_dir.mkdir(parents=True, exist_ok=True)
     sample_path = face_dir / f"active_{event_id}_{uuid.uuid4().hex[:6]}.jpg"
-    cv2.imwrite(str(sample_path), crop_target)
+    await asyncio.to_thread(cv2.imwrite, str(sample_path), crop_target)
 
     db.add(
         FaceEmbedding(
@@ -193,6 +212,7 @@ def active_enroll_face_from_event(
         detail=f"from_event=#{event_id} quality={q_score}",
     )
     db.commit()
+    get_hot_cache().invalidate("faces")
     return {
         "status": "enrolled",
         "face_id": kf.id,
@@ -200,6 +220,52 @@ def active_enroll_face_from_event(
         "quality_score": q_score,
         "warnings": q_warns,
     }
+
+
+@router.post("/{event_id}/restore", response_model=EventResponse)
+def restore_trashed_event(
+    event_id: int,
+    _user: User = Depends(require_auth),
+    db: Session = Depends(get_db),
+) -> EventResponse:
+    ev = db.query(Event).filter(Event.id == event_id).first()
+    if ev is None:
+        raise HTTPException(status_code=404, detail=f"Event {event_id} not found")
+    ev.deleted_at = None
+    db.add(ev)
+    db.commit()
+    db.refresh(ev)
+    return event_service.to_event_response(ev)
+
+
+@router.delete("/{event_id}/permanent", status_code=status.HTTP_204_NO_CONTENT)
+def permanent_delete_event(
+    event_id: int,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> None:
+    _u, sess = resolve_user_and_session(request, db)
+    sudo_on, _ = is_sudo_active(sess)
+    if not sudo_on:
+        raise HTTPException(
+            status_code=status.HTTP_428_PRECONDITION_REQUIRED,
+            detail="SUDO_REQUIRED: Vui lòng xác thực lại để xóa vĩnh viễn sự kiện.",
+        )
+    ev = db.query(Event).filter(Event.id == event_id).first()
+    if ev is None:
+        raise HTTPException(status_code=404, detail=f"Event {event_id} not found")
+    event_service.unlink_event_files(ev)
+    db.delete(ev)
+    record_audit(
+        db,
+        action="permanent_delete_event",
+        username=admin.username,
+        role=admin.role,
+        target=f"event:{event_id}",
+        ip_address=get_client_ip(request),
+    )
+    db.commit()
 
 
 @router.post("/bulk")
@@ -242,18 +308,20 @@ def bulk_update_events(
             event_service.record_false_positive_memory(db, ev)
         elif payload.action == "clear_fp":
             ev.is_false_positive = False
+        elif payload.action == "soft_delete":
+            ev.deleted_at = now
+        elif payload.action == "restore":
+            ev.deleted_at = None
         elif payload.action == "delete":
-            for p_str in (ev.raw_image_path, ev.annotated_image_path, ev.vehicle_crop_path):
-                if p_str:
-                    Path(p_str).unlink(missing_ok=True)
+            event_service.unlink_event_files(ev)
             db.delete(ev)
             continue
         db.add(ev)
 
-    if payload.action == "delete":
+    if payload.action in {"delete", "soft_delete", "restore"}:
         record_audit(
             db,
-            action="bulk_delete_events",
+            action=f"bulk_{payload.action}_events",
             username=user.username,
             role=user.role,
             target=f"{affected} events",
@@ -272,7 +340,7 @@ def export_events_csv(
     _user: User = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
-    _total, items = event_service.list_events(
+    _total, items, _nc, _hm = event_service.list_events(
         db=db,
         camera_id=camera_id,
         alert_level=alert_level.value if alert_level else None,
@@ -365,8 +433,7 @@ def download_event_evidence(
         raw_burst = json.loads(ev.burst_frames_json or "[]")
         for idx, frame in enumerate(raw_burst):
             for key, prefix in (("raw_image_url", "burst_raw"), ("annotated_image_url", "burst_ann")):
-                u = (frame.get(key) or "").split("?", 1)[0]
-                p = Path(u.lstrip("/")) if u.startswith("/storage/") else None
+                p = storage_url_to_path(frame.get(key))
                 if p and p.is_file():
                     zf.write(p, arcname=f"{prefix}_{idx}_{p.name}")
 

@@ -18,6 +18,7 @@ import {
   Clock,
   Sparkles,
   Package,
+  Wrench,
 } from 'lucide-react';
 import { api } from '../api/client';
 import RoiEditorModal from './RoiEditorModal';
@@ -25,6 +26,7 @@ import ConfirmDialog from './ui/ConfirmDialog';
 import Card from './ui/Card';
 import Badge from './ui/Badge';
 import Button from './ui/Button';
+import { remainingMinutesFromUtc } from '../utils/datetime';
 
 const EMPTY_FORM = {
   name: '',
@@ -384,8 +386,8 @@ export default function CameraManager({
         {cameras.map((cam) => {
           const conn = cam.connection_info;
           const showSec = Boolean(revealedSecrets[cam.id]);
-          const isSnoozed =
-            cam.snoozed_until && new Date(cam.snoozed_until).getTime() > nowMs;
+          const isSnoozed = remainingMinutesFromUtc(cam.snoozed_until, nowMs) > 0;
+          const maintMins = remainingMinutesFromUtc(cam.maintenance_until, nowMs);
 
           return (
             <Card key={cam.id} className="space-y-3">
@@ -404,6 +406,11 @@ export default function CameraManager({
                     {cam.fall_detection_enabled && <Badge tone="purple">F10 Té ngã</Badge>}
                     {cam.auto_enhance_low_light && <Badge tone="indigo">Tăng sáng đêm</Badge>}
                     {cam.package_watch_enabled && <Badge tone="yellow">Canh hàng giao</Badge>}
+                    {maintMins > 0 && (
+                      <Badge tone="yellow" className="tabular-nums">
+                        Bảo trì {maintMins}p
+                      </Badge>
+                    )}
                     {Math.abs(cam.clock_drift_seconds || 0) > 120 && (
                       <Badge tone="red">
                         <Clock className="h-3 w-3" />
@@ -432,6 +439,19 @@ export default function CameraManager({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    size="xs"
+                    variant={maintMins > 0 ? 'danger' : 'secondary'}
+                    onClick={async () => {
+                      await api.setCameraMaintenance(cam.id, maintMins > 0 ? 0 : 60, 'Bảo trì nhanh');
+                      if (onToast) onToast('success', maintMins > 0 ? 'Đã tắt bảo trì camera.' : 'Đã bật bảo trì camera 60 phút.');
+                      await onRefresh();
+                    }}
+                    title="Chế độ Bảo trì 1 giờ (tạm tắt báo Telegram)"
+                  >
+                    <Wrench className="h-3.5 w-3.5" />
+                    <span>{maintMins > 0 ? 'Tắt bảo trì' : 'Bảo trì 1h'}</span>
+                  </Button>
                   {isAdmin && (
                     <>
                       <Button

@@ -1,4 +1,4 @@
-"""Pydantic schemas for API request/response validation (Phase 1-5 Pro Edition)."""
+"""Pydantic request and response schemas for HomeGuard AI (Phase 1-6)."""
 
 from datetime import datetime
 from enum import Enum
@@ -22,6 +22,7 @@ class AlertLevel(str, Enum):
 class FaceTrustLevel(str, Enum):
     GREEN = "GREEN"
     YELLOW = "YELLOW"
+    RED = "RED"
 
 
 class UserRole(str, Enum):
@@ -36,7 +37,7 @@ class ZoneType(str, Enum):
     PRIVACY = "privacy"
 
 
-# --- Phase 4 & 5: Auth, 2FA, Sessions, Sudo & API Tokens ---
+# --- Auth, 2FA, Sessions & RBAC ---
 
 class UserResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -85,6 +86,7 @@ class TotpSetupResponse(BaseModel):
     secret: str
     otpauth_uri: str
     qr_svg: str
+    qr_matrix: List[List[int]] = Field(default_factory=list)
 
 
 class TotpVerifyRequest(BaseModel):
@@ -160,15 +162,18 @@ class AuditLogResponse(BaseModel):
 class AuditLogListResponse(BaseModel):
     total: int
     items: List[AuditLogResponse]
+    next_cursor: Optional[str] = None
 
 
-# --- Zone Studio (Phase 5) & System ---
+# --- Zone Studio & System ---
 
 class ROIPolygon(BaseModel):
-    name: str = Field(default="Vùng cấm", max_length=64)
+    name: str = Field(default="Vùng cấm", max_length=80)
     zone_type: ZoneType = ZoneType.FORBIDDEN
     points: List[List[float]] = Field(..., min_length=3)
-    active_modes: List[str] = Field(default_factory=lambda: ["away", "night"])
+    active_modes: List[HouseMode] = Field(
+        default_factory=lambda: [HouseMode.AWAY, HouseMode.NIGHT]
+    )
     package_watch: bool = False
 
 
@@ -179,6 +184,11 @@ class ROIConfigUpdate(BaseModel):
 class SystemModeUpdate(BaseModel):
     house_mode: HouseMode
     updated_by: str = Field(default="dashboard", max_length=64)
+
+
+class MaintenanceRequest(BaseModel):
+    minutes: int = Field(default=60, ge=0, le=1440)
+    note: str = Field(default="", max_length=200)
 
 
 class SystemSettingsUpdate(BaseModel):
@@ -238,6 +248,14 @@ class SystemStatusResponse(BaseModel):
     storage_used_mb: float = 0.0
     disk_free_gb: float = 0.0
     disk_free_percent: float = 100.0
+    maintenance_until: Optional[datetime] = None
+    maintenance_note: str = ""
+    db_backend: str = "sqlite"
+    avg_query_ms: float = 0.0
+    ai_queue_active: int = 0
+    ai_queue_max: int = 30
+    ram_used_mb: float = 0.0
+    ram_total_mb: float = 0.0
 
 
 # --- Cameras ---
@@ -302,6 +320,8 @@ class CameraResponse(CameraBase):
     last_seen_at: Optional[datetime] = None
     is_offline: bool = False
     snoozed_until: Optional[datetime] = None
+    maintenance_until: Optional[datetime] = None
+    maintenance_note: str = ""
     last_alert_at: Optional[datetime] = None
     last_snapshot_at: Optional[datetime] = None
     last_snapshot_url: Optional[str] = None
@@ -310,7 +330,7 @@ class CameraResponse(CameraBase):
     connection_info: Optional[ConnectionInfo] = None
 
 
-# --- Events, Active Learning & Bulk Actions ---
+# --- Events ---
 
 class EventResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -322,12 +342,13 @@ class EventResponse(BaseModel):
     house_mode: HouseMode
     alert_level: AlertLevel
     person_count: int
-    detections: List[Dict[str, Any]] = Field(default_factory=list)
+    detections: List[Dict[str, Any]]
     matched_faces: List[Dict[str, Any]] = Field(default_factory=list)
     raw_image_url: str
     annotated_image_url: str
+    thumbnail_url: Optional[str] = None
     telegram_sent: bool
-    acknowledged: bool = False
+    acknowledged: bool
     acknowledged_at: Optional[datetime] = None
     acknowledged_by: Optional[str] = None
     ai_description: str = ""
@@ -338,6 +359,7 @@ class EventResponse(BaseModel):
     vision_provider: Optional[str] = None
     vision_model: Optional[str] = None
     vision_latency_ms: Optional[int] = None
+    camera_fall_enabled: bool = False
     is_starred: bool = False
     is_false_positive: bool = False
     suspicious_flags: List[str] = Field(default_factory=list)
@@ -352,6 +374,7 @@ class EventResponse(BaseModel):
     package_detected: bool = False
     escalated_at: Optional[datetime] = None
     suggested_ignore_zone: Optional[Dict[str, Any]] = None
+    deleted_at: Optional[datetime] = None
     source: str
     notes: str
 
@@ -359,16 +382,21 @@ class EventResponse(BaseModel):
 class EventListResponse(BaseModel):
     total: int
     items: List[EventResponse]
+    next_cursor: Optional[str] = None
+    has_more: bool = False
 
 
 class EventBulkRequest(BaseModel):
     event_ids: List[int] = Field(..., min_length=1, max_length=200)
-    action: str = Field(..., pattern=r"^(ack|star|unstar|false_positive|clear_fp|delete)$")
+    action: str = Field(
+        ...,
+        pattern=r"^(ack|star|unstar|false_positive|clear_fp|soft_delete|restore|delete)$",
+    )
 
 
 class ActiveEnrollFaceRequest(BaseModel):
     face_id: Optional[int] = None
-    new_name: Optional[str] = Field(default=None, max_length=120)
+    new_name: Optional[str] = Field(default=None, min_length=1, max_length=120)
     trust_level: FaceTrustLevel = FaceTrustLevel.GREEN
 
 
@@ -378,7 +406,7 @@ class IngestResponse(BaseModel):
     event: Optional[EventResponse] = None
 
 
-# --- Faces & Schedules ---
+# --- Known Faces ---
 
 class FaceEmbeddingResponse(BaseModel):
     id: int
@@ -418,10 +446,12 @@ class KnownFaceResponse(BaseModel):
     allowed_end: str
     notify_on_green: bool
     sample_count: int
-    samples: List[FaceEmbeddingResponse] = Field(default_factory=list)
+    samples: List[FaceEmbeddingResponse]
     created_at: datetime
     updated_at: datetime
 
+
+# --- Schedules & Assistant ---
 
 class ScheduleCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
@@ -450,8 +480,6 @@ class ScheduleResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
 
-
-# --- Assistant & Hooks ---
 
 class AssistantQueryRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=500)

@@ -158,6 +158,12 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ house_mode: houseMode, updated_by: 'dashboard' }),
     }),
+  setSystemMaintenance: (minutes = 60, note = '') =>
+    request('/api/system/maintenance', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ minutes, note }),
+    }),
   updateSettings: (payload) =>
     request('/api/system/settings', {
       method: 'PUT',
@@ -200,22 +206,34 @@ export const api = {
     request(`/api/cameras/${encodeURIComponent(cameraId)}/snooze?minutes=${minutes}`, {
       method: 'POST',
     }),
+  setCameraMaintenance: (cameraId, minutes = 60, note = '') =>
+    request(`/api/cameras/${encodeURIComponent(cameraId)}/maintenance`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ minutes, note }),
+    }),
   deleteCamera: (cameraId) =>
     request(`/api/cameras/${encodeURIComponent(cameraId)}`, { method: 'DELETE' }),
 
-  // Events & Active Learning
+  // Events, Search, Cursor, Trash & Active Learning
   listEvents: ({
     cameraId,
     alertLevel,
     date,
     startDate,
     endDate,
+    q,
+    hour,
     unacknowledgedOnly,
     starredOnly,
     falsePositiveOnly,
     fallOnly,
+    onlyDeleted,
+    includeDeleted,
+    cursor,
     limit = 48,
     offset = 0,
+    signal,
   } = {}) => {
     const params = new URLSearchParams();
     if (cameraId) params.set('camera_id', cameraId);
@@ -223,15 +241,22 @@ export const api = {
     if (date) params.set('date', date);
     if (startDate) params.set('start_date', startDate);
     if (endDate) params.set('end_date', endDate);
+    if (q && q.trim()) params.set('q', q.trim());
+    if (hour !== undefined && hour !== null && hour !== '') params.set('hour', String(hour));
     if (unacknowledgedOnly) params.set('unacknowledged_only', 'true');
     if (starredOnly) params.set('starred_only', 'true');
     if (falsePositiveOnly) params.set('false_positive_only', 'true');
     if (fallOnly) params.set('fall_only', 'true');
+    if (onlyDeleted) params.set('only_deleted', 'true');
+    if (includeDeleted) params.set('include_deleted', 'true');
+    if (cursor) params.set('cursor', cursor);
     params.set('limit', String(limit));
     params.set('offset', String(offset));
-    return request(`/api/events?${params.toString()}`);
+    return request(`/api/events?${params.toString()}`, signal ? { signal } : {});
   },
   ackEvent: (eventId) => request(`/api/events/${eventId}/ack`, { method: 'POST' }),
+  restoreEvent: (eventId) => request(`/api/events/${eventId}/restore`, { method: 'POST' }),
+  permanentDeleteEvent: (eventId) => request(`/api/events/${eventId}/permanent`, { method: 'DELETE' }),
   enrollFaceFromEvent: (eventId, payload) =>
     request(`/api/events/${eventId}/enroll-face`, {
       method: 'POST',

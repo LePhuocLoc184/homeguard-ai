@@ -1,6 +1,7 @@
-"""Phase 5: Adaptive Low-Light / Backlight / IR Enhancer (CLAHE + Gamma) & Privacy Masking."""
+"""Phase 5 & 6: Adaptive Low-Light Enhancer, Privacy Masking & Lightweight Thumbnails."""
 
-from typing import Any, Dict, List, Tuple
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -86,3 +87,38 @@ def enhance_low_light_if_needed(
     sharpened = cv2.addWeighted(enhanced_bgr, 1.14, blurred, -0.14, 0)
 
     return sharpened, True, reason
+
+
+def generate_thumbnail(
+    image_bgr: np.ndarray,
+    out_dir: Path,
+    stem: str,
+    max_side: int = 480,
+    quality: int = 72,
+) -> Optional[Path]:
+    """Save lightweight WebP (fallback JPEG) thumbnail for fast Timeline & Dashboard rendering."""
+    if image_bgr is None or image_bgr.size == 0:
+        return None
+    h, w = image_bgr.shape[:2]
+    scale = min(1.0, float(max_side) / float(max(h, w, 1)))
+    resized = (
+        cv2.resize(
+            image_bgr,
+            (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
+            interpolation=cv2.INTER_AREA,
+        )
+        if scale < 1.0
+        else image_bgr
+    )
+    out_dir.mkdir(parents=True, exist_ok=True)
+    webp_path = out_dir / f"{stem}.webp"
+    try:
+        if cv2.imwrite(str(webp_path), resized, [int(cv2.IMWRITE_WEBP_QUALITY), quality]):
+            return webp_path
+    except Exception:
+        pass
+    jpg_path = out_dir / f"{stem}.jpg"
+    if cv2.imwrite(str(jpg_path), resized, [int(cv2.IMWRITE_JPEG_QUALITY), quality]):
+        return jpg_path
+    return None
+
