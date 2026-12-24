@@ -48,6 +48,7 @@ class PipelineContext:
     yolo_model_variant: str = "yolo11n"
     tracked_classes: List[str] = field(default_factory=lambda: ["person"])
     package_watch_enabled: bool = False
+    prev_centroids: List[Tuple[float, float]] = field(default_factory=list)
 
 
 @dataclass
@@ -68,6 +69,9 @@ class PipelineResult:
     package_detected: bool = False
     best_face_quality: float = 0.0
     vehicle_boxes: List[List[float]] = field(default_factory=list)
+    crossed_in: int = 0
+    crossed_out: int = 0
+    curr_centroids: List[Tuple[float, float]] = field(default_factory=list)
 
 
 class PipelineStage(ABC):

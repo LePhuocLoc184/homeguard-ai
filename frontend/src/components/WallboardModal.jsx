@@ -1,7 +1,16 @@
 import React, { useState, useEffect } from 'react';
-import { Minimize2, Radio, Shield } from 'lucide-react';
+import { Minimize2, Radio, Shield, Siren } from 'lucide-react';
 import Badge from './ui/Badge';
-import { formatTimeVN } from '../utils/datetime';
+import HoldSosButton from './ui/HoldSosButton';
+import { formatTimeVN, parseServerDate } from '../utils/datetime';
+
+const WALLBOARD_MODE_TONE = {
+  home: 'green',
+  away: 'red',
+  night: 'yellow',
+  guest: 'peach',
+  vacation: 'red',
+};
 
 export default function WallboardModal({
   open,
@@ -10,6 +19,7 @@ export default function WallboardModal({
   cameras,
   recentEvents,
   sseConnected,
+  onTriggerPanic,
 }) {
   const [clock, setClock] = useState(() => new Date());
 
@@ -38,6 +48,8 @@ export default function WallboardModal({
           : 'grid-cols-1 md:grid-cols-2 xl:grid-cols-3';
 
   const tickerItems = recentEvents.slice(0, 6);
+  const panicUntil = parseServerDate(status?.panic_active_until);
+  const panicActive = panicUntil && panicUntil.getTime() > clock.getTime();
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-[#0B0B0D] text-[#F4F4F6]">
@@ -47,7 +59,7 @@ export default function WallboardModal({
             <Shield className="h-4 w-4" strokeWidth={1.8} />
           </div>
           <span className="text-sm font-bold tracking-wide">HOMEGUARD WALLBOARD</span>
-          <Badge tone={status?.house_mode === 'away' ? 'red' : status?.house_mode === 'night' ? 'yellow' : 'green'}>
+          <Badge tone={WALLBOARD_MODE_TONE[status?.house_mode] || 'neutral'}>
             {status?.house_mode?.toUpperCase()}
           </Badge>
           <Badge tone={sseConnected ? 'green' : 'yellow'}>
@@ -56,7 +68,8 @@ export default function WallboardModal({
           </Badge>
         </div>
 
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-3">
+          {onTriggerPanic && <HoldSosButton compact onTrigger={() => onTriggerPanic('Wallboard SOS')} />}
           <div className="text-right tabular-nums">
             <div className="text-lg font-bold leading-tight text-slate-100 sm:text-xl">
               {clock.toLocaleTimeString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour12: false })}
@@ -75,6 +88,13 @@ export default function WallboardModal({
           </button>
         </div>
       </header>
+
+      {panicActive && (
+        <div className="flex items-center justify-center gap-2 border-b border-[#D94E2D] bg-[#D94E2D]/20 px-4 py-2 text-xs font-semibold text-[#FCA5A5]">
+          <Siren className="h-4 w-4 shrink-0" />
+          <span>TRẠNG THÁI KHẨN CẤP SOS ĐANG KÍCH HOẠT! Kiểm tra ngay camera và Telegram.</span>
+        </div>
+      )}
 
       <div className={`grid flex-1 gap-3.5 overflow-y-auto p-4 ${cols}`}>
         {cameras.map((cam) => {

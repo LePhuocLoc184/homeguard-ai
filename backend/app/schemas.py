@@ -4,13 +4,15 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class HouseMode(str, Enum):
     HOME = "home"
     AWAY = "away"
     NIGHT = "night"
+    GUEST = "guest"
+    VACATION = "vacation"
 
 
 class AlertLevel(str, Enum):
@@ -35,6 +37,7 @@ class ZoneType(str, Enum):
     WARNING = "warning"
     IGNORE = "ignore"
     PRIVACY = "privacy"
+    TRIPWIRE = "tripwire"
 
 
 # --- Auth, 2FA, Sessions & RBAC ---
@@ -170,20 +173,65 @@ class AuditLogListResponse(BaseModel):
 class ROIPolygon(BaseModel):
     name: str = Field(default="Vùng cấm", max_length=80)
     zone_type: ZoneType = ZoneType.FORBIDDEN
-    points: List[List[float]] = Field(..., min_length=3)
+    points: List[List[float]] = Field(..., min_length=2)
     active_modes: List[HouseMode] = Field(
         default_factory=lambda: [HouseMode.AWAY, HouseMode.NIGHT]
     )
     package_watch: bool = False
+    tripwire_direction: str = Field(default="in", pattern=r"^(in|out)$")
+
+    @model_validator(mode="after")
+    def _validate_points_count(self) -> "ROIPolygon":
+        min_pts = 2 if self.zone_type == ZoneType.TRIPWIRE else 3
+        if len(self.points) < min_pts:
+            raise ValueError(f"Zone '{self.zone_type.value}' requires at least {min_pts} points")
+        return self
 
 
 class ROIConfigUpdate(BaseModel):
     polygons: List[ROIPolygon] = Field(default_factory=list)
 
 
+class ModeProfileItem(BaseModel):
+    cooldown_multiplier: float = Field(default=1.0, ge=0.2, le=5.0)
+    escalation_delay_minutes: int = Field(default=3, ge=1, le=120)
+    loitering_threshold_seconds: int = Field(default=90, ge=15, le=3600)
+    fall_min_confidence: float = Field(default=0.75, ge=0.4, le=0.99)
+    vision_enabled: bool = True
+    tamper_alert_enabled: bool = True
+    notify_min_level: str = Field(default="YELLOW", pattern=r"^(YELLOW|RED)$")
+
+
+class ModeProfilesUpdate(BaseModel):
+    profiles: Dict[str, ModeProfileItem]
+
+
 class SystemModeUpdate(BaseModel):
     house_mode: HouseMode
     updated_by: str = Field(default="dashboard", max_length=64)
+    delay_seconds: int = Field(default=0, ge=0, le=300)
+    revert_after_minutes: int = Field(default=0, ge=0, le=10080)
+    revert_to_mode: Optional[HouseMode] = None
+
+
+class PanicRequest(BaseModel):
+    note: str = Field(default="", max_length=200)
+
+
+class MemberPresenceRequest(BaseModel):
+    member_key: str = Field(..., min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_.-]+$")
+    display_name: str = Field(..., min_length=1, max_length=120)
+    is_home: bool
+
+
+class MemberPresenceResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    member_key: str
+    display_name: str
+    is_home: bool
+    updated_at: datetime
 
 
 class MaintenanceRequest(BaseModel):
@@ -208,12 +256,24 @@ class SystemSettingsUpdate(BaseModel):
     escalation_delay_minutes: Optional[int] = Field(default=None, ge=1, le=120)
     loitering_threshold_seconds: Optional[int] = Field(default=None, ge=15, le=3600)
     webhook_escalation_url: Optional[str] = Field(default=None, max_length=512)
+    presence_auto_switch: Optional[bool] = None
+    night_watch_enabled: Optional[bool] = None
+    night_watch_time: Optional[str] = Field(default=None, pattern=r"^\d{2}:\d{2}$")
 
 
 class SystemStatusResponse(BaseModel):
     house_mode: HouseMode
     updated_at: datetime
     updated_by: str
+    pending_house_mode: Optional[HouseMode] = None
+    pending_mode_at: Optional[datetime] = None
+    revert_to_mode: Optional[HouseMode] = None
+    revert_at: Optional[datetime] = None
+    panic_active_until: Optional[datetime] = None
+    presence_auto_switch: bool = True
+    night_watch_enabled: bool = False
+    night_watch_time: str = "23:00"
+    mode_profiles: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
     total_cameras: int
     active_cameras: int
     offline_cameras: int
@@ -260,9 +320,23 @@ class SystemStatusResponse(BaseModel):
 
 # --- Cameras ---
 
+class CameraScheduleRule(BaseModel):
+    name: str = Field(default="Khung giờ", max_length=80)
+    start: str = Field(..., pattern=r"^\d{2}:\d{2}$")
+    end: str = Field(..., pattern=r"^\d{2}:\d{2}$")
+    days: List[int] = Field(default_factory=lambda: [0, 1, 2, 3, 4, 5, 6])
+    enabled: bool = True
+    conf_override: Optional[float] = Field(default=None, ge=0.1, le=0.99)
+    fall_override: Optional[bool] = None
+    notify_level_min: str = Field(default="YELLOW", pattern=r"^(GREEN|YELLOW|RED|NONE)$")
+
+
 class CameraBase(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     location: str = Field(default="", max_length=120)
+    group_name: str = Field(default="", max_length=64)
+    sort_order: int = Field(default=0, ge=-1000, le=10000)
+    alert_override_note: str = Field(default="", max_length=200)
     is_active: bool = True
     confidence_threshold: float = Field(default=0.45, ge=0.1, le=0.99)
     cooldown_seconds: int = Field(default=60, ge=0, le=86400)
@@ -274,17 +348,25 @@ class CameraBase(BaseModel):
         default_factory=lambda: ["person", "car", "motorcycle", "backpack", "handbag", "suitcase"]
     )
     package_watch_enabled: bool = False
+    frame_diff_enabled: bool = False
+    frame_diff_threshold: float = Field(default=0.8, ge=0.05, le=50.0)
+    min_ingest_interval_ms: int = Field(default=300, ge=0, le=60000)
+    tamper_enabled: bool = True
 
 
 class CameraCreate(CameraBase):
     id: Optional[str] = Field(default=None, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
     ftp_username: Optional[str] = Field(default=None, max_length=64)
     ftp_password: Optional[str] = Field(default=None, min_length=4, max_length=128)
+    camera_schedule: List[CameraScheduleRule] = Field(default_factory=list)
 
 
 class CameraUpdate(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=120)
     location: Optional[str] = Field(default=None, max_length=120)
+    group_name: Optional[str] = Field(default=None, max_length=64)
+    sort_order: Optional[int] = Field(default=None, ge=-1000, le=10000)
+    alert_override_note: Optional[str] = Field(default=None, max_length=200)
     ftp_password: Optional[str] = Field(default=None, min_length=4, max_length=128)
     is_active: Optional[bool] = None
     confidence_threshold: Optional[float] = Field(default=None, ge=0.1, le=0.99)
@@ -295,6 +377,11 @@ class CameraUpdate(BaseModel):
     auto_enhance_low_light: Optional[bool] = None
     tracked_classes: Optional[List[str]] = None
     package_watch_enabled: Optional[bool] = None
+    frame_diff_enabled: Optional[bool] = None
+    frame_diff_threshold: Optional[float] = Field(default=None, ge=0.05, le=50.0)
+    min_ingest_interval_ms: Optional[int] = Field(default=None, ge=0, le=60000)
+    tamper_enabled: Optional[bool] = None
+    camera_schedule: Optional[List[CameraScheduleRule]] = None
 
 
 class ConnectionInfo(BaseModel):
@@ -316,6 +403,13 @@ class CameraResponse(CameraBase):
     ftp_username: Optional[str] = None
     ftp_password: Optional[str] = None
     roi_polygons: List[ROIPolygon] = Field(default_factory=list)
+    camera_schedule: List[CameraScheduleRule] = Field(default_factory=list)
+    tamper_baseline_sharpness: Optional[float] = None
+    has_reference_frame: bool = False
+    skipped_static_frames: int = 0
+    dropped_rate_limit_count: int = 0
+    package_state: str = "none"
+    package_since_at: Optional[datetime] = None
     clock_drift_seconds: Optional[int] = None
     last_seen_at: Optional[datetime] = None
     is_offline: bool = False
@@ -328,6 +422,31 @@ class CameraResponse(CameraBase):
     created_at: datetime
     updated_at: datetime
     connection_info: Optional[ConnectionInfo] = None
+
+
+class CameraDiagnosticsResponse(BaseModel):
+    camera_id: str
+    camera_name: str
+    last_seen_at: Optional[datetime] = None
+    skipped_static_frames: int = 0
+    dropped_rate_limit_count: int = 0
+    tamper_baseline_sharpness: Optional[float] = None
+    has_reference_frame: bool = False
+    total_events_7d: int = 0
+    false_positive_rate_7d: float = 0.0
+    active_schedule_rule: Optional[str] = None
+    avg_ai_latency_ms: float = 0.0
+    package_state: str = "none"
+    package_since_at: Optional[datetime] = None
+
+
+class CameraHeatmapResponse(BaseModel):
+    camera_id: str
+    days: int
+    cols: int = 32
+    rows: int = 18
+    total_points: int = 0
+    grid: List[List[float]] = Field(default_factory=list)
 
 
 # --- Events ---
@@ -372,6 +491,9 @@ class EventResponse(BaseModel):
     plate_hint: Optional[str] = None
     loitering_detected: bool = False
     package_detected: bool = False
+    crossed_in: int = 0
+    crossed_out: int = 0
+    incident_id: Optional[str] = None
     escalated_at: Optional[datetime] = None
     suggested_ignore_zone: Optional[Dict[str, Any]] = None
     deleted_at: Optional[datetime] = None
@@ -384,6 +506,33 @@ class EventListResponse(BaseModel):
     items: List[EventResponse]
     next_cursor: Optional[str] = None
     has_more: bool = False
+
+
+class IncidentStepResponse(BaseModel):
+    event_id: int
+    camera_id: str
+    camera_name: str
+    created_at: datetime
+    alert_level: AlertLevel
+    person_count: int
+    fall_detected: bool = False
+    acknowledged: bool = False
+    thumbnail_url: Optional[str] = None
+    annotated_image_url: str
+    ai_description: str = ""
+    notes: str = ""
+
+
+class IncidentGroupResponse(BaseModel):
+    incident_id: str
+    started_at: datetime
+    ended_at: datetime
+    max_alert_level: AlertLevel
+    event_count: int
+    acknowledged_all: bool
+    has_fall: bool = False
+    cameras: List[str] = Field(default_factory=list)
+    journey: List[IncidentStepResponse] = Field(default_factory=list)
 
 
 class EventBulkRequest(BaseModel):

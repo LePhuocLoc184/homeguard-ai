@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { X, Camera, Upload, Trash2, Check, RotateCcw, Package } from 'lucide-react';
+import { X, Camera, Upload, Trash2, Check, RotateCcw, Package, Flame, ArrowLeftRight } from 'lucide-react';
 import { api } from '../api/client';
 import Button from './ui/Button';
 import Badge from './ui/Badge';
@@ -9,24 +9,32 @@ const ZONE_TYPES = [
     id: 'forbidden',
     label: 'Vùng cấm (Đỏ)',
     desc: 'Báo động cao (RED) khi có người lọt vào',
-    fill: 'rgba(239, 68, 68, 0.24)',
-    stroke: '#ef4444',
+    fill: 'rgba(233, 93, 58, 0.22)',
+    stroke: '#E95D3A',
     tone: 'red',
   },
   {
     id: 'warning',
     label: 'Cảnh báo nhẹ (Vàng)',
     desc: 'Chú ý (YELLOW) cho sân ngoài / hành lang',
-    fill: 'rgba(245, 158, 11, 0.24)',
-    stroke: '#f59e0b',
+    fill: 'rgba(250, 204, 21, 0.22)',
+    stroke: '#FACC15',
     tone: 'yellow',
+  },
+  {
+    id: 'tripwire',
+    label: 'Vạch ảo Tripwire (Đếm Vào/Ra)',
+    desc: 'Chấm 2 điểm tạo vạch đếm hướng đi Vào / Ra (Cyan)',
+    fill: 'rgba(6, 182, 212, 0.18)',
+    stroke: '#06B6D4',
+    tone: 'indigo',
   },
   {
     id: 'ignore',
     label: 'Bỏ qua báo nhầm (Xám)',
     desc: 'Lọc bỏ cây rung, bóng đèn, vật tĩnh lặp lại',
-    fill: 'rgba(148, 163, 184, 0.28)',
-    stroke: '#94a3b8',
+    fill: 'rgba(148, 163, 184, 0.26)',
+    stroke: '#94A3B8',
     tone: 'neutral',
   },
   {
@@ -34,10 +42,37 @@ const ZONE_TYPES = [
     label: 'Che mờ riêng tư (Đen/Tím)',
     desc: 'Che đen vĩnh viễn TRƯỚC khi lưu đĩa & gửi LLM',
     fill: 'rgba(15, 12, 28, 0.94)',
-    stroke: '#a855f7',
+    stroke: '#A855F7',
     tone: 'purple',
   },
 ];
+
+function heatmapColorRgba(val) {
+  if (val <= 0) return null;
+  if (val < 0.25) return 'rgba(52, 211, 153, 0.34)';   // #34D399
+  if (val < 0.55) return 'rgba(250, 204, 21, 0.42)';   // #FACC15
+  if (val < 0.8) return 'rgba(251, 176, 137, 0.50)';   // #FBB089
+  return 'rgba(217, 78, 45, 0.58)';                    // #D94E2D
+}
+
+function drawCanvasArrow(ctx, x1, y1, x2, y2, color) {
+  const angle = Math.atan2(y2 - y1, x2 - x1);
+  const headLen = 9;
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2.2;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(x2, y2);
+  ctx.lineTo(x2 - headLen * Math.cos(angle - Math.PI / 6), y2 - headLen * Math.sin(angle - Math.PI / 6));
+  ctx.lineTo(x2 - headLen * Math.cos(angle + Math.PI / 6), y2 - headLen * Math.sin(angle + Math.PI / 6));
+  ctx.closePath();
+  ctx.fillStyle = color;
+  ctx.fill();
+}
 
 const MODE_LABELS = [
   { id: 'home', label: 'Ở nhà' },
@@ -53,6 +88,7 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
       points: p.points.map(([x, y]) => [x, y]),
       active_modes: p.active_modes?.length ? p.active_modes : ['away', 'night'],
       package_watch: Boolean(p.package_watch),
+      tripwire_direction: p.tripwire_direction === 'out' ? 'out' : 'in',
     }))
   );
   const [draftPoints, setDraftPoints] = useState([]);
@@ -60,10 +96,14 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
   const [zoneType, setZoneType] = useState('forbidden');
   const [activeModes, setActiveModes] = useState(['away', 'night']);
   const [packageWatch, setPackageWatch] = useState(false);
+  const [tripwireDirection, setTripwireDirection] = useState('in');
 
   const [bgUrl, setBgUrl] = useState(camera.last_snapshot_url || '');
   const [draggingIdx, setDraggingIdx] = useState(null);
   const [webcamActive, setWebcamActive] = useState(false);
+  const [showHeatmap, setShowHeatmap] = useState(false);
+  const [heatmapData, setHeatmapData] = useState(null);
+  const [heatmapLoading, setHeatmapLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -129,9 +169,71 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
       ctx.fillText('Chưa có ảnh nền — hãy chụp webcam hoặc tải ảnh mẫu lên', 24, h / 2);
     }
 
+    // 7-day normalized detection heatmap overlay
+    if (showHeatmap && heatmapData?.grid?.length) {
+      const rows = heatmapData.rows || heatmapData.grid.length;
+      const cols = heatmapData.cols || (heatmapData.grid[0]?.length || 32);
+      const cellW = w / cols;
+      const cellH = h / rows;
+      for (let r = 0; r < rows; r += 1) {
+        for (let c = 0; c < cols; c += 1) {
+          const val = heatmapData.grid[r]?.[c] || 0;
+          const color = heatmapColorRgba(val);
+          if (!color) continue;
+          ctx.fillStyle = color;
+          ctx.fillRect(c * cellW, r * cellH, cellW + 0.5, cellH + 0.5);
+        }
+      }
+    }
+
     polygons.forEach((poly) => {
-      if (poly.points.length < 3) return;
       const zStyle = ZONE_TYPES.find((z) => z.id === poly.zone_type) || ZONE_TYPES[0];
+      if (poly.zone_type === 'tripwire') {
+        if (poly.points.length < 2) return;
+        const p1x = poly.points[0][0] * w;
+        const p1y = poly.points[0][1] * h;
+        const p2x = poly.points[1][0] * w;
+        const p2y = poly.points[1][1] * h;
+
+        ctx.beginPath();
+        ctx.moveTo(p1x, p1y);
+        ctx.lineTo(p2x, p2y);
+        ctx.strokeStyle = zStyle.stroke;
+        ctx.lineWidth = 2.6;
+        ctx.stroke();
+
+        // Normal direction arrow for IN
+        const mx = (p1x + p2x) / 2;
+        const my = (p1y + p2y) / 2;
+        const dx = p2x - p1x;
+        const dy = p2y - p1y;
+        const len = Math.max(Math.hypot(dx, dy), 1);
+        const sign = poly.tripwire_direction === 'out' ? -1 : 1;
+        const nx = (-dy / len) * 26 * sign;
+        const ny = (dx / len) * 26 * sign;
+        drawCanvasArrow(ctx, mx, my, mx + nx, my + ny, zStyle.stroke);
+
+        poly.points.slice(0, 2).forEach(([nxp, nyp]) => {
+          ctx.beginPath();
+          ctx.arc(nxp * w, nyp * h, 5, 0, Math.PI * 2);
+          ctx.fillStyle = zStyle.stroke;
+          ctx.fill();
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        });
+
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 12px sans-serif';
+        ctx.fillText(
+          `${poly.name} [VẠCH IN]`,
+          p1x + 6,
+          Math.max(p1y - 8, 16)
+        );
+        return;
+      }
+
+      if (poly.points.length < 3) return;
       ctx.beginPath();
       poly.points.forEach(([nx, ny], idx) => {
         const px = nx * w;
@@ -174,6 +276,21 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
       ctx.strokeStyle = dStyle.stroke;
       ctx.lineWidth = 2;
       ctx.stroke();
+
+      if (zoneType === 'tripwire' && draftPoints.length === 2) {
+        const p1x = draftPoints[0][0] * w;
+        const p1y = draftPoints[0][1] * h;
+        const p2x = draftPoints[1][0] * w;
+        const p2y = draftPoints[1][1] * h;
+        const mx = (p1x + p2x) / 2;
+        const my = (p1y + p2y) / 2;
+        const dx = p2x - p1x;
+        const dy = p2y - p1y;
+        const len = Math.max(Math.hypot(dx, dy), 1);
+        const sign = tripwireDirection === 'out' ? -1 : 1;
+        drawCanvasArrow(ctx, mx, my, mx + (-dy / len) * 26 * sign, my + (dx / len) * 26 * sign, dStyle.stroke);
+      }
+
       draftPoints.forEach(([nx, ny]) => {
         ctx.beginPath();
         ctx.arc(nx * w, ny * h, 5, 0, Math.PI * 2);
@@ -181,7 +298,7 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
         ctx.fill();
       });
     }
-  }, [polygons, draftPoints, zoneType]);
+  }, [polygons, draftPoints, zoneType, tripwireDirection, showHeatmap, heatmapData]);
 
   useEffect(() => {
     redraw();
@@ -210,7 +327,30 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
         }
       }
     }
-    setDraftPoints((prev) => [...prev, getNormalizedCoords(e)]);
+    const pt = getNormalizedCoords(e);
+    setDraftPoints((prev) => {
+      if (zoneType === 'tripwire' && prev.length >= 2) {
+        return [pt];
+      }
+      return [...prev, pt];
+    });
+  };
+
+  const toggleHeatmap = async () => {
+    const next = !showHeatmap;
+    setShowHeatmap(next);
+    if (next && !heatmapData) {
+      setHeatmapLoading(true);
+      try {
+        const res = await api.getCameraHeatmap(camera.id, 7);
+        setHeatmapData(res);
+      } catch (err) {
+        setError(`Không tải được heatmap: ${err.message}`);
+        setShowHeatmap(false);
+      } finally {
+        setHeatmapLoading(false);
+      }
+    }
   };
 
   const handleMouseMove = (e) => {
@@ -234,19 +374,21 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
   };
 
   const finishDraftPolygon = () => {
-    if (draftPoints.length < 3) {
-      setError('Cần chấm ít nhất 3 đỉnh để tạo đa giác.');
+    const minPts = zoneType === 'tripwire' ? 2 : 3;
+    if (draftPoints.length < minPts) {
+      setError(`Cần chấm ít nhất ${minPts} điểm để tạo vùng.`);
       return;
     }
     setError('');
     setPolygons((prev) => [
       ...prev,
       {
-        name: zoneName.trim() || `Vùng ${prev.length + 1}`,
+        name: zoneName.trim() || (zoneType === 'tripwire' ? `Vạch ${prev.length + 1}` : `Vùng ${prev.length + 1}`),
         zone_type: zoneType,
-        points: draftPoints,
+        points: zoneType === 'tripwire' ? draftPoints.slice(0, 2) : draftPoints,
         active_modes: activeModes.length ? activeModes : ['away', 'night'],
-        package_watch: packageWatch,
+        package_watch: zoneType === 'tripwire' ? false : packageWatch,
+        tripwire_direction: tripwireDirection,
       },
     ]);
     setDraftPoints([]);
@@ -342,7 +484,39 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
                   <span>Ảnh gần nhất</span>
                 </Button>
               )}
+
+              <Button
+                size="sm"
+                variant={showHeatmap ? 'primary' : 'secondary'}
+                disabled={heatmapLoading}
+                onClick={toggleHeatmap}
+              >
+                <Flame className="h-3.5 w-3.5" />
+                <span>
+                  {heatmapLoading
+                    ? 'Đang tải...'
+                    : showHeatmap
+                      ? 'Ẩn Heatmap 7 ngày'
+                      : 'Heatmap 7 ngày'}
+                </span>
+              </Button>
             </div>
+
+            {showHeatmap && heatmapData && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-subtle px-3 py-2 text-[11px]">
+                <span className="text-muted tabular-nums">
+                  Mật độ 7 ngày ({heatmapData.total_points} điểm phát hiện)
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-caption">Ít</span>
+                  <span className="h-2.5 w-4 rounded-sm bg-[#34D399]" />
+                  <span className="h-2.5 w-4 rounded-sm bg-[#FACC15]" />
+                  <span className="h-2.5 w-4 rounded-sm bg-[#FBB089]" />
+                  <span className="h-2.5 w-4 rounded-sm bg-[#D94E2D]" />
+                  <span className="text-caption">Cao</span>
+                </div>
+              </div>
+            )}
 
             {webcamActive && (
               <video
@@ -410,7 +584,7 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
                   />
                 </div>
 
-                {(zoneType === 'forbidden' || zoneType === 'warning') && (
+                {(zoneType === 'forbidden' || zoneType === 'warning' || zoneType === 'tripwire') && (
                   <>
                     <div>
                       <label className="mb-1 block text-xs font-medium text-muted">
@@ -434,15 +608,31 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
                       </div>
                     </div>
 
-                    <label className="flex items-center gap-2 text-xs text-ink">
-                      <input
-                        type="checkbox"
-                        checked={packageWatch}
-                        onChange={(e) => setPackageWatch(e.target.checked)}
-                      />
-                      <Package className="h-3.5 w-3.5 text-muted" />
-                      <span>Canh hàng giao / vật để lại (Package Watch)</span>
-                    </label>
+                    {zoneType === 'tripwire' ? (
+                      <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-surface px-2.5 py-1.5">
+                        <span className="text-xs text-muted">Mũi tên hướng VÀO:</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setTripwireDirection((d) => (d === 'in' ? 'out' : 'in'))
+                          }
+                          className="inline-flex items-center gap-1 rounded-md border border-strong bg-subtle px-2 py-1 text-xs font-medium text-ink hover:bg-elevated"
+                        >
+                          <ArrowLeftRight className="h-3.5 w-3.5" />
+                          <span>{tripwireDirection === 'in' ? 'Hướng mặc định (+)' : 'Đảo chiều (-)'}</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <label className="flex items-center gap-2 text-xs text-ink">
+                        <input
+                          type="checkbox"
+                          checked={packageWatch}
+                          onChange={(e) => setPackageWatch(e.target.checked)}
+                        />
+                        <Package className="h-3.5 w-3.5 text-muted" />
+                        <span>Canh hàng giao / vật để lại (Package Watch)</span>
+                      </label>
+                    )}
                   </>
                 )}
 
@@ -450,11 +640,15 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
                   <Button
                     size="sm"
                     className="flex-1"
-                    disabled={draftPoints.length < 3}
+                    disabled={draftPoints.length < (zoneType === 'tripwire' ? 2 : 3)}
                     onClick={finishDraftPolygon}
                   >
                     <Check className="h-3.5 w-3.5" />
-                    <span>Chốt vùng ({draftPoints.length} đỉnh)</span>
+                    <span>
+                      {zoneType === 'tripwire'
+                        ? `Chốt vạch (${Math.min(draftPoints.length, 2)}/2)`
+                        : `Chốt vùng (${draftPoints.length} đỉnh)`}
+                    </span>
                   </Button>
                   {draftPoints.length > 0 && (
                     <Button size="sm" variant="secondary" onClick={() => setDraftPoints([])}>

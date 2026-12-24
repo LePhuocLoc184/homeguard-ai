@@ -34,6 +34,7 @@ export default function TestSimulator({ cameras, onEventCreated }) {
   const [motionCooldown, setMotionCooldown] = useState(5);
   const [heartbeatSec, setHeartbeatSec] = useState(0);
   const [motionScore, setMotionScore] = useState(0);
+  const [forceAnalyze, setForceAnalyze] = useState(true);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -109,7 +110,8 @@ export default function TestSimulator({ cameras, onEventCreated }) {
             const res = await api.ingestSnapshot(
               effectiveCameraId,
               imgFile,
-              sourceLabel
+              sourceLabel,
+              forceAnalyze
             );
             setResult(res);
             if (onEventCreated) await onEventCreated();
@@ -123,7 +125,7 @@ export default function TestSimulator({ cameras, onEventCreated }) {
         0.9
       );
     },
-    [effectiveCameraId, onEventCreated]
+    [effectiveCameraId, forceAnalyze, onEventCreated]
   );
 
   // Motion Gate + optional Heartbeat loop
@@ -203,7 +205,12 @@ export default function TestSimulator({ cameras, onEventCreated }) {
     setLoading(true);
     setError('');
     try {
-      const res = await api.ingestSnapshot(effectiveCameraId, file, 'simulator');
+      const res = await api.ingestSnapshot(
+        effectiveCameraId,
+        file,
+        'simulator',
+        forceAnalyze
+      );
       setResult(res);
       if (onEventCreated) await onEventCreated();
     } catch (err) {
@@ -266,6 +273,15 @@ export default function TestSimulator({ cameras, onEventCreated }) {
               ))
             )}
           </select>
+
+          <label className="mt-2 flex items-center gap-2 text-xs text-muted">
+            <input
+              type="checkbox"
+              checked={forceAnalyze}
+              onChange={(e) => setForceAnalyze(e.target.checked)}
+            />
+            <span>Luôn chạy AI (bỏ qua Frame-Diff Skip & Rate Limit khi test)</span>
+          </label>
         </div>
 
         {modeTab === 'webcam' ? (

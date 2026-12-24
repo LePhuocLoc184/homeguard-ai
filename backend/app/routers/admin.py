@@ -61,6 +61,7 @@ from app.services.auth_service import (
     sha256_hex,
     verify_audit_chain,
 )
+from app.services.cache_service import get_hot_cache
 from app.services.crypto_service import (
     BACKUP_MAGIC,
     decrypt_backup_bytes,
@@ -69,7 +70,7 @@ from app.services.crypto_service import (
 )
 from app.services.escalation_service import dispatch_multichannel_escalation
 from app.services.event_service import decode_cursor, encode_cursor
-from app.services.retention_service import cleanup_old_events
+from app.services.retention_service import cleanup_old_events, cleanup_orphan_storage_files
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -180,6 +181,14 @@ def _get_db_metrics(db: Session) -> dict:
             pg_info["audit_append_only"] = not (bool(can_upd) or bool(can_del))
             pg_size = db.execute(text("SELECT pg_database_size(current_database())")).scalar() or 0
             pg_info["db_size_mb"] = round(float(pg_size) / (1024 * 1024), 2)
+            tbl_rows = db.execute(
+                text(
+                    "SELECT relname, round(pg_total_relation_size(relid)::numeric / (1024*1024), 2) AS mb "
+                    "FROM pg_catalog.pg_statio_user_tables "
+                    "ORDER BY pg_total_relation_size(relid) DESC LIMIT 5"
+                )
+            ).fetchall()
+            pg_info["top_tables"] = [{"table": str(r[0]), "total_mb": float(r[1] or 0)} for r in tbl_rows]
         except Exception:
             pass
         pg_info["table_rows"] = {
@@ -248,12 +257,16 @@ def get_system_health(
     )
     trash_count = db.query(Event).filter(Event.deleted_at.is_not(None)).count()
 
+    all_cams = db.query(Camera).all()
     drifted_cameras = [
         {"id": c.id, "name": c.name, "drift_seconds": c.clock_drift_seconds}
-        for c in db.query(Camera).all()
+        for c in all_cams
         if c.clock_drift_seconds is not None
         and abs(c.clock_drift_seconds) > settings.clock_drift_warn_seconds
     ]
+    total_skipped_static = sum(int(getattr(c, "skipped_static_frames", 0) or 0) for c in all_cams)
+    total_dropped_rl = sum(int(getattr(c, "dropped_rate_limit_count", 0) or 0) for c in all_cams)
+    lat_stats = get_hot_cache().get_ai_latency_stats()
 
     free_pct = round((disk.free / disk.total) * 100, 1) if disk.total else 100.0
     return {
@@ -268,6 +281,11 @@ def get_system_health(
         "thumbnail_count": thumbnail_count,
         "trash_count": trash_count,
         "ai_queue": get_ai_worker_pool().stats(),
+        "ai_latency_p50_ms": lat_stats["p50"],
+        "ai_latency_p95_ms": lat_stats["p95"],
+        "ai_latency_samples": lat_stats["count"],
+        "total_skipped_static_frames": total_skipped_static,
+        "total_dropped_rate_limit": total_dropped_rl,
         "yolo_model": get_ai_pipeline().active_yolo_model or configured_variant,
         "yolo_configured_variant": configured_variant,
         "face_models_ready": get_face_engine().is_ready,
@@ -302,6 +320,30 @@ def trigger_cleanup_now(
     )
     db.commit()
     return {"deleted_events": deleted, "retention_days": days}
+
+
+@router.post("/cleanup-orphans")
+def trigger_orphan_cleanup(
+    request: Request,
+    dry_run: bool = Query(default=True),
+    min_age_hours: int = Query(default=24, ge=0, le=720),
+    admin: User = Depends(require_sudo),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Scan or purge orphan snapshot/thumbnail files unreferenced by DB older than min_age_hours (Admin+Sudo)."""
+    res = cleanup_orphan_storage_files(db, dry_run=dry_run, min_age_hours=min_age_hours)
+    if not dry_run:
+        record_audit(
+            db,
+            action="cleanup_orphans",
+            username=admin.username,
+            role=admin.role,
+            target="storage",
+            ip_address=get_client_ip(request),
+            detail=f"deleted={res['deleted_count']} freed_mb={res['freed_mb']}",
+        )
+        db.commit()
+    return res
 
 
 def _build_raw_backup_zip(include_snapshots: bool) -> bytes:

@@ -26,9 +26,11 @@ import {
   LayoutGrid,
   WifiOff,
   ChevronDown,
+  Briefcase,
+  Siren,
 } from 'lucide-react';
 import { api, setUnauthorizedHandler, setSudoRequiredHandler } from './api/client';
-import { parseServerDate } from './utils/datetime';
+import { formatTimeVN, parseServerDate, remainingMinutesFromUtc } from './utils/datetime';
 import {
   applyThemePreference,
   getStoredThemePreference,
@@ -40,6 +42,7 @@ import CommandCenter from './components/CommandCenter';
 import SudoModal from './components/SudoModal';
 import CommandPalette from './components/CommandPalette';
 import SegmentedControl from './components/ui/SegmentedControl';
+import HoldSosButton from './components/ui/HoldSosButton';
 import Modal from './components/ui/Modal';
 import ToastContainer from './components/ui/Toast';
 import Skeleton from './components/ui/Skeleton';
@@ -75,6 +78,8 @@ const MODE_OPTIONS = [
   { id: 'home', label: 'Ở nhà', icon: Home, dotColor: '#34D399' },
   { id: 'away', label: 'Vắng nhà', icon: Plane, dotColor: '#E95D3A' },
   { id: 'night', label: 'Ngủ đêm', icon: MoonStar, dotColor: '#FACC15' },
+  { id: 'guest', label: 'Có khách', icon: Users, dotColor: '#FBB089' },
+  { id: 'vacation', label: 'Du lịch', icon: Briefcase, dotColor: '#D94E2D' },
 ];
 
 function readSidebarPref() {
@@ -125,6 +130,7 @@ export default function App() {
   const [wallboardOpen, setWallboardOpen] = useState(false);
   const [sudoOpen, setSudoOpen] = useState(false);
   const [sudoUntil, setSudoUntil] = useState(null);
+  const [panicBanner, setPanicBanner] = useState(null);
   const [, setClockTick] = useState(0);
   const sudoResolverRef = useRef(null);
   const accountMenuRef = useRef(null);
@@ -153,13 +159,15 @@ export default function App() {
   }, [requestSudo]);
 
   useEffect(() => {
-    if (!sudoUntil) return undefined;
+    const hasPending = Boolean(status?.pending_house_mode && status?.pending_mode_at);
+    const hasPanic = Boolean(status?.panic_active_until);
+    if (!sudoUntil && !hasPending && !hasPanic) return undefined;
     const t = setInterval(() => {
-      if (Date.now() > sudoUntil) setSudoUntil(null);
+      if (sudoUntil && Date.now() > sudoUntil) setSudoUntil(null);
       setClockTick((n) => n + 1);
     }, 1000);
     return () => clearInterval(t);
-  }, [sudoUntil]);
+  }, [sudoUntil, status?.pending_house_mode, status?.pending_mode_at, status?.panic_active_until]);
 
   // Close account dropdown on outside click
   useEffect(() => {
@@ -308,7 +316,34 @@ export default function App() {
         loadAll();
       });
       es.addEventListener('mode_changed', () => loadAll());
+      es.addEventListener('mode_pending', () => loadAll());
+      es.addEventListener('presence_updated', () => loadAll());
+      es.addEventListener('panic', (e) => {
+        try {
+          const payload = JSON.parse(e.data);
+          setPanicBanner(payload);
+          addToast(
+            'error',
+            `[SOS KHẨN CẤP] Kích hoạt bởi ${payload.triggered_by || 'người dùng'}!`
+          );
+        } catch {
+          // ignore
+        }
+        loadAll();
+      });
       es.addEventListener('camera_updated', () => loadAll());
+      es.addEventListener('tamper_alert', (e) => {
+        try {
+          const payload = JSON.parse(e.data);
+          addToast(
+            'error',
+            `[PHÁ HOẠI] ${payload.camera_name}: ${payload.reason_vi || 'Kiểm tra camera!'}`
+          );
+        } catch {
+          // ignore
+        }
+        loadAll();
+      });
       es.onerror = () => {
         setSseConnected(false);
         es?.close();
@@ -327,19 +362,54 @@ export default function App() {
     };
   }, [authState.authenticated, addToast, loadAll]);
 
-  const handleModeChange = async (mode) => {
+  const handleModeChange = async (mode, opts = {}) => {
     const prevStatus = status;
     setUpdatingMode(true);
-    setStatus((s) => (s ? { ...s, house_mode: mode } : s));
+    if (!opts.delaySeconds) {
+      setStatus((s) => (s ? { ...s, house_mode: mode } : s));
+    }
     try {
-      const updated = await api.setHouseMode(mode);
+      const updated = await api.setHouseMode(mode, opts);
       setStatus(updated);
-      addToast('success', `Đã chuyển chế độ nhà sang ${mode.toUpperCase()}`);
+      if (opts.delaySeconds > 0) {
+        addToast(
+          'info',
+          `Đếm ngược ${opts.delaySeconds}s trước khi chuyển sang ${mode.toUpperCase()}.`
+        );
+      } else {
+        addToast('success', `Đã chuyển chế độ nhà sang ${mode.toUpperCase()}`);
+      }
     } catch (err) {
       setStatus(prevStatus);
       addToast('error', err.message);
     } finally {
       setUpdatingMode(false);
+    }
+  };
+
+  const handleCancelPending = async () => {
+    try {
+      const updated = await api.cancelPendingMode();
+      setStatus(updated);
+      addToast('info', 'Đã hủy đếm ngược chuyển chế độ.');
+    } catch (err) {
+      addToast('error', err.message);
+    }
+  };
+
+  const handleTriggerPanic = async (note = '') => {
+    try {
+      const res = await api.triggerPanic(note);
+      setPanicBanner({
+        triggered_by: res.triggered_by,
+        note,
+        panic_active_until: res.panic_active_until,
+        snapshot_urls: res.snapshot_urls || [],
+      });
+      addToast('error', 'SOS KHẨN CẤP đã được phát qua đa kênh!');
+      await loadAll();
+    } catch (err) {
+      addToast('error', err.message);
     }
   };
 
@@ -504,8 +574,10 @@ export default function App() {
               onChange={handleModeChange}
               disabled={updatingMode}
               compactLabels
-              className="w-[134px] sm:w-[190px] lg:w-[258px]"
+              className="w-[170px] sm:w-[235px] lg:w-[355px]"
             />
+
+            <HoldSosButton compact onTrigger={() => handleTriggerPanic('Topbar SOS')} />
 
             {/* Minimal LIVE SSE dot */}
             <span
@@ -659,6 +731,83 @@ export default function App() {
           </div>
         )}
 
+        {/* Exit Delay & Auto-Revert live strips */}
+        {(() => {
+          const pendDt = parseServerDate(status?.pending_mode_at);
+          const pendSecs =
+            status?.pending_house_mode && pendDt
+              ? Math.max(0, Math.ceil((pendDt.getTime() - Date.now()) / 1000))
+              : 0;
+          const revMins = remainingMinutesFromUtc(status?.revert_at, Date.now());
+          const panicDt = parseServerDate(status?.panic_active_until);
+          const panicActive = panicDt && panicDt.getTime() > Date.now();
+          return (
+            <>
+              {panicActive && (
+                <div className="no-print animate-fade-slide-up flex flex-wrap items-center justify-between gap-2 border-b border-[#D94E2D] bg-[#FEF2F2] px-4 py-2 text-xs text-[#991B1B] dark:bg-[#D94E2D]/20 dark:text-[#FCA5A5]">
+                  <div className="flex items-center gap-2 font-semibold">
+                    <Siren className="h-4 w-4 shrink-0 text-[#D94E2D]" />
+                    <span>
+                      KHẨN CẤP SOS ĐANG BẬT
+                      {panicBanner?.triggered_by ? ` (${panicBanner.triggered_by})` : ''}
+                      {panicBanner?.note ? ` — ${panicBanner.note}` : ''}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {(panicBanner?.snapshot_urls || []).slice(0, 3).map((u, i) => (
+                      <img
+                        key={i}
+                        src={u}
+                        alt="SOS"
+                        className="h-7 w-11 rounded border border-[#D94E2D]/50 object-cover"
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {status?.pending_house_mode && pendSecs > 0 && (
+                <div className="no-print animate-fade-slide-up flex flex-wrap items-center justify-center gap-3 border-b border-[#FACC15]/50 bg-[#FEFCE8] px-4 py-2 text-xs text-[#854D0E] dark:bg-[#FACC15]/10 dark:text-[#FDE047]">
+                  <svg className="h-5 w-5 -rotate-90" viewBox="0 0 24 24">
+                    <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" strokeOpacity="0.25" strokeWidth="2.5" />
+                    <circle
+                      cx="12"
+                      cy="12"
+                      r="9"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.5"
+                      strokeDasharray={56.5}
+                      strokeDashoffset={56.5 * (1 - Math.min(1, pendSecs / 60))}
+                    />
+                  </svg>
+                  <span className="tabular-nums font-medium">
+                    Đang đếm ngược <strong>{pendSecs}s</strong> → tự động chuyển{' '}
+                    <strong>{status.pending_house_mode.toUpperCase()}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleCancelPending}
+                    className="rounded-lg border border-current px-2.5 py-0.5 text-[11px] font-semibold hover:opacity-80"
+                  >
+                    Hủy
+                  </button>
+                </div>
+              )}
+
+              {revMins > 0 && status?.revert_to_mode && (
+                <div className="no-print flex items-center justify-center gap-2 border-b border-line bg-subtle px-4 py-1 text-[11px] text-muted tabular-nums">
+                  <span>
+                    Chế độ tạm thời: tự hoàn nguyên về{' '}
+                    <strong className="text-ink">{status.revert_to_mode.toUpperCase()}</strong> lúc{' '}
+                    {formatTimeVN(status.revert_at)} (còn {revMins} phút)
+                  </span>
+                </div>
+              )}
+            </>
+          );
+        })()}
+
         <main className="mx-auto w-full max-w-[1360px] flex-1 px-4 py-6 sm:px-6 lg:px-8">
           {activeTab !== 'overview' && (
             <h1 className="mb-5 text-2xl font-semibold tracking-[-0.02em] text-ink">
@@ -678,6 +827,8 @@ export default function App() {
                 isAdmin={isAdmin}
                 onRefresh={loadAll}
                 onOpenWallboard={() => setWallboardOpen(true)}
+                onSetModeWithOptions={handleModeChange}
+                onTriggerPanic={handleTriggerPanic}
                 onSystemMaintenance={async (minutes, note) => {
                   try {
                     const updated = await api.setSystemMaintenance(minutes, note);
@@ -931,6 +1082,7 @@ export default function App() {
             cameras={cameras}
             recentEvents={recentEvents}
             sseConnected={sseConnected}
+            onTriggerPanic={handleTriggerPanic}
           />
         )}
       </Suspense>

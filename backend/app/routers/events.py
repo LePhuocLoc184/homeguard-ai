@@ -9,7 +9,7 @@ import uuid
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 import cv2
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -26,6 +26,7 @@ from app.schemas import (
     EventBulkRequest,
     EventListResponse,
     EventResponse,
+    IncidentGroupResponse,
 )
 from app.services import event_service
 from app.services.auth_service import (
@@ -97,6 +98,29 @@ def list_events(
     )
 
 
+@router.get("/incidents", response_model=List[IncidentGroupResponse])
+def list_incident_groups(
+    limit: int = Query(default=20, ge=1, le=50),
+    _user: User = Depends(require_auth),
+    db: Session = Depends(get_db),
+) -> List[IncidentGroupResponse]:
+    """Return correlated multi-camera incidents with chronological VN journey."""
+    return event_service.list_incidents(db=db, limit=limit)
+
+
+@router.post("/incidents/{incident_id}/ack")
+def acknowledge_incident_group(
+    incident_id: str,
+    user: User = Depends(require_auth),
+    db: Session = Depends(get_db),
+) -> dict:
+    affected = event_service.acknowledge_incident(db, incident_id, user.username)
+    if affected == 0:
+        raise HTTPException(status_code=404, detail=f"Incident '{incident_id}' not found")
+    get_hot_cache().invalidate("events")
+    return {"incident_id": incident_id, "acknowledged_count": affected}
+
+
 @router.post("/{event_id}/ack", response_model=EventResponse)
 def acknowledge_event(
     event_id: int,
@@ -112,6 +136,7 @@ def acknowledge_event(
     db.add(event)
     db.commit()
     db.refresh(event)
+    get_hot_cache().invalidate("events")
     return event_service.to_event_response(event)
 
 
@@ -328,6 +353,7 @@ def bulk_update_events(
             ip_address=get_client_ip(request),
         )
     db.commit()
+    get_hot_cache().invalidate("events")
     return {"action": payload.action, "affected": affected}
 
 

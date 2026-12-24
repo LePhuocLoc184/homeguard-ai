@@ -4,17 +4,22 @@ import os
 import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any, Dict, List
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from app.ai_pipeline.face_recognizer import get_face_engine
 from app.config import get_settings
 from app.database import get_avg_query_latency_ms, get_db
-from app.models import Camera, SystemState, User
+from app.models import Camera, Event, MemberPresence, SystemState, User
 from app.schemas import (
     HouseMode,
     MaintenanceRequest,
+    MemberPresenceResponse,
+    ModeProfilesUpdate,
+    PanicRequest,
     SystemModeUpdate,
     SystemSettingsUpdate,
     SystemStatusResponse,
@@ -27,10 +32,15 @@ from app.services.auth_service import (
     record_audit,
     require_admin,
     require_auth,
+    require_sudo,
     resolve_user_and_session,
+    sign_media_url,
 )
+from app.services.cache_service import get_hot_cache
+from app.services.camera_service import to_storage_url
 from app.services.crypto_service import decrypt_secret, encrypt_secret, is_encryption_ready
-from app.services.escalation_service import resolve_webhook_url
+from app.services.escalation_service import dispatch_multichannel_escalation, resolve_webhook_url
+from app.services.rule_engine import DEFAULT_MODE_PROFILES, get_effective_mode_profiles
 from app.services.security_utils import validate_outbound_url
 from app.services.sse_service import get_sse_hub
 from app.services.telegram_bot import get_telegram_service
@@ -115,6 +125,17 @@ def _build_status(db: Session) -> SystemStatusResponse:
         house_mode=HouseMode(state.house_mode),
         updated_at=state.updated_at,
         updated_by=state.updated_by,
+        pending_house_mode=HouseMode(state.pending_house_mode)
+        if state.pending_house_mode
+        else None,
+        pending_mode_at=state.pending_mode_at,
+        revert_to_mode=HouseMode(state.revert_to_mode) if state.revert_to_mode else None,
+        revert_at=state.revert_at,
+        panic_active_until=state.panic_active_until,
+        presence_auto_switch=bool(state.presence_auto_switch),
+        night_watch_enabled=bool(state.night_watch_enabled),
+        night_watch_time=state.night_watch_time or "23:00",
+        mode_profiles=get_effective_mode_profiles(state),
         total_cameras=total_cameras,
         active_cameras=active_cameras,
         offline_cameras=offline_cameras,
@@ -165,9 +186,23 @@ def get_system_status(
     request: Request,
     _user: User = Depends(require_auth),
     db: Session = Depends(get_db),
-) -> SystemStatusResponse:
+):
     enforce_ip_allowlist(request)
-    return _build_status(db)
+    cache = get_hot_cache()
+    cached = cache.get_micro_cache("status", ttl_s=8.0)
+    if cached is not None:
+        etag, payload = cached
+    else:
+        status_obj = _build_status(db)
+        payload = status_obj.model_dump(mode="json")
+        etag = cache.set_micro_cache("status", payload)
+
+    if request.headers.get("if-none-match") == etag:
+        return Response(
+            status_code=status.HTTP_304_NOT_MODIFIED,
+            headers={"ETag": etag, "Cache-Control": "no-cache"},
+        )
+    return JSONResponse(content=payload, headers={"ETag": etag, "Cache-Control": "no-cache"})
 
 
 @router.put("/mode", response_model=SystemStatusResponse)
@@ -179,23 +214,244 @@ def set_house_mode(
 ) -> SystemStatusResponse:
     enforce_ip_allowlist(request)
     state = _get_or_create_state(db)
+    now = datetime.now(timezone.utc)
     old_mode = state.house_mode
-    state.house_mode = payload.house_mode.value
-    state.updated_by = user.username
+
+    if payload.delay_seconds > 0:
+        state.pending_house_mode = payload.house_mode.value
+        state.pending_mode_at = now + timedelta(seconds=payload.delay_seconds)
+        state.pending_mode_by = user.username
+        if payload.revert_after_minutes > 0:
+            state.revert_to_mode = (
+                payload.revert_to_mode.value if payload.revert_to_mode else old_mode
+            )
+            state.revert_at = (
+                state.pending_mode_at + timedelta(minutes=payload.revert_after_minutes)
+            )
+        detail = f"pending {payload.house_mode.value} in {payload.delay_seconds}s"
+    else:
+        state.house_mode = payload.house_mode.value
+        state.pending_house_mode = None
+        state.pending_mode_at = None
+        state.pending_mode_by = None
+        state.updated_by = user.username
+        if payload.revert_after_minutes > 0:
+            state.revert_to_mode = (
+                payload.revert_to_mode.value if payload.revert_to_mode else "home"
+            )
+            state.revert_at = now + timedelta(minutes=payload.revert_after_minutes)
+        else:
+            state.revert_to_mode = None
+            state.revert_at = None
+        detail = f"{old_mode} -> {state.house_mode}" + (
+            f" (revert to {state.revert_to_mode} in {payload.revert_after_minutes}m)"
+            if payload.revert_after_minutes > 0
+            else ""
+        )
+
     record_audit(
         db,
         action="change_house_mode",
         username=user.username,
         role=user.role,
-        target=state.house_mode,
+        target=payload.house_mode.value,
         ip_address=get_client_ip(request),
-        detail=f"{old_mode} -> {state.house_mode}",
+        detail=detail,
     )
     db.commit()
+    get_hot_cache().invalidate("state")
+
+    if payload.delay_seconds > 0:
+        get_sse_hub().publish_threadsafe(
+            "mode_pending",
+            {
+                "pending_house_mode": state.pending_house_mode,
+                "pending_mode_at": state.pending_mode_at.isoformat() if state.pending_mode_at else None,
+                "updated_by": user.username,
+            },
+        )
+    else:
+        get_sse_hub().publish_threadsafe(
+            "mode_changed", {"house_mode": state.house_mode, "updated_by": user.username}
+        )
+    return _build_status(db)
+
+
+@router.post("/mode/cancel-pending", response_model=SystemStatusResponse)
+def cancel_pending_house_mode(
+    request: Request,
+    user: User = Depends(require_auth),
+    db: Session = Depends(get_db),
+) -> SystemStatusResponse:
+    enforce_ip_allowlist(request)
+    state = _get_or_create_state(db)
+    cancelled = state.pending_house_mode
+    state.pending_house_mode = None
+    state.pending_mode_at = None
+    state.pending_mode_by = None
+    state.revert_to_mode = None
+    state.revert_at = None
+    record_audit(
+        db,
+        action="cancel_pending_mode",
+        username=user.username,
+        role=user.role,
+        target=str(cancelled or "none"),
+        ip_address=get_client_ip(request),
+    )
+    db.commit()
+    get_hot_cache().invalidate("state")
     get_sse_hub().publish_threadsafe(
-        "mode_changed", {"house_mode": state.house_mode, "updated_by": user.username}
+        "mode_pending", {"pending_house_mode": None, "pending_mode_at": None}
     )
     return _build_status(db)
+
+
+@router.put("/mode-profiles", response_model=SystemStatusResponse)
+def update_mode_profiles(
+    payload: ModeProfilesUpdate,
+    request: Request,
+    admin: User = Depends(require_sudo),
+    db: Session = Depends(get_db),
+) -> SystemStatusResponse:
+    """Update per-mode rule profile overrides (Admin + Sudo)."""
+    import json
+
+    state = _get_or_create_state(db)
+    valid_modes = set(DEFAULT_MODE_PROFILES.keys())
+    clean: Dict[str, Any] = {}
+    for k, prof in payload.profiles.items():
+        if k in valid_modes:
+            clean[k] = prof.model_dump()
+    state.mode_profiles_json = json.dumps(clean)
+    record_audit(
+        db,
+        action="update_mode_profiles",
+        username=admin.username,
+        role=admin.role,
+        target="mode_profiles",
+        ip_address=get_client_ip(request),
+        detail=", ".join(sorted(clean.keys())),
+    )
+    db.commit()
+    get_hot_cache().invalidate("state")
+    return _build_status(db)
+
+
+@router.post("/mode-profiles/reset", response_model=SystemStatusResponse)
+def reset_mode_profiles(
+    request: Request,
+    admin: User = Depends(require_sudo),
+    db: Session = Depends(get_db),
+) -> SystemStatusResponse:
+    state = _get_or_create_state(db)
+    state.mode_profiles_json = "{}"
+    record_audit(
+        db,
+        action="reset_mode_profiles",
+        username=admin.username,
+        role=admin.role,
+        target="mode_profiles",
+        ip_address=get_client_ip(request),
+    )
+    db.commit()
+    get_hot_cache().invalidate("state")
+    return _build_status(db)
+
+
+@router.post("/panic")
+def trigger_panic_sos(
+    payload: PanicRequest,
+    request: Request,
+    user: User = Depends(require_auth),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Trigger immediate SOS / Panic alarm with cooldown, multi-channel notify & latest 5 signed snapshots."""
+    enforce_ip_allowlist(request)
+    settings = get_settings()
+    state = _get_or_create_state(db)
+    now = datetime.now(timezone.utc)
+
+    if state.last_panic_at is not None:
+        lp = (
+            state.last_panic_at.replace(tzinfo=timezone.utc)
+            if state.last_panic_at.tzinfo is None
+            else state.last_panic_at
+        )
+        elapsed = (now - lp).total_seconds()
+        cd = max(5, settings.panic_cooldown_seconds)
+        if elapsed < cd:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"SOS vừa được kích hoạt. Vui lòng đợi {int(cd - elapsed)}s trước khi bấm lại.",
+            )
+
+    state.last_panic_at = now
+    state.panic_active_until = now + timedelta(minutes=10)
+    latest_evs = (
+        db.query(Event)
+        .filter(Event.deleted_at.is_(None))
+        .order_by(Event.created_at.desc())
+        .limit(5)
+        .all()
+    )
+    snap_urls: List[str] = []
+    for ev in latest_evs:
+        url = sign_media_url(to_storage_url(ev.annotated_image_path or ev.raw_image_path))
+        if url:
+            snap_urls.append(url)
+
+    note_clean = payload.note.strip()
+    msg = (
+        f"🆘 [KHẨN CẤP SOS / PANIC] {user.username} vừa kích hoạt báo động khẩn cấp!\n"
+        f"• Chế độ nhà: {state.house_mode.upper()}\n"
+        + (f"• Ghi chú: {note_clean}\n" if note_clean else "")
+        + f"• Ảnh gần nhất đính kèm: {len(snap_urls)} ảnh."
+    )
+    dispatch_res = dispatch_multichannel_escalation(
+        state=state,
+        subject=f"[SOS KHẨN CẤP] HomeGuard AI — Kích hoạt bởi {user.username}",
+        message=msg,
+    )
+
+    record_audit(
+        db,
+        action="panic_sos",
+        username=user.username,
+        role=user.role,
+        target="panic",
+        ip_address=get_client_ip(request),
+        detail=note_clean or "manual SOS button",
+    )
+    db.commit()
+    get_hot_cache().invalidate("state")
+
+    get_sse_hub().publish_threadsafe(
+        "panic",
+        {
+            "triggered_by": user.username,
+            "note": note_clean,
+            "timestamp": now.isoformat(),
+            "panic_active_until": state.panic_active_until.isoformat(),
+            "snapshot_urls": snap_urls,
+        },
+    )
+    return {
+        "status": "panic_triggered",
+        "triggered_by": user.username,
+        "panic_active_until": state.panic_active_until.isoformat(),
+        "snapshot_urls": snap_urls,
+        "channels": dispatch_res,
+    }
+
+
+@router.get("/presence", response_model=List[MemberPresenceResponse])
+def list_member_presences(
+    _user: User = Depends(require_auth),
+    db: Session = Depends(get_db),
+) -> List[MemberPresenceResponse]:
+    rows = db.query(MemberPresence).order_by(MemberPresence.display_name.asc()).all()
+    return [MemberPresenceResponse.model_validate(r) for r in rows]
 
 
 @router.post("/maintenance", response_model=SystemStatusResponse)
@@ -233,6 +489,7 @@ def set_system_maintenance(
         detail=detail,
     )
     db.commit()
+    get_hot_cache().invalidate("state")
     get_telegram_service().send_text_sync(tg_msg)
     get_sse_hub().publish_threadsafe("mode_changed", {"house_mode": state.house_mode})
     return _build_status(db)
@@ -289,4 +546,5 @@ def update_system_settings(
         detail=", ".join(changed),
     )
     db.commit()
+    get_hot_cache().invalidate("state")
     return _build_status(db)

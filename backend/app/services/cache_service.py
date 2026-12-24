@@ -1,10 +1,12 @@
 """Thread-safe TTL + write-invalidated cache for hot runtime config & NumPy SFace matrix (Phase 6)."""
 
+import hashlib
 import json
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Deque, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -26,6 +28,21 @@ class CachedFaceIndex:
     built_at: float
 
 
+class CameraRuntimeState:
+    """Per-camera ephemeral CV state in RAM (frame-diff, tamper streaks, tripwire centroids, latency)."""
+
+    def __init__(self) -> None:
+        self.last_thumb_gray: Optional[np.ndarray] = None
+        self.last_ingest_mono: float = 0.0
+        self.tamper_occluded_streak: int = 0
+        self.tamper_blur_streak: int = 0
+        self.ref_edge_map: Optional[np.ndarray] = None
+        self.ref_edge_path: str = ""
+        self.prev_centroids: List[Tuple[float, float]] = []
+        self.prev_centroids_mono: float = 0.0
+        self.ai_latencies_ms: List[float] = []
+
+
 class HotCache:
     """In-memory hot cache with instant invalidation on mutations."""
 
@@ -36,17 +53,73 @@ class HotCache:
         self._face_version: int = 0
         self._cameras_meta: Optional[Tuple[float, List[Dict[str, Any]]]] = None
         self._state_meta: Optional[Tuple[float, Dict[str, Any]]] = None
+        self._camera_runtime: Dict[str, CameraRuntimeState] = {}
+        self._heatmap_cache: Dict[Tuple[str, int], Tuple[float, Dict[str, Any]]] = {}
+        self._micro_cache: Dict[str, Tuple[float, str, Dict[str, Any]]] = {}
+        self._global_ai_latencies: Deque[float] = deque(maxlen=200)
+
+    def record_ai_latency(self, ms: float) -> None:
+        with self._lock:
+            self._global_ai_latencies.append(float(ms))
+
+    def get_ai_latency_stats(self) -> Dict[str, Any]:
+        with self._lock:
+            vals = sorted(self._global_ai_latencies)
+        n = len(vals)
+        if n == 0:
+            return {"p50": 0.0, "p95": 0.0, "count": 0}
+        p50 = vals[int((n - 1) * 0.50)]
+        p95 = vals[int((n - 1) * 0.95)]
+        return {"p50": round(p50, 1), "p95": round(p95, 1), "count": n}
+
+    def get_micro_cache(self, key: str, ttl_s: float = 10.0) -> Optional[Tuple[str, Dict[str, Any]]]:
+        now = time.monotonic()
+        with self._lock:
+            entry = self._micro_cache.get(key)
+            if entry and (now - entry[0]) < ttl_s:
+                return entry[1], entry[2]
+            return None
+
+    def set_micro_cache(self, key: str, payload: Dict[str, Any]) -> str:
+        raw = json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
+        etag = f'W/"{hashlib.sha256(raw).hexdigest()[:16]}"'
+        with self._lock:
+            self._micro_cache[key] = (time.monotonic(), etag, payload)
+        return etag
+
+    def get_camera_runtime(self, camera_id: str) -> CameraRuntimeState:
+        with self._lock:
+            st = self._camera_runtime.get(camera_id)
+            if st is None:
+                st = CameraRuntimeState()
+                self._camera_runtime[camera_id] = st
+            return st
+
+    def get_heatmap(self, camera_id: str, days: int, ttl_s: float = 300.0) -> Optional[Dict[str, Any]]:
+        now = time.monotonic()
+        with self._lock:
+            entry = self._heatmap_cache.get((camera_id, days))
+            if entry and (now - entry[0]) < ttl_s:
+                return entry[1]
+            return None
+
+    def set_heatmap(self, camera_id: str, days: int, data: Dict[str, Any]) -> None:
+        with self._lock:
+            self._heatmap_cache[(camera_id, days)] = (time.monotonic(), data)
 
     def invalidate(self, *scopes: str) -> None:
         with self._lock:
-            targets = set(scopes) if scopes else {"faces", "cameras", "state"}
+            targets = set(scopes) if scopes else {"faces", "cameras", "state", "events"}
             if "faces" in targets:
                 self._face_index = None
                 self._face_version += 1
             if "cameras" in targets:
                 self._cameras_meta = None
+                self._heatmap_cache.clear()
             if "state" in targets:
                 self._state_meta = None
+            if targets & {"faces", "cameras", "state", "events"}:
+                self._micro_cache.clear()
 
     def get_face_index(self, db) -> CachedFaceIndex:
         from app.models import KnownFace

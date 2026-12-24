@@ -1,12 +1,18 @@
 """Background auto-retention job to prune expired records & permanently empty soft-deleted trash (Phase 6)."""
 
 import asyncio
+import json
 import logging
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Set
+
+from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import db_session
-from app.models import Event
+from app.models import Camera, Event, FaceEmbedding
+from app.services.camera_service import storage_url_to_path
 from app.services.event_service import unlink_event_files
 
 logger = logging.getLogger(__name__)
@@ -54,6 +60,116 @@ def cleanup_old_events(retention_days: int) -> int:
             settings.trash_retention_days,
         )
     return deleted_count
+
+
+def cleanup_orphan_storage_files(
+    db: Session, dry_run: bool = True, min_age_hours: int = 24
+) -> dict:
+    """Scan storage_dir for files unreferenced by events/cameras/faces older than min_age_hours."""
+    settings = get_settings()
+    storage_root = settings.storage_dir.resolve()
+    if not storage_root.exists():
+        return {
+            "dry_run": dry_run,
+            "min_age_hours": min_age_hours,
+            "scanned_files": 0,
+            "orphan_count": 0,
+            "orphan_bytes": 0,
+            "deleted_count": 0,
+            "freed_mb": 0.0,
+            "sample_paths": [],
+        }
+
+    referenced: Set[Path] = set()
+
+    def _add_ref(p_str: str | None) -> None:
+        if not p_str:
+            return
+        p = storage_url_to_path(p_str)
+        if p is None:
+            cand = Path(p_str)
+            p = cand if cand.is_absolute() else (storage_root.parent / cand)
+        try:
+            referenced.add(p.resolve())
+        except OSError:
+            pass
+
+    for raw_p, ann_p, th_p, veh_p, burst_raw in db.query(
+        Event.raw_image_path,
+        Event.annotated_image_path,
+        Event.thumbnail_path,
+        Event.vehicle_crop_path,
+        Event.burst_frames_json,
+    ).all():
+        _add_ref(raw_p)
+        _add_ref(ann_p)
+        _add_ref(th_p)
+        _add_ref(veh_p)
+        try:
+            for fr in json.loads(burst_raw or "[]"):
+                if isinstance(fr, dict):
+                    _add_ref(fr.get("raw_image_url"))
+                    _add_ref(fr.get("annotated_image_url"))
+                    _add_ref(fr.get("thumbnail_url"))
+        except (ValueError, TypeError):
+            pass
+
+    for snap_p, ref_p in db.query(
+        Camera.last_snapshot_path, Camera.tamper_reference_path
+    ).all():
+        _add_ref(snap_p)
+        _add_ref(ref_p)
+
+    for (sample_p,) in db.query(FaceEmbedding.sample_image_path).all():
+        _add_ref(sample_p)
+
+    cutoff_ts = datetime.now(timezone.utc).timestamp() - max(0, min_age_hours) * 3600.0
+    scanned_files = 0
+    orphan_paths: list[Path] = []
+    orphan_bytes = 0
+
+    for item in storage_root.rglob("*"):
+        if not item.is_file():
+            continue
+        scanned_files += 1
+        try:
+            resolved = item.resolve()
+            if resolved in referenced:
+                continue
+            st = resolved.stat()
+            if min_age_hours > 0 and st.st_mtime > cutoff_ts:
+                continue
+            orphan_paths.append(resolved)
+            orphan_bytes += st.st_size
+        except OSError:
+            continue
+
+    deleted_count = 0
+    if not dry_run:
+        for op in orphan_paths:
+            try:
+                op.unlink(missing_ok=True)
+                deleted_count += 1
+            except OSError:
+                continue
+
+    sample_paths = []
+    for op in orphan_paths[:20]:
+        try:
+            sample_paths.append(op.relative_to(storage_root).as_posix())
+        except ValueError:
+            sample_paths.append(op.name)
+
+    return {
+        "dry_run": dry_run,
+        "min_age_hours": min_age_hours,
+        "scanned_files": scanned_files,
+        "orphan_count": len(orphan_paths),
+        "orphan_bytes": orphan_bytes,
+        "deleted_count": deleted_count,
+        "freed_mb": round(orphan_bytes / (1024 * 1024), 2),
+        "sample_paths": sample_paths,
+    }
 
 
 async def retention_worker(stop_event: asyncio.Event) -> None:

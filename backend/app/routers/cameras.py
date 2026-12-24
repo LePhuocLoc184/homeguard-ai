@@ -10,6 +10,8 @@ from app.database import get_db
 from app.models import User
 from app.schemas import (
     CameraCreate,
+    CameraDiagnosticsResponse,
+    CameraHeatmapResponse,
     CameraResponse,
     CameraUpdate,
     MaintenanceRequest,
@@ -317,3 +319,63 @@ def delete_camera(
     )
     camera_service.delete_camera(db, camera)
     get_sse_hub().publish_threadsafe("camera_updated", {"camera_id": camera_id, "deleted": True})
+
+
+@router.post("/{camera_id}/set-reference", response_model=CameraResponse)
+def set_camera_reference(
+    camera_id: str,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> CameraResponse:
+    """Calibrate latest snapshot as baseline reference frame & sharpness for Tamper Detection."""
+    camera = camera_service.get_camera(db, camera_id)
+    if camera is None:
+        raise HTTPException(status_code=404, detail=f"Camera '{camera_id}' not found")
+    try:
+        updated = camera_service.set_camera_reference_frame(db, camera)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    record_audit(
+        db,
+        action="set_camera_reference",
+        username=admin.username,
+        role=admin.role,
+        target=camera_id,
+        ip_address=get_client_ip(request),
+        detail=f"baseline_sharpness={updated.tamper_baseline_sharpness}",
+    )
+    db.commit()
+    _u, sess = resolve_user_and_session(request, db)
+    sudo_on, _ = is_sudo_active(sess)
+    return camera_service.to_camera_response(
+        updated, include_secrets=True, secrets_unlocked=sudo_on
+    )
+
+
+@router.get("/{camera_id}/diagnostics", response_model=CameraDiagnosticsResponse)
+def get_camera_diagnostics(
+    camera_id: str,
+    _user: User = Depends(require_auth),
+    db: Session = Depends(get_db),
+) -> CameraDiagnosticsResponse:
+    """Return runtime health, frame-diff skips, rate-limit drops, sharpness & 7d FP diagnostics."""
+    camera = camera_service.get_camera(db, camera_id)
+    if camera is None:
+        raise HTTPException(status_code=404, detail=f"Camera '{camera_id}' not found")
+    return camera_service.get_camera_diagnostics(db, camera)
+
+
+@router.get("/{camera_id}/heatmap", response_model=CameraHeatmapResponse)
+def get_camera_heatmap(
+    camera_id: str,
+    days: int = Query(default=7, ge=1, le=90),
+    _user: User = Depends(require_auth),
+    db: Session = Depends(get_db),
+) -> CameraHeatmapResponse:
+    """Return normalized 32x18 detection heatmap grid over the past N days (cached 5m)."""
+    camera = camera_service.get_camera(db, camera_id)
+    if camera is None:
+        raise HTTPException(status_code=404, detail=f"Camera '{camera_id}' not found")
+    return camera_service.compute_camera_heatmap(db, camera, days=days)

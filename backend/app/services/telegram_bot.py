@@ -73,6 +73,8 @@ class TelegramBotService:
             "/home - Chuyển chế độ Ở nhà (tắt báo động)\n"
             "/away - Chuyển chế độ Vắng nhà\n"
             "/night - Chuyển chế độ Ngủ đêm\n"
+            "/guest - Chuyển chế độ Có khách (hạ báo cổng xuống YELLOW)\n"
+            "/vacation - Chuyển chế độ Vắng nhà dài ngày (giám sát tối đa)\n"
             "/check - Gửi ảnh chụp gần nhất của các camera\n"
             "/digest - Xem báo cáo tổng hợp trong ngày ngay\n"
             "/help - Hiển thị hướng dẫn này\n\n"
@@ -178,6 +180,12 @@ class TelegramBotService:
 
     async def _cmd_night(self, update: Update, _context: ContextTypes.DEFAULT_TYPE) -> None:
         await self._set_mode(update, "night")
+
+    async def _cmd_guest(self, update: Update, _context: ContextTypes.DEFAULT_TYPE) -> None:
+        await self._set_mode(update, "guest")
+
+    async def _cmd_vacation(self, update: Update, _context: ContextTypes.DEFAULT_TYPE) -> None:
+        await self._set_mode(update, "vacation")
 
     async def _cmd_check(self, update: Update, _context: ContextTypes.DEFAULT_TYPE) -> None:
         if not self._is_authorized(update) or update.message is None:
@@ -359,17 +367,58 @@ class TelegramBotService:
                 )
             return
 
-        if action == "setmode" and len(parts) >= 2 and parts[1] in {"home", "away", "night"}:
+        if action == "setmode" and len(parts) >= 2 and parts[1] in {"home", "away", "night", "guest", "vacation"}:
             target_mode = parts[1]
             with db_session() as db:
                 state = db.query(SystemState).filter(SystemState.id == 1).first()
                 if state is not None:
                     state.house_mode = target_mode
+                    state.pending_house_mode = None
+                    state.pending_mode_at = None
                     state.updated_by = f"telegram:{user_id}"
+            from app.services.cache_service import get_hot_cache
+            from app.services.sse_service import get_sse_hub
+
+            get_hot_cache().invalidate("state")
+            get_sse_hub().publish_threadsafe(
+                "mode_changed", {"house_mode": target_mode, "updated_by": f"telegram:{user_id}"}
+            )
             await query.answer(f"Đã chuyển chế độ sang {target_mode.upper()}")
             if query.message and query.message.text:
                 await query.edit_message_text(
                     text=f"Đã xác nhận: chuyển chế độ nhà sang {target_mode.upper()}.",
+                    reply_markup=None,
+                )
+            return
+
+        if action == "nw_night":
+            with db_session() as db:
+                state = db.query(SystemState).filter(SystemState.id == 1).first()
+                if state is not None:
+                    state.house_mode = "night"
+                    state.pending_house_mode = None
+                    state.pending_mode_at = None
+                    state.updated_by = f"telegram:{user_id}"
+            from app.services.cache_service import get_hot_cache
+            from app.services.sse_service import get_sse_hub
+
+            get_hot_cache().invalidate("state")
+            get_sse_hub().publish_threadsafe(
+                "mode_changed", {"house_mode": "night", "updated_by": f"telegram:{user_id}"}
+            )
+            await query.answer("Đã bật chế độ Ngủ đêm (NIGHT)!")
+            if query.message and query.message.text:
+                await query.edit_message_text(
+                    text=f"{query.message.text}\n\n🌙 Đã bật chế độ NGỦ ĐÊM lúc {self._fmt_local(now)}.",
+                    reply_markup=None,
+                )
+            return
+
+        if action == "nw_skip":
+            await query.answer("Đã bỏ qua nhắc nhở tối nay.")
+            if query.message and query.message.text:
+                await query.edit_message_text(
+                    text=f"{query.message.text}\n\n👌 Đã giữ nguyên chế độ HOME tối nay.",
                     reply_markup=None,
                 )
             return
@@ -398,6 +447,8 @@ class TelegramBotService:
             app.add_handler(CommandHandler("home", self._cmd_home))
             app.add_handler(CommandHandler("away", self._cmd_away))
             app.add_handler(CommandHandler("night", self._cmd_night))
+            app.add_handler(CommandHandler("guest", self._cmd_guest))
+            app.add_handler(CommandHandler("vacation", self._cmd_vacation))
             app.add_handler(CommandHandler("check", self._cmd_check))
             app.add_handler(CommandHandler("digest", self._cmd_digest))
             app.add_handler(CallbackQueryHandler(self._handle_callback))
@@ -460,6 +511,43 @@ class TelegramBotService:
             return bool(future.result(timeout=10))
         except Exception as exc:
             logger.error("Failed delivering Telegram text: %s", exc)
+            return False
+
+    def send_night_watch_prompt_sync(self, hhmm: str) -> bool:
+        msg = (
+            f"🌙 [NIGHT-WATCH CHECK {hhmm}] Nhà vẫn đang ở chế độ Ở NHÀ (HOME).\n"
+            "Bạn có muốn chuyển sang chế độ NGỦ ĐÊM (NIGHT) để giám sát sân/cổng không?"
+        )
+        if self._loop is None or not self._started or self._app is None:
+            logger.info("[CONSOLE NIGHT-WATCH] %s", msg.replace("\n", " | "))
+            return False
+
+        chat_ids = self._settings.allowed_chat_id_list
+        if not chat_ids:
+            return False
+        keyboard = InlineKeyboardMarkup(
+            [
+                [
+                    InlineKeyboardButton("🌙 Bật Ban đêm", callback_data="nw_night"),
+                    InlineKeyboardButton("Bỏ qua hôm nay", callback_data="nw_skip"),
+                ]
+            ]
+        )
+
+        async def _dispatch() -> bool:
+            ok = False
+            for cid in chat_ids:
+                try:
+                    await self._app.bot.send_message(chat_id=cid, text=msg, reply_markup=keyboard)
+                    ok = True
+                except Exception as exc:
+                    logger.error("Failed Night-Watch message to %s: %s", cid, exc)
+            return ok
+
+        future = asyncio.run_coroutine_threadsafe(_dispatch(), self._loop)
+        try:
+            return bool(future.result(timeout=10))
+        except Exception:
             return False
 
     async def send_alert(

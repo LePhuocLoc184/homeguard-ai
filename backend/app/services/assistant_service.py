@@ -57,6 +57,10 @@ class AssistantService:
             return "home"
         if any(p in norm_q for p in ("ngu dem", "di ngu", "che do night", "ban dem")):
             return "night"
+        if any(p in norm_q for p in ("co khach", "che do guest", "tiep khach")):
+            return "guest"
+        if any(p in norm_q for p in ("du lich", "vang dai ngay", "che do vacation", "di xa")):
+            return "vacation"
         if any(p in norm_q for p in ("di vang", "vang nha", "ra ngoai", "che do away")):
             return "away"
         return None
@@ -232,9 +236,13 @@ class AssistantService:
         # 1. Mode change intent (NEVER silently disable security; require confirmation)
         target_mode = self._detect_mode_intent(norm_q)
         if target_mode is not None:
-            mode_vi = {"home": "Ở NHÀ (tắt báo động)", "night": "NGỦ ĐÊM", "away": "VẮNG NHÀ"}.get(
-                target_mode, target_mode.upper()
-            )
+            mode_vi = {
+                "home": "Ở NHÀ (tắt báo động)",
+                "night": "NGỦ ĐÊM",
+                "away": "VẮNG NHÀ",
+                "guest": "CÓ KHÁCH",
+                "vacation": "VẮNG DÀI NGÀY",
+            }.get(target_mode, target_mode.upper())
             return AssistantReply(
                 answer_vi=(
                     f"Tôi hiểu bạn muốn chuyển chế độ nhà sang **{mode_vi}**. "

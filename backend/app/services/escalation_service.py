@@ -15,6 +15,7 @@ from app.config import get_settings
 from app.database import db_session
 from app.models import Event, SystemState
 from app.services.crypto_service import decrypt_secret
+from app.services.rule_engine import get_mode_profile
 from app.services.security_utils import validate_outbound_url
 from app.services.telegram_bot import get_telegram_service
 
@@ -93,11 +94,13 @@ def check_escalations_once() -> int:
 
     with db_session() as db:
         state = db.query(SystemState).filter(SystemState.id == 1).first()
-        delay_mins = (
+        active_profile = get_mode_profile(state, state.house_mode if state else "away")
+        base_delay = (
             state.escalation_delay_minutes
             if state and state.escalation_delay_minutes
             else settings.escalation_delay_minutes
         )
+        delay_mins = int(active_profile.get("escalation_delay_minutes") or base_delay)
         cutoff = now - timedelta(minutes=max(1, delay_mins))
         recent_floor = now - timedelta(hours=2)
 

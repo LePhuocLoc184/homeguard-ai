@@ -297,6 +297,37 @@ class SystemState(Base):
     )
     maintenance_note: Mapped[str] = mapped_column(String(200), nullable=False, default="")
 
+    # Phase 7 Wave 3: Mode Profiles, Exit Delay, Auto-Revert, Panic SOS, Presence & Night-Watch
+    mode_profiles_json: Mapped[str] = mapped_column(JsonbText, default="{}", nullable=False)
+    pending_house_mode: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    pending_mode_at: Mapped[Optional[datetime]] = mapped_column(
+        UtcDateTime(), nullable=True
+    )
+    pending_mode_by: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    revert_to_mode: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    revert_at: Mapped[Optional[datetime]] = mapped_column(UtcDateTime(), nullable=True)
+    last_panic_at: Mapped[Optional[datetime]] = mapped_column(
+        UtcDateTime(), nullable=True
+    )
+    panic_active_until: Mapped[Optional[datetime]] = mapped_column(
+        UtcDateTime(), nullable=True
+    )
+    presence_auto_switch: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True
+    )
+    night_watch_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    night_watch_time: Mapped[str] = mapped_column(
+        String(8), nullable=False, default="23:00"
+    )
+    last_night_watch_date: Mapped[Optional[str]] = mapped_column(
+        String(16), nullable=True
+    )
+    last_vacation_morning_date: Mapped[Optional[str]] = mapped_column(
+        String(16), nullable=True
+    )
+
     updated_at: Mapped[datetime] = mapped_column(
         UtcDateTime(), default=utcnow, onupdate=utcnow, nullable=False
     )
@@ -363,6 +394,31 @@ class Camera(Base):
         UtcDateTime(), nullable=True
     )
     last_person_seen_at: Mapped[Optional[datetime]] = mapped_column(
+        UtcDateTime(), nullable=True
+    )
+
+    # Wave 2: CPU Frame-Diff Skip, Storm Protection, Tamper Detection, Grouping, Schedule & Stateful Package
+    frame_diff_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    frame_diff_threshold: Mapped[float] = mapped_column(Float, default=0.8, nullable=False)
+    skipped_static_frames: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"), default=0, nullable=False
+    )
+    min_ingest_interval_ms: Mapped[int] = mapped_column(Integer, default=300, nullable=False)
+    dropped_rate_limit_count: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"), default=0, nullable=False
+    )
+    tamper_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    tamper_baseline_sharpness: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    tamper_reference_path: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    last_tamper_alert_at: Mapped[Optional[datetime]] = mapped_column(
+        UtcDateTime(), nullable=True
+    )
+    group_name: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    alert_override_note: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+    camera_schedule_json: Mapped[str] = mapped_column(JsonbText, default="[]", nullable=False)
+    package_state: Mapped[str] = mapped_column(String(24), default="none", nullable=False)
+    package_since_at: Mapped[Optional[datetime]] = mapped_column(
         UtcDateTime(), nullable=True
     )
 
@@ -452,6 +508,9 @@ class Event(Base):
     plate_hint: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     loitering_detected: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     package_detected: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    crossed_in: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    crossed_out: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    incident_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
     escalated_at: Mapped[Optional[datetime]] = mapped_column(
         UtcDateTime(), nullable=True
     )
@@ -534,6 +593,22 @@ class HouseModeSchedule(Base):
     created_at: Mapped[datetime] = mapped_column(
         UtcDateTime(), default=utcnow, nullable=False
     )
+    updated_at: Mapped[datetime] = mapped_column(
+        UtcDateTime(), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class MemberPresence(Base):
+    """Household member home/away presence updated via webhook for multi-member automation."""
+
+    __tablename__ = "member_presences"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    member_key: Mapped[str] = mapped_column(
+        String(64), unique=True, nullable=False, index=True
+    )
+    display_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    is_home: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         UtcDateTime(), default=utcnow, onupdate=utcnow, nullable=False
     )

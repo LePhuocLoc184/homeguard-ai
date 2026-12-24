@@ -10,6 +10,7 @@ import json
 import logging
 import re
 import shutil
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -22,12 +23,27 @@ from sqlalchemy.orm import Session
 
 from app.ai_pipeline import get_ai_pipeline
 from app.ai_pipeline.interfaces import PipelineContext
+from app.ai_pipeline.tamper_detector import (
+    TamperResult,
+    compute_edge_signature,
+    compute_tiny_gray,
+    detect_tamper,
+    evaluate_frame_diff,
+)
 from app.ai_pipeline.vision_llm import get_vision_llm_service
 from app.config import get_settings
 from app.database import db_session
 from app.models import Camera, Event, SystemState
-from app.services.camera_service import parse_tracked_classes, to_storage_url
-from app.services.rule_engine import evaluate_alert
+from app.services.cache_service import get_hot_cache
+from app.services.camera_service import (
+    parse_tracked_classes,
+    to_storage_url,
+)
+from app.services.rule_engine import (
+    evaluate_alert,
+    evaluate_camera_schedule,
+    get_mode_profile,
+)
 from app.services.sse_service import get_sse_hub
 from app.services.telegram_bot import get_telegram_service
 
@@ -142,6 +158,7 @@ def process_snapshot_bytes(
     image_bytes: bytes,
     original_filename: str,
     source: str = "http",
+    force_analyze: bool = False,
 ) -> Tuple[str, str, Optional[Event]]:
     safe_name = _sanitize_filename(original_filename)
     _validate_extension(safe_name)
@@ -164,6 +181,7 @@ def process_snapshot_bytes(
         source=source,
         now=now,
         drift_seconds=drift_sec,
+        force_analyze=force_analyze,
     )
 
 
@@ -212,6 +230,7 @@ def _execute_pipeline(
     source: str,
     now: datetime,
     drift_seconds: Optional[int] = None,
+    force_analyze: bool = False,
 ) -> Tuple[str, str, Optional[Event]]:
     camera = db.query(Camera).filter(Camera.id == camera_id).first()
     if camera is None:
@@ -239,6 +258,29 @@ def _execute_pipeline(
         )
         return "skipped", f"Camera '{camera.name}' is disabled", None
 
+    cache = get_hot_cache()
+    runtime = cache.get_camera_runtime(camera.id)
+    now_mono = time.monotonic()
+
+    # Wave 2: Per-camera ingest storm rate limit
+    if (
+        not force_analyze
+        and camera.min_ingest_interval_ms
+        and camera.min_ingest_interval_ms > 0
+        and runtime.last_ingest_mono > 0
+        and (now_mono - runtime.last_ingest_mono) * 1000.0 < float(camera.min_ingest_interval_ms)
+    ):
+        camera.dropped_rate_limit_count = (camera.dropped_rate_limit_count or 0) + 1
+        db.add(camera)
+        db.commit()
+        raw_path.unlink(missing_ok=True)
+        return (
+            "rate_limited",
+            f"Bỏ qua ảnh gửi quá nhanh (<{camera.min_ingest_interval_ms}ms)",
+            None,
+        )
+    runtime.last_ingest_mono = now_mono
+
     settings = get_settings()
     state = db.query(SystemState).filter(SystemState.id == 1).first()
     if state is None:
@@ -257,16 +299,100 @@ def _execute_pipeline(
     except (ValueError, TypeError):
         roi_polygons = []
 
+    img_bgr = cv2.imread(str(raw_path))
+    if img_bgr is None or img_bgr.size == 0:
+        raw_path.unlink(missing_ok=True)
+        raise ValueError(f"Unable to decode snapshot image: {raw_path.name}")
+
+    gray_small = compute_tiny_gray(img_bgr)
+
+    # Wave 2: Camera Tamper Detection BEFORE static frame-diff skip
+    tamper_res = TamperResult()
+    if camera.tamper_enabled:
+        ref_path_str = camera.tamper_reference_path or ""
+        if ref_path_str:
+            if runtime.ref_edge_map is None or runtime.ref_edge_path != ref_path_str:
+                ref_p = Path(ref_path_str)
+                if ref_p.is_file():
+                    ref_bgr = cv2.imread(str(ref_p))
+                    if ref_bgr is not None and ref_bgr.size > 0:
+                        runtime.ref_edge_map = compute_edge_signature(compute_tiny_gray(ref_bgr))
+                        runtime.ref_edge_path = ref_path_str
+        else:
+            runtime.ref_edge_map = None
+            runtime.ref_edge_path = ""
+
+        tamper_res = detect_tamper(
+            image_bgr=img_bgr,
+            gray_small=gray_small,
+            baseline_sharpness=camera.tamper_baseline_sharpness,
+            ref_edge_map=runtime.ref_edge_map,
+            occluded_streak=runtime.tamper_occluded_streak,
+            blur_streak=runtime.tamper_blur_streak,
+        )
+        runtime.tamper_occluded_streak = tamper_res.occluded_streak
+        runtime.tamper_blur_streak = tamper_res.blur_streak
+    else:
+        runtime.tamper_occluded_streak = 0
+        runtime.tamper_blur_streak = 0
+
+    # Wave 2: Static Scene Frame-Diff Skip (bypassed on force_analyze or active tamper alert)
+    if (
+        camera.frame_diff_enabled
+        and not force_analyze
+        and not tamper_res.flags
+        and runtime.last_thumb_gray is not None
+    ):
+        is_static, diff_pct = evaluate_frame_diff(
+            prev_gray=runtime.last_thumb_gray,
+            curr_gray=gray_small,
+            roi_polygons=roi_polygons,
+            threshold_pct=float(camera.frame_diff_threshold or 0.8),
+        )
+        if is_static:
+            camera.skipped_static_frames = (camera.skipped_static_frames or 0) + 1
+            db.add(camera)
+            db.commit()
+            raw_path.unlink(missing_ok=True)
+            return (
+                "skipped_static",
+                f"Khung hình tĩnh (thay đổi {diff_pct:.2f}% < {camera.frame_diff_threshold}%)",
+                None,
+            )
+
+    runtime.last_thumb_gray = gray_small
+
+    # Wave 2: Per-camera time schedule overrides (VN +07:00)
+    sched_match = evaluate_camera_schedule(
+        camera.camera_schedule_json, now, settings.timezone
+    )
+    effective_conf = (
+        float(sched_match.conf_override)
+        if (sched_match.rule_name and sched_match.conf_override is not None)
+        else camera.confidence_threshold
+    )
+    effective_fall_enabled = (
+        bool(sched_match.fall_override)
+        if (sched_match.rule_name and sched_match.fall_override is not None)
+        else bool(camera.fall_detection_enabled)
+    )
+
     annotated_dir = settings.snapshots_dir / camera_id / "annotated"
     annotated_path = annotated_dir / f"{raw_path.stem}.jpg"
     thumb_dir = settings.snapshots_dir / camera_id / "thumb"
     thumb_placeholder = thumb_dir / f"{raw_path.stem}.webp"
 
+    prev_centroids = (
+        list(runtime.prev_centroids)
+        if (runtime.prev_centroids and (time.monotonic() - runtime.prev_centroids_mono) <= 15.0)
+        else []
+    )
+
     context = PipelineContext(
         camera_id=camera.id,
         camera_name=camera.name,
         house_mode=house_mode,
-        confidence_threshold=camera.confidence_threshold,
+        confidence_threshold=effective_conf,
         raw_image_path=raw_path,
         annotated_image_path=annotated_path,
         thumbnail_path=thumb_placeholder,
@@ -280,18 +406,60 @@ def _execute_pipeline(
         yolo_model_variant=state.yolo_model_variant or settings.yolo_model_variant,
         tracked_classes=parse_tracked_classes(camera.tracked_classes_json),
         package_watch_enabled=bool(camera.package_watch_enabled),
+        prev_centroids=prev_centroids,
     )
 
+    t0 = time.perf_counter()
     try:
         result = get_ai_pipeline().run(context)
     except ValueError as exc:
         raw_path.unlink(missing_ok=True)
         logger.warning("Corrupted snapshot from %s: %s", camera_id, exc)
         raise
+    finally:
+        ai_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+        runtime.ai_latencies_ms.append(ai_ms)
+        if len(runtime.ai_latencies_ms) > 50:
+            runtime.ai_latencies_ms = runtime.ai_latencies_ms[-50:]
+        cache.record_ai_latency(ai_ms)
 
-    # Phase 5: Dwell-Time / Loitering tracking
+    runtime.prev_centroids = list(result.curr_centroids)
+    runtime.prev_centroids_mono = time.monotonic()
+
+    # Wave 2: Stateful Package Watch transitions
+    package_missing_alert = False
+    package_transition_note = ""
+    has_green_face = result.alert_override == "GREEN" or any(
+        mf.get("trust_level") == "GREEN" for mf in result.matched_faces
+    )
+    if camera.package_watch_enabled:
+        if result.package_detected:
+            if camera.package_state in (None, "", "none", "picked_up", "missing_alert"):
+                camera.package_state = "present"
+                camera.package_since_at = now
+                package_transition_note = "Phát hiện kiện hàng mới trước cửa"
+        else:
+            if camera.package_state == "present" and camera.package_since_at is not None:
+                held_sec = (now - _ensure_utc(camera.package_since_at)).total_seconds()
+                if held_sec >= 10.0:
+                    if has_green_face:
+                        camera.package_state = "picked_up"
+                        package_transition_note = "Người nhà đã nhận kiện hàng"
+                    else:
+                        camera.package_state = "missing_alert"
+                        package_missing_alert = True
+                        package_transition_note = (
+                            "CẢNH BÁO: Kiện hàng biến mất nhưng không khớp người nhà!"
+                        )
+
+    # Phase 5 + Wave 3: Dwell-Time / Loitering tracking with Mode Profile
+    mode_profile = get_mode_profile(state, house_mode)
     loitering_detected = False
-    loiter_thresh = state.loitering_threshold_seconds or settings.loitering_threshold_seconds
+    loiter_thresh = int(
+        mode_profile.get("loitering_threshold_seconds")
+        or state.loitering_threshold_seconds
+        or settings.loitering_threshold_seconds
+    )
     if result.person_count > 0:
         if (
             camera.last_person_seen_at is not None
@@ -300,7 +468,7 @@ def _execute_pipeline(
             start_dt = _ensure_utc(camera.last_person_seen_start_at or camera.last_person_seen_at)
             camera.last_person_seen_start_at = start_dt
             dwell_sec = (now - start_dt).total_seconds()
-            if house_mode in {"away", "night"} and dwell_sec >= loiter_thresh:
+            if house_mode in {"away", "night", "vacation"} and dwell_sec >= loiter_thresh:
                 loitering_detected = True
         else:
             camera.last_person_seen_start_at = now
@@ -316,11 +484,60 @@ def _execute_pipeline(
         notify_on_green=result.notify_on_green,
         system_maintenance_until=state.maintenance_until,
         system_maintenance_note=state.maintenance_note or "",
+        mode_profile=mode_profile,
     )
 
     if loitering_detected and alert_level != "GREEN":
         alert_level = "RED"
         reason = f"Cảnh báo lảng vảng > {loiter_thresh}s tại {camera.name}"
+
+    if sched_match.rule_name and sched_match.notify_level_min:
+        if sched_match.notify_level_min == "NONE":
+            should_notify = False
+            reason = f"{reason}; Lịch riêng ({sched_match.rule_name}) tắt thông báo"
+        elif (
+            sched_match.notify_level_min in LEVEL_PRIORITY
+            and LEVEL_PRIORITY.get(alert_level, 1) < LEVEL_PRIORITY[sched_match.notify_level_min]
+        ):
+            should_notify = False
+            reason = f"{reason}; Lịch riêng ({sched_match.rule_name}) chỉ báo từ mức {sched_match.notify_level_min}"
+
+    snoozed = (
+        camera.snoozed_until is not None
+        and now < _ensure_utc(camera.snoozed_until)
+    )
+    maint_active = (
+        (camera.maintenance_until is not None and now < _ensure_utc(camera.maintenance_until))
+        or (state.maintenance_until is not None and now < _ensure_utc(state.maintenance_until))
+    )
+
+    if package_missing_alert:
+        alert_level = "RED"
+        reason = package_transition_note
+        if not snoozed and not maint_active:
+            should_notify = True
+
+    if tamper_res.flags:
+        alert_level = "RED"
+        reason = f"{tamper_res.reason_vi}; {reason}" if reason else tamper_res.reason_vi
+        tamper_cd_sec = max(camera.cooldown_seconds, 0)
+        tamper_cd_ok = (
+            camera.last_tamper_alert_at is None
+            or (now - _ensure_utc(camera.last_tamper_alert_at)).total_seconds() >= tamper_cd_sec
+        )
+        tamper_notify_allowed = bool(mode_profile.get("tamper_alert_enabled", True))
+        if tamper_notify_allowed and not snoozed and not maint_active and tamper_cd_ok:
+            should_notify = True
+            camera.last_tamper_alert_at = now
+        get_sse_hub().publish_threadsafe(
+            "tamper_alert",
+            {
+                "camera_id": camera.id,
+                "camera_name": camera.name,
+                "flags": tamper_res.flags,
+                "reason_vi": tamper_res.reason_vi,
+            },
+        )
 
     # Burst Grouping check
     burst_cutoff = now - timedelta(seconds=max(settings.burst_window_seconds, 0))
@@ -348,10 +565,16 @@ def _execute_pipeline(
     vision_analysis = None
     event_fall_hit = False
     is_fall_alert = False
+    profile_vision_on = bool(mode_profile.get("vision_enabled", True))
     should_call_vision = result.person_count > 0 and (
-        camera.fall_detection_enabled
-        or alert_level == "RED"
-        or (alert_level == "YELLOW" and state.vision_enable_on_yellow)
+        effective_fall_enabled
+        or (
+            profile_vision_on
+            and (
+                alert_level == "RED"
+                or (alert_level == "YELLOW" and state.vision_enable_on_yellow)
+            )
+        )
     )
 
     extra_frames = None
@@ -361,7 +584,7 @@ def _execute_pipeline(
         if first_raw.is_file() and first_raw != raw_path:
             extra_frames = [first_raw, raw_path]
         if recent_burst_event.ai_description and "[Multi-Frame]" not in (recent_burst_event.notes or ""):
-            if camera.fall_detection_enabled or alert_level == "RED":
+            if effective_fall_enabled or alert_level == "RED":
                 bypass_vision_cd = True
             else:
                 should_call_vision = False
@@ -382,23 +605,18 @@ def _execute_pipeline(
             bypass_cooldown=bypass_vision_cd,
         )
 
+    fall_min_conf = float(
+        mode_profile.get("fall_min_confidence") or settings.fall_alert_min_confidence
+    )
     if (
         vision_analysis is not None
-        and camera.fall_detection_enabled
+        and effective_fall_enabled
         and vision_analysis.fall_detected
-        and vision_analysis.fall_confidence >= settings.fall_alert_min_confidence
+        and vision_analysis.fall_confidence >= fall_min_conf
     ):
         event_fall_hit = True
         alert_level = "RED"
         reason = f"CẢNH BÁO NGHI VẤN TÉ NGÃ ({vision_analysis.fall_confidence:.0%})"
-        snoozed = (
-            camera.snoozed_until is not None
-            and now < _ensure_utc(camera.snoozed_until)
-        )
-        maint_active = (
-            (camera.maintenance_until is not None and now < _ensure_utc(camera.maintenance_until))
-            or (state.maintenance_until is not None and now < _ensure_utc(state.maintenance_until))
-        )
         fall_cd_ok = (
             camera.last_fall_alert_at is None
             or (now - _ensure_utc(camera.last_fall_alert_at)).total_seconds() >= settings.fall_cooldown_seconds
@@ -409,6 +627,10 @@ def _execute_pipeline(
             camera.last_fall_alert_at = now
 
     notes_parts = [reason] + result.notes
+    if package_transition_note and package_transition_note != reason:
+        notes_parts.append(package_transition_note)
+    if camera.alert_override_note:
+        notes_parts.append(f"[{camera.alert_override_note}]")
     if extra_frames and vision_analysis:
         notes_parts.append("[Multi-Frame]")
     notes = "; ".join(part for part in notes_parts if part)
@@ -417,7 +639,7 @@ def _execute_pipeline(
     camera.last_snapshot_path = str(annotated_path)
 
     # Package Watch friendly notification (even when person is non-threatening)
-    if result.package_detected and recent_burst_event is None:
+    if result.package_detected and recent_burst_event is None and not package_missing_alert:
         get_telegram_service().send_text_sync(
             f"📦 [PACKAGE WATCH] Có khả năng giao hàng / mang kiện hàng trước '{camera.name}'."
         )
@@ -497,6 +719,23 @@ def _execute_pipeline(
             recent_burst_event.loitering_detected = True
         if result.package_detected:
             recent_burst_event.package_detected = True
+        if result.crossed_in > 0:
+            recent_burst_event.crossed_in = (recent_burst_event.crossed_in or 0) + result.crossed_in
+        if result.crossed_out > 0:
+            recent_burst_event.crossed_out = (recent_burst_event.crossed_out or 0) + result.crossed_out
+        if tamper_res.flags or package_missing_alert:
+            try:
+                existing_flags = json.loads(recent_burst_event.suspicious_flags_json or "[]")
+            except (ValueError, TypeError):
+                existing_flags = []
+            for f_item in tamper_res.flags:
+                if f_item not in existing_flags:
+                    existing_flags.append(f_item)
+            if package_missing_alert and "package_missing" not in existing_flags:
+                existing_flags.append("package_missing")
+            recent_burst_event.suspicious_flags_json = json.dumps(existing_flags)
+            if tamper_res.flags or package_missing_alert:
+                recent_burst_event.alert_level = "RED"
         if event_fall_hit and not recent_burst_event.fall_detected:
             recent_burst_event.fall_detected = True
             recent_burst_event.fall_confidence = vision_analysis.fall_confidence if vision_analysis else None
@@ -506,6 +745,12 @@ def _execute_pipeline(
         db.add(recent_burst_event)
         db.commit()
         db.refresh(recent_burst_event)
+        cache.invalidate("events")
+
+        if tamper_res.flags and should_notify:
+            get_telegram_service().send_text_sync(
+                f"🚨 [TAMPER] Camera '{camera.name}': {tamper_res.reason_vi}"
+            )
 
         get_sse_hub().publish_threadsafe(
             "new_event",
@@ -518,14 +763,42 @@ def _execute_pipeline(
                 "burst_count": len(frames),
                 "fall_detected": recent_burst_event.fall_detected,
                 "loitering_detected": recent_burst_event.loitering_detected,
+                "crossed_in": recent_burst_event.crossed_in,
+                "crossed_out": recent_burst_event.crossed_out,
+                "package_state": camera.package_state,
+                "incident_id": recent_burst_event.incident_id,
             },
         )
         return "processed", f"Gom vào sự kiện #{recent_burst_event.id} (Burst {len(frames)} ảnh)", recent_burst_event
+
+    # Wave 3: Multi-camera Incident Correlation across window
+    incident_id: Optional[str] = None
+    if alert_level in {"YELLOW", "RED"} or event_fall_hit or bool(tamper_res.flags):
+        inc_cutoff = now - timedelta(minutes=max(1, settings.incident_window_minutes))
+        prev_inc_ev = (
+            db.query(Event.incident_id)
+            .filter(
+                Event.deleted_at.is_(None),
+                Event.incident_id.is_not(None),
+                Event.created_at >= inc_cutoff,
+            )
+            .order_by(Event.created_at.desc(), Event.id.desc())
+            .first()
+        )
+        if prev_inc_ev and prev_inc_ev[0]:
+            incident_id = prev_inc_ev[0]
+        else:
+            incident_id = f"inc_{now.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
 
     # New standalone event
     suspicious_flags = list(vision_analysis.suspicious_flags) if vision_analysis else []
     if loitering_detected and "loitering_near_entry" not in suspicious_flags:
         suspicious_flags.append("loitering_near_entry")
+    for f_item in tamper_res.flags:
+        if f_item not in suspicious_flags:
+            suspicious_flags.append(f_item)
+    if package_missing_alert and "package_missing" not in suspicious_flags:
+        suspicious_flags.append("package_missing")
 
     event = Event(
         camera_id=camera.id,
@@ -555,6 +828,9 @@ def _execute_pipeline(
         plate_hint=vision_analysis.plate_hint if vision_analysis else None,
         loitering_detected=loitering_detected,
         package_detected=result.package_detected,
+        crossed_in=result.crossed_in,
+        crossed_out=result.crossed_out,
+        incident_id=incident_id,
         source=source,
         notes=notes,
     )
@@ -584,6 +860,7 @@ def _execute_pipeline(
 
     db.commit()
     db.refresh(event)
+    cache.invalidate("events")
 
     get_sse_hub().publish_threadsafe(
         "new_event",
@@ -596,6 +873,10 @@ def _execute_pipeline(
             "fall_detected": event.fall_detected,
             "loitering_detected": event.loitering_detected,
             "package_detected": event.package_detected,
+            "crossed_in": event.crossed_in,
+            "crossed_out": event.crossed_out,
+            "package_state": camera.package_state,
+            "incident_id": event.incident_id,
             "suspicious_flags": suspicious_flags,
         },
     )

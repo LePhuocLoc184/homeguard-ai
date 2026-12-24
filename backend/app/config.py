@@ -123,6 +123,8 @@ class Settings(BaseSettings):
     clock_drift_warn_seconds: int = 120
     low_disk_warn_percent: int = 15
     trash_retention_days: int = 7
+    incident_window_minutes: int = 5
+    panic_cooldown_seconds: int = 60
 
     # Multi-channel Escalation
     webhook_escalation_url: str = ""

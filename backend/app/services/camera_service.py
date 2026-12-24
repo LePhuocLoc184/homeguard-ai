@@ -3,17 +3,35 @@
 import json
 import re
 import secrets
+import shutil
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
+import cv2
 from sqlalchemy.orm import Session
 
+from app.ai_pipeline.tamper_detector import (
+    compute_edge_signature,
+    compute_sharpness,
+    compute_tiny_gray,
+)
 from app.config import PROJECT_ROOT, get_settings
-from app.models import Camera
-from app.schemas import CameraCreate, CameraResponse, CameraUpdate, ConnectionInfo, ROIPolygon
+from app.models import Camera, Event
+from app.schemas import (
+    CameraCreate,
+    CameraDiagnosticsResponse,
+    CameraHeatmapResponse,
+    CameraResponse,
+    CameraScheduleRule,
+    CameraUpdate,
+    ConnectionInfo,
+    ROIPolygon,
+)
 from app.services.auth_service import sign_media_url
 from app.services.cache_service import get_hot_cache
 from app.services.crypto_service import decrypt_secret, encrypt_secret
+from app.services.rule_engine import evaluate_camera_schedule
 
 
 def _slugify(value: str) -> str:
@@ -93,14 +111,28 @@ def parse_tracked_classes(raw_json: Optional[str]) -> List[str]:
         return ["person"]
 
 
+def parse_camera_schedule(raw_json: Optional[str]) -> List[CameraScheduleRule]:
+    if not raw_json:
+        return []
+    try:
+        items = json.loads(raw_json)
+        return [CameraScheduleRule(**item) for item in items] if isinstance(items, list) else []
+    except (ValueError, TypeError):
+        return []
+
+
 def to_camera_response(
     camera: Camera, include_secrets: bool = True, secrets_unlocked: bool = False
 ) -> CameraResponse:
     snap_url = sign_media_url(to_storage_url(camera.last_snapshot_path))
+    has_ref = bool(camera.tamper_reference_path and Path(camera.tamper_reference_path).is_file())
     return CameraResponse(
         id=camera.id,
         name=camera.name,
         location=camera.location,
+        group_name=camera.group_name or "",
+        sort_order=int(camera.sort_order or 0),
+        alert_override_note=camera.alert_override_note or "",
         ftp_username=camera.ftp_username if include_secrets else None,
         ftp_password=(
             decrypt_secret(camera.ftp_password)
@@ -116,7 +148,18 @@ def to_camera_response(
         auto_enhance_low_light=bool(camera.auto_enhance_low_light),
         tracked_classes=parse_tracked_classes(camera.tracked_classes_json),
         package_watch_enabled=bool(camera.package_watch_enabled),
+        frame_diff_enabled=bool(camera.frame_diff_enabled),
+        frame_diff_threshold=float(camera.frame_diff_threshold or 0.8),
+        min_ingest_interval_ms=int(camera.min_ingest_interval_ms or 300),
+        tamper_enabled=bool(camera.tamper_enabled),
+        tamper_baseline_sharpness=camera.tamper_baseline_sharpness,
+        has_reference_frame=has_ref,
+        skipped_static_frames=int(camera.skipped_static_frames or 0),
+        dropped_rate_limit_count=int(camera.dropped_rate_limit_count or 0),
+        package_state=camera.package_state or "none",
+        package_since_at=camera.package_since_at,
         roi_polygons=parse_roi_polygons(camera.roi_polygons_json),
+        camera_schedule=parse_camera_schedule(camera.camera_schedule_json),
         clock_drift_seconds=camera.clock_drift_seconds,
         last_seen_at=camera.last_seen_at,
         is_offline=camera.is_offline,
@@ -137,7 +180,7 @@ def to_camera_response(
 
 
 def list_cameras(db: Session) -> List[Camera]:
-    return db.query(Camera).order_by(Camera.created_at.asc()).all()
+    return db.query(Camera).order_by(Camera.sort_order.asc(), Camera.created_at.asc()).all()
 
 
 def get_camera(db: Session, camera_id: str) -> Optional[Camera]:
@@ -163,6 +206,9 @@ def create_camera(db: Session, payload: CameraCreate) -> Camera:
         id=camera_id,
         name=payload.name,
         location=payload.location,
+        group_name=payload.group_name.strip(),
+        sort_order=payload.sort_order,
+        alert_override_note=payload.alert_override_note.strip(),
         ftp_username=ftp_username,
         ftp_password=encrypt_secret(raw_pw),
         ingest_token=encrypt_secret(raw_tok),
@@ -175,6 +221,13 @@ def create_camera(db: Session, payload: CameraCreate) -> Camera:
         auto_enhance_low_light=payload.auto_enhance_low_light,
         tracked_classes_json=json.dumps(payload.tracked_classes or ["person"]),
         package_watch_enabled=payload.package_watch_enabled,
+        frame_diff_enabled=payload.frame_diff_enabled,
+        frame_diff_threshold=payload.frame_diff_threshold,
+        min_ingest_interval_ms=payload.min_ingest_interval_ms,
+        tamper_enabled=payload.tamper_enabled,
+        camera_schedule_json=json.dumps(
+            [r.model_dump(mode="json") for r in (payload.camera_schedule or [])]
+        ),
     )
     db.add(camera)
     db.commit()
@@ -191,6 +244,17 @@ def update_camera(db: Session, camera: Camera, payload: CameraUpdate) -> Camera:
         update_data["ftp_password"] = encrypt_secret(update_data["ftp_password"])
     if "tracked_classes" in update_data and update_data["tracked_classes"] is not None:
         camera.tracked_classes_json = json.dumps(update_data.pop("tracked_classes"))
+    if "camera_schedule" in update_data and update_data["camera_schedule"] is not None:
+        camera.camera_schedule_json = json.dumps(
+            [
+                r.model_dump(mode="json") if hasattr(r, "model_dump") else r
+                for r in update_data.pop("camera_schedule")
+            ]
+        )
+    if "group_name" in update_data and update_data["group_name"] is not None:
+        update_data["group_name"] = str(update_data["group_name"]).strip()
+    if "alert_override_note" in update_data and update_data["alert_override_note"] is not None:
+        update_data["alert_override_note"] = str(update_data["alert_override_note"]).strip()
     for field, value in update_data.items():
         setattr(camera, field, value)
     db.add(camera)
@@ -226,3 +290,172 @@ def delete_camera(db: Session, camera: Camera) -> None:
     db.delete(camera)
     db.commit()
     get_hot_cache().invalidate("cameras")
+
+
+def set_camera_reference_frame(db: Session, camera: Camera) -> Camera:
+    """Calibrate baseline sharpness & edge map from the camera's latest raw/annotated snapshot."""
+    latest_ev = (
+        db.query(Event)
+        .filter(Event.camera_id == camera.id, Event.deleted_at.is_(None))
+        .order_by(Event.created_at.desc())
+        .first()
+    )
+    src_path: Optional[Path] = None
+    if latest_ev and latest_ev.raw_image_path and Path(latest_ev.raw_image_path).is_file():
+        src_path = Path(latest_ev.raw_image_path)
+    elif camera.last_snapshot_path and Path(camera.last_snapshot_path).is_file():
+        src_path = Path(camera.last_snapshot_path)
+
+    if src_path is None:
+        raise ValueError("Camera chưa có ảnh chụp gần nhất để đặt làm góc chuẩn.")
+
+    img = cv2.imread(str(src_path))
+    if img is None or img.size == 0:
+        raise ValueError("Không đọc được ảnh gần nhất của camera.")
+
+    settings = get_settings()
+    ref_dir = settings.storage_dir / "references"
+    ref_dir.mkdir(parents=True, exist_ok=True)
+    ref_path = ref_dir / f"{camera.id}_ref.jpg"
+    shutil.copy2(src_path, ref_path)
+
+    sharpness = compute_sharpness(img)
+    gray_small = compute_tiny_gray(img)
+    edge_sig = compute_edge_signature(gray_small)
+
+    camera.tamper_reference_path = str(ref_path)
+    camera.tamper_baseline_sharpness = sharpness
+    db.add(camera)
+    db.commit()
+    db.refresh(camera)
+
+    rt = get_hot_cache().get_camera_runtime(camera.id)
+    rt.ref_edge_map = edge_sig
+    rt.ref_edge_path = str(ref_path)
+    rt.tamper_occluded_streak = 0
+    rt.tamper_blur_streak = 0
+    get_hot_cache().invalidate("cameras")
+    return camera
+
+
+def get_camera_diagnostics(db: Session, camera: Camera) -> CameraDiagnosticsResponse:
+    settings = get_settings()
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=7)
+    events = (
+        db.query(Event.is_false_positive)
+        .filter(
+            Event.camera_id == camera.id,
+            Event.deleted_at.is_(None),
+            Event.created_at >= cutoff,
+        )
+        .all()
+    )
+    total_7d = len(events)
+    fp_7d = sum(1 for (fp,) in events if fp)
+    fp_rate = round((fp_7d / total_7d) * 100.0, 1) if total_7d > 0 else 0.0
+
+    sched = evaluate_camera_schedule(camera.camera_schedule_json, now, settings.timezone)
+    rt = get_hot_cache().get_camera_runtime(camera.id)
+    avg_lat = (
+        round(sum(rt.ai_latencies_ms) / len(rt.ai_latencies_ms), 1)
+        if rt.ai_latencies_ms
+        else 0.0
+    )
+    has_ref = bool(camera.tamper_reference_path and Path(camera.tamper_reference_path).is_file())
+    return CameraDiagnosticsResponse(
+        camera_id=camera.id,
+        camera_name=camera.name,
+        last_seen_at=camera.last_seen_at,
+        skipped_static_frames=int(camera.skipped_static_frames or 0),
+        dropped_rate_limit_count=int(camera.dropped_rate_limit_count or 0),
+        tamper_baseline_sharpness=camera.tamper_baseline_sharpness,
+        has_reference_frame=has_ref,
+        total_events_7d=total_7d,
+        false_positive_rate_7d=fp_rate,
+        active_schedule_rule=sched.rule_name,
+        avg_ai_latency_ms=avg_lat,
+        package_state=camera.package_state or "none",
+        package_since_at=camera.package_since_at,
+    )
+
+
+def compute_camera_heatmap(db: Session, camera: Camera, days: int = 7) -> CameraHeatmapResponse:
+    cols, rows = 32, 18
+    cache = get_hot_cache()
+    cached = cache.get_heatmap(camera.id, days, ttl_s=300.0)
+    if cached is not None:
+        return CameraHeatmapResponse(**cached)
+
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    ev_rows = (
+        db.query(Event.detections_json, Event.raw_image_path)
+        .filter(
+            Event.camera_id == camera.id,
+            Event.deleted_at.is_(None),
+            Event.is_false_positive.is_(False),
+            Event.created_at >= cutoff,
+        )
+        .order_by(Event.created_at.desc())
+        .limit(1500)
+        .all()
+    )
+
+    grid: List[List[int]] = [[0] * cols for _ in range(rows)]
+    total_points = 0
+    img_size_cache: Dict[str, tuple[int, int]] = {}
+
+    for det_raw, raw_path in ev_rows:
+        try:
+            dets = json.loads(det_raw or "[]")
+        except (ValueError, TypeError):
+            continue
+        if not dets:
+            continue
+
+        # Infer frame dimensions safely once per unique path or fallback to 1280x720/640x480
+        w, h = 1280, 720
+        if raw_path and raw_path in img_size_cache:
+            w, h = img_size_cache[raw_path]
+        elif raw_path and Path(raw_path).is_file():
+            try:
+                from PIL import Image
+                with Image.open(raw_path) as im:
+                    w, h = im.size
+                img_size_cache[raw_path] = (w, h)
+            except Exception:
+                pass
+        else:
+            # Estimate min bounds from max coordinates when raw file was purged
+            max_x = max((float(d.get("bbox", [0, 0, 0, 0])[2]) for d in dets if len(d.get("bbox", [])) == 4), default=640.0)
+            max_y = max((float(d.get("bbox", [0, 0, 0, 0])[3]) for d in dets if len(d.get("bbox", [])) == 4), default=480.0)
+            w = 1280 if max_x > 640 else 640
+            h = 720 if max_y > 480 else 480
+
+        for d in dets:
+            bbox = d.get("bbox")
+            if not isinstance(bbox, list) or len(bbox) != 4:
+                continue
+            cx = max(0.0, min(0.999, ((float(bbox[0]) + float(bbox[2])) * 0.5) / max(w, 1)))
+            cy = max(0.0, min(0.999, ((float(bbox[1]) + float(bbox[3])) * 0.5) / max(h, 1)))
+            col = min(cols - 1, int(cx * cols))
+            row = min(rows - 1, int(cy * rows))
+            grid[row][col] += 1
+            total_points += 1
+
+    max_cell = max((val for r in grid for val in r), default=0)
+    norm_grid: List[List[float]] = [
+        [round(val / max_cell, 3) if max_cell > 0 else 0.0 for val in r]
+        for r in grid
+    ]
+
+    payload = {
+        "camera_id": camera.id,
+        "days": days,
+        "cols": cols,
+        "rows": rows,
+        "total_points": total_points,
+        "grid": norm_grid,
+    }
+    cache.set_heatmap(camera.id, days, payload)
+    return CameraHeatmapResponse(**payload)

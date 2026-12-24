@@ -30,6 +30,8 @@ export default function CommandPalette({
       { id: 'home', label: 'Đổi chế độ: Ở nhà (home)' },
       { id: 'away', label: 'Đổi chế độ: Vắng nhà (away)' },
       { id: 'night', label: 'Đổi chế độ: Ngủ đêm (night)' },
+      { id: 'guest', label: 'Đổi chế độ: Có khách (guest)' },
+      { id: 'vacation', label: 'Đổi chế độ: Vắng dài ngày (vacation)' },
     ].forEach((m) =>
       items.push({
         id: `mode-${m.id}`,

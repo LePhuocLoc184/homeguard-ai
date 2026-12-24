@@ -115,6 +115,23 @@ class AIPipeline:
         highest_zone_prio: str | None = None
         notify_on_green = False
         best_face_quality = 0.0
+        crossed_in = 0
+        crossed_out = 0
+        ih, iw = working_img.shape[:2]
+        curr_centroids = [
+            (
+                ((d.bbox[0] + d.bbox[2]) * 0.5) / max(iw, 1),
+                ((d.bbox[1] + d.bbox[3]) * 0.5) / max(ih, 1),
+            )
+            for d in detections
+            if d.label in {"person", "car", "motorcycle", "bicycle", "truck"}
+        ]
+        for d in detections:
+            tw_dir = d.metadata.get("tripwire_cross")
+            if tw_dir == "in":
+                crossed_in += 1
+            elif tw_dir == "out":
+                crossed_out += 1
 
         for det in person_dets:
             z_prio = det.metadata.get("zone_priority")
@@ -161,6 +178,9 @@ class AIPipeline:
             package_detected=package_detected,
             best_face_quality=best_face_quality,
             vehicle_boxes=vehicle_boxes,
+            crossed_in=crossed_in,
+            crossed_out=crossed_out,
+            curr_centroids=curr_centroids,
         )
 
 

@@ -4,24 +4,38 @@ from datetime import datetime, timedelta, timezone
 from typing import Dict
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request, Response, status
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import get_db
 from app.models import Camera, Event, User
 from app.services.auth_service import require_auth
+from app.services.cache_service import get_hot_cache
 
 router = APIRouter(prefix="/api/analytics", tags=["analytics"])
 
 
 @router.get("/summary")
 def get_analytics_summary(
+    request: Request,
     days: int = Query(default=7, ge=1, le=90),
     _user: User = Depends(require_auth),
     db: Session = Depends(get_db),
-) -> dict:
-    """Return hourly, daily, today 24h activity, camera FP rates, and 7-day Camera Reliability Scores."""
+):
+    """Return hourly, daily, today 24h activity, camera FP rates, and 7-day Camera Reliability Scores (ETag cached)."""
+    cache = get_hot_cache()
+    cache_key = f"analytics:{days}"
+    cached = cache.get_micro_cache(cache_key, ttl_s=15.0)
+    if cached is not None:
+        etag, payload = cached
+        if request.headers.get("if-none-match") == etag:
+            return Response(
+                status_code=status.HTTP_304_NOT_MODIFIED,
+                headers={"ETag": etag, "Cache-Control": "no-cache"},
+            )
+        return JSONResponse(content=payload, headers={"ETag": etag, "Cache-Control": "no-cache"})
     settings = get_settings()
     tz = ZoneInfo(settings.timezone)
     local_now = datetime.now(timezone.utc).astimezone(tz)
@@ -139,7 +153,7 @@ def get_analytics_summary(
             }
         )
 
-    return {
+    payload = {
         "days": days,
         "total_events": len(events),
         "hourly_distribution": [{"hour": h, "count": hourly_counts[h]} for h in range(24)],
@@ -150,3 +164,10 @@ def get_analytics_summary(
         "avg_vision_latency_ms": round(sum(latencies) / len(latencies)) if latencies else 0,
         "vision_calls_in_window": len(latencies),
     }
+    etag = cache.set_micro_cache(cache_key, payload)
+    if request.headers.get("if-none-match") == etag:
+        return Response(
+            status_code=status.HTTP_304_NOT_MODIFIED,
+            headers={"ETag": etag, "Cache-Control": "no-cache"},
+        )
+    return JSONResponse(content=payload, headers={"ETag": etag, "Cache-Control": "no-cache"})

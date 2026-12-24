@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.database import db_session
 from app.models import Camera, Event, HouseModeSchedule, SystemState
+from app.services.cache_service import get_hot_cache
 from app.services.sse_service import get_sse_hub
 from app.services.telegram_bot import get_telegram_service
 
@@ -59,10 +60,15 @@ def build_daily_digest_text(db: Session) -> str:
     return "\n".join(lines)
 
 
+def _ensure_utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
 def evaluate_schedules_once() -> int:
-    """Check enabled schedules and daily digest against current local time."""
+    """Check exit delay, auto-revert, scheduled rules, vacation/daily digests & night-watch."""
     settings = get_settings()
-    local_now = datetime.now(timezone.utc).astimezone(ZoneInfo(settings.timezone))
+    now_utc = datetime.now(timezone.utc)
+    local_now = now_utc.astimezone(ZoneInfo(settings.timezone))
     current_hhmm = local_now.strftime("%H:%M")
     today_str = local_now.strftime("%Y-%m-%d")
     weekday = local_now.weekday()
@@ -72,6 +78,46 @@ def evaluate_schedules_once() -> int:
         state = db.query(SystemState).filter(SystemState.id == 1).first()
         if state is None:
             return 0
+
+        # 1. Exit Delay activation
+        if state.pending_house_mode and state.pending_mode_at is not None:
+            if now_utc >= _ensure_utc(state.pending_mode_at):
+                new_mode = state.pending_house_mode
+                by_who = state.pending_mode_by or "exit_delay"
+                state.house_mode = new_mode
+                state.updated_by = f"delay:{by_who}"
+                state.pending_house_mode = None
+                state.pending_mode_at = None
+                state.pending_mode_by = None
+                triggered_count += 1
+                get_hot_cache().invalidate("state")
+                get_sse_hub().publish_threadsafe(
+                    "mode_changed",
+                    {"house_mode": new_mode, "updated_by": state.updated_by},
+                )
+                if state.schedule_notify_telegram:
+                    get_telegram_service().send_text_sync(
+                        f"⏱️ [HẾT ĐẾM NGƯỢC] Nhà đã chính thức chuyển sang chế độ {new_mode.upper()}."
+                    )
+
+        # 2. Temporary Mode Auto-Revert
+        if state.revert_to_mode and state.revert_at is not None:
+            if now_utc >= _ensure_utc(state.revert_at):
+                rev_mode = state.revert_to_mode
+                state.house_mode = rev_mode
+                state.updated_by = "auto_revert"
+                state.revert_to_mode = None
+                state.revert_at = None
+                triggered_count += 1
+                get_hot_cache().invalidate("state")
+                get_sse_hub().publish_threadsafe(
+                    "mode_changed",
+                    {"house_mode": rev_mode, "updated_by": "auto_revert"},
+                )
+                if state.schedule_notify_telegram:
+                    get_telegram_service().send_text_sync(
+                        f"🔄 [TỰ HOÀN NGUYÊN] Đã chuyển chế độ nhà trở lại {rev_mode.upper()}."
+                    )
 
         schedules = (
             db.query(HouseModeSchedule)
@@ -93,8 +139,12 @@ def evaluate_schedules_once() -> int:
 
             sched.last_triggered_date = today_str
             state.house_mode = sched.target_mode
+            state.pending_house_mode = None
+            state.pending_mode_at = None
+            state.pending_mode_by = None
             state.updated_by = f"schedule:{sched.name}"
             triggered_count += 1
+            get_hot_cache().invalidate("state")
 
             get_sse_hub().publish_threadsafe(
                 "mode_changed",
@@ -106,7 +156,7 @@ def evaluate_schedules_once() -> int:
                     f"Da chuyen che do nha sang {sched.target_mode.upper()}."
                 )
 
-        # Daily Digest
+        # 3. Daily Digest (evening, e.g. 21:00 VN)
         if (
             state.daily_digest_enabled
             and state.daily_digest_time == current_hhmm
@@ -116,13 +166,34 @@ def evaluate_schedules_once() -> int:
             digest_text = build_daily_digest_text(db)
             get_telegram_service().send_text_sync(digest_text)
 
+        # 4. Vacation mode morning digest (07:30 VN)
+        if (
+            state.house_mode == "vacation"
+            and current_hhmm == "07:30"
+            and state.last_vacation_morning_date != today_str
+        ):
+            state.last_vacation_morning_date = today_str
+            digest_text = build_daily_digest_text(db)
+            get_telegram_service().send_text_sync(
+                f"✈️ [VACATION 07:30]\n{digest_text}"
+            )
+
+        # 5. Night-Watch Check (if still 'home' at configured night_watch_time VN)
+        if (
+            state.night_watch_enabled
+            and state.house_mode == "home"
+            and (state.night_watch_time or "23:00") == current_hhmm
+            and state.last_night_watch_date != today_str
+        ):
+            state.last_night_watch_date = today_str
+            get_telegram_service().send_night_watch_prompt_sync(current_hhmm)
+
     return triggered_count
 
 
 async def schedule_worker(stop_event: asyncio.Event) -> None:
-    """Periodically evaluate house-mode schedules and daily digest."""
-    settings = get_settings()
-    interval = max(settings.schedule_check_interval_seconds, 15)
+    """Periodically evaluate house-mode delays, schedules, and digests."""
+    interval = 5
 
     while not stop_event.is_set():
         try:

@@ -13,7 +13,13 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.config import get_settings
 from app.models import Camera, Event
-from app.schemas import AlertLevel, EventResponse, HouseMode
+from app.schemas import (
+    AlertLevel,
+    EventResponse,
+    HouseMode,
+    IncidentGroupResponse,
+    IncidentStepResponse,
+)
 from app.services.auth_service import sign_media_url
 from app.services.camera_service import storage_url_to_path, to_storage_url
 
@@ -198,6 +204,9 @@ def to_event_response(event: Event) -> EventResponse:
         plate_hint=event.plate_hint,
         loitering_detected=bool(event.loitering_detected),
         package_detected=bool(event.package_detected),
+        crossed_in=int(getattr(event, "crossed_in", 0) or 0),
+        crossed_out=int(getattr(event, "crossed_out", 0) or 0),
+        incident_id=getattr(event, "incident_id", None),
         escalated_at=ensure_utc_dt(event.escalated_at),
         suggested_ignore_zone=_safe_json_dict(event.suggested_ignore_zone_json),
         deleted_at=ensure_utc_dt(event.deleted_at),
@@ -320,3 +329,98 @@ def list_events(
     items = rows[:limit]
     next_cursor = encode_cursor(items[-1].created_at, items[-1].id) if (has_more and items) else None
     return total, items, next_cursor, has_more
+
+
+def list_incidents(db: Session, limit: int = 20) -> List[IncidentGroupResponse]:
+    """Group sequential YELLOW/RED/fall/tamper events across cameras by incident_id."""
+    prio = {"GREEN": 1, "YELLOW": 2, "RED": 3}
+    recent_rows = (
+        db.query(Event)
+        .options(joinedload(Event.camera))
+        .filter(Event.deleted_at.is_(None), Event.incident_id.is_not(None))
+        .order_by(Event.created_at.desc(), Event.id.desc())
+        .limit(400)
+        .all()
+    )
+
+    grouped: dict[str, List[Event]] = {}
+    ordered_ids: List[str] = []
+    for ev in recent_rows:
+        inc_id = ev.incident_id
+        if not inc_id:
+            continue
+        if inc_id not in grouped:
+            if len(ordered_ids) >= limit:
+                continue
+            ordered_ids.append(inc_id)
+            grouped[inc_id] = []
+        grouped[inc_id].append(ev)
+
+    results: List[IncidentGroupResponse] = []
+    for inc_id in ordered_ids:
+        evs = sorted(grouped[inc_id], key=lambda e: (ensure_utc_dt(e.created_at), e.id))
+        max_lvl = "YELLOW"
+        for e in evs:
+            if prio.get(e.alert_level, 1) > prio.get(max_lvl, 1):
+                max_lvl = e.alert_level
+        if any(e.fall_detected for e in evs):
+            max_lvl = "RED"
+
+        cam_names: List[str] = []
+        journey: List[IncidentStepResponse] = []
+        for e in evs:
+            cname = e.camera.name if e.camera else e.camera_id
+            if cname not in cam_names:
+                cam_names.append(cname)
+            journey.append(
+                IncidentStepResponse(
+                    event_id=e.id,
+                    camera_id=e.camera_id,
+                    camera_name=cname,
+                    created_at=ensure_utc_dt(e.created_at),
+                    alert_level=AlertLevel(e.alert_level),
+                    person_count=e.person_count,
+                    fall_detected=bool(e.fall_detected),
+                    acknowledged=bool(e.acknowledged),
+                    thumbnail_url=sign_media_url(to_storage_url(e.thumbnail_path))
+                    if e.thumbnail_path
+                    else None,
+                    annotated_image_url=sign_media_url(to_storage_url(e.annotated_image_path))
+                    or "",
+                    ai_description=e.ai_description or "",
+                    notes=e.notes or "",
+                )
+            )
+
+        results.append(
+            IncidentGroupResponse(
+                incident_id=inc_id,
+                started_at=ensure_utc_dt(evs[0].created_at),
+                ended_at=ensure_utc_dt(evs[-1].created_at),
+                max_alert_level=AlertLevel(max_lvl),
+                event_count=len(evs),
+                acknowledged_all=all(e.acknowledged for e in evs),
+                has_fall=any(e.fall_detected for e in evs),
+                cameras=cam_names,
+                journey=journey,
+            )
+        )
+    return results
+
+
+def acknowledge_incident(db: Session, incident_id: str, username: str) -> int:
+    events = (
+        db.query(Event)
+        .filter(Event.incident_id == incident_id, Event.deleted_at.is_(None))
+        .all()
+    )
+    if not events:
+        return 0
+    now = datetime.now(timezone.utc)
+    for ev in events:
+        ev.acknowledged = True
+        ev.acknowledged_at = now
+        ev.acknowledged_by = username
+        db.add(ev)
+    db.commit()
+    return len(events)

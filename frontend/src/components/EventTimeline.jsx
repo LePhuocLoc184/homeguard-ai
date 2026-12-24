@@ -25,11 +25,17 @@ import { EventCardSkeleton } from './ui/Skeleton';
 import EmptyState from './ui/EmptyState';
 import ConfirmDialog from './ui/ConfirmDialog';
 import ImageLightbox from './ui/ImageLightbox';
+import SegmentedControl from './ui/SegmentedControl';
 import {
   formatDateTimeVN,
   formatTimeVN,
   getDateGroupLabelVN,
 } from '../utils/datetime';
+
+const VIEW_TABS = [
+  { id: 'list', label: 'Danh sách đơn' },
+  { id: 'incidents', label: 'Theo sự cố (Đa cam)' },
+];
 
 const LEVEL_TONE = { GREEN: 'green', YELLOW: 'yellow', RED: 'red' };
 const FILTER_STORAGE_KEY = 'hg_timeline_filters_v6';
@@ -66,6 +72,10 @@ export default function EventTimeline({
   const [debouncedQuery, setDebouncedQuery] = useState('');
 
   const [selectedIds, setSelectedIds] = useState([]);
+  const [viewMode, setViewMode] = useState('list');
+  const [incidents, setIncidents] = useState([]);
+  const [loadingIncidents, setLoadingIncidents] = useState(false);
+  const [expandedIncidentIds, setExpandedIncidentIds] = useState({});
   const [expandedTechIds, setExpandedTechIds] = useState({});
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -163,10 +173,23 @@ export default function EventTimeline({
     }
   };
 
+  const loadIncidents = useCallback(async () => {
+    setLoadingIncidents(true);
+    try {
+      const data = await api.listIncidents(20);
+      setIncidents(data || []);
+    } catch (err) {
+      if (onToast) onToast('error', err.message);
+    } finally {
+      setLoadingIncidents(false);
+    }
+  }, [onToast]);
+
   useEffect(() => {
     loadEvents();
+    if (viewMode === 'incidents') loadIncidents();
     return () => abortRef.current?.abort();
-  }, [loadEvents, refreshToken]);
+  }, [loadEvents, loadIncidents, viewMode, refreshToken]);
 
   const runActionWithOptimisticUndo = useCallback(
     async (ids, action, label) => {
@@ -474,10 +497,129 @@ export default function EventTimeline({
             </button>
           )}
         </div>
+
+        <div className="pt-1 border-t border-line flex flex-wrap items-center justify-between gap-2">
+          <SegmentedControl
+            options={VIEW_TABS}
+            value={viewMode}
+            onChange={setViewMode}
+            className="w-full max-w-sm"
+          />
+          {viewMode === 'incidents' && (
+            <Button variant="secondary" size="xs" onClick={loadIncidents} disabled={loadingIncidents}>
+              <RefreshCw className={`h-3 w-3 ${loadingIncidents ? 'animate-spin' : ''}`} />
+              <span>Làm mới sự cố ({incidents.length})</span>
+            </Button>
+          )}
+        </div>
       </Card>
 
-      {/* Story Feed Timeline */}
-      {loading ? (
+      {viewMode === 'incidents' ? (
+        loadingIncidents ? (
+          <div className="space-y-3">
+            <EventCardSkeleton />
+            <EventCardSkeleton />
+          </div>
+        ) : incidents.length === 0 ? (
+          <EmptyState
+            icon={SlidersHorizontal}
+            title="Chưa có chuỗi sự cố nào"
+            description="Các cảnh báo YELLOW/RED/Té ngã nối tiếp trong cửa sổ 5 phút sẽ tự động được gộp thành hành trình đa camera tại đây."
+          />
+        ) : (
+          <div className="space-y-3">
+            {incidents.map((inc) => {
+              const isOpen = Boolean(expandedIncidentIds[inc.incident_id]);
+              return (
+                <Card key={inc.incident_id} className="p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge tone={LEVEL_TONE[inc.max_alert_level] || 'yellow'}>
+                          {inc.has_fall ? 'TÉ NGÃ' : inc.max_alert_level}
+                        </Badge>
+                        <span className="text-sm font-semibold text-ink tabular-nums">
+                          {inc.journey
+                            .map((s) => `${s.camera_name} ${formatTimeVN(s.created_at).slice(0, 5)}`)
+                            .join(' → ')}
+                        </span>
+                      </div>
+                      <div className="text-xs text-muted tabular-nums">
+                        Mã: <code>{inc.incident_id}</code> • {inc.event_count} ảnh •{' '}
+                        {formatDateTimeVN(inc.started_at)} → {formatTimeVN(inc.ended_at)}
+                        {inc.acknowledged_all && ' • Đã xác nhận hết'}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      {!inc.acknowledged_all && (
+                        <Button
+                          size="xs"
+                          variant="success"
+                          onClick={async () => {
+                            await api.acknowledgeIncident(inc.incident_id);
+                            if (onToast) onToast('success', `Đã xác nhận toàn bộ sự cố ${inc.incident_id}.`);
+                            await loadIncidents();
+                            if (onDataMutated) onDataMutated();
+                          }}
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          <span>Xác nhận cả sự cố</span>
+                        </Button>
+                      )}
+                      <Button
+                        size="xs"
+                        variant="secondary"
+                        onClick={() =>
+                          setExpandedIncidentIds((p) => ({
+                            ...p,
+                            [inc.incident_id]: !p[inc.incident_id],
+                          }))
+                        }
+                      >
+                        <ChevronDown className={`h-3.5 w-3.5 transition ${isOpen ? 'rotate-180' : ''}`} />
+                        <span>{isOpen ? 'Thu gọn' : 'Chi tiết'}</span>
+                      </Button>
+                    </div>
+                  </div>
+
+                  {isOpen && (
+                    <div className="grid grid-cols-1 gap-2.5 border-t border-line pt-3 sm:grid-cols-2 lg:grid-cols-3">
+                      {inc.journey.map((step) => (
+                        <div
+                          key={step.event_id}
+                          className="flex gap-2.5 rounded-xl border border-line bg-subtle p-2.5 text-xs"
+                        >
+                          <img
+                            src={step.thumbnail_url || step.annotated_image_url}
+                            alt={`Event ${step.event_id}`}
+                            loading="lazy"
+                            className="h-14 w-20 shrink-0 rounded-lg border border-line bg-black object-cover"
+                          />
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="truncate font-semibold text-ink">{step.camera_name}</span>
+                              <Badge tone={LEVEL_TONE[step.alert_level] || 'yellow'}>
+                                {step.fall_detected ? 'TÉ NGÃ' : step.alert_level}
+                              </Badge>
+                            </div>
+                            <div className="text-[11px] text-muted tabular-nums">
+                              {formatTimeVN(step.created_at)} • #{step.event_id}
+                            </div>
+                            <div className="line-clamp-2 text-[11px] text-secondary">
+                              {step.ai_description || step.notes}
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </Card>
+              );
+            })}
+          </div>
+        )
+      ) : loading ? (
         <div className="space-y-3">
           <EventCardSkeleton />
           <EventCardSkeleton />
@@ -554,6 +696,24 @@ export default function EventTimeline({
                           )}
                           {ev.package_detected && <Badge tone="indigo">📦 Hàng giao</Badge>}
                           {ev.loitering_detected && <Badge tone="red">Lảng vảng</Badge>}
+                          {(ev.crossed_in > 0 || ev.crossed_out > 0) && (
+                            <Badge tone="indigo" className="tabular-nums">
+                              Vạch:{ev.crossed_in > 0 ? ` Vào ${ev.crossed_in}` : ''}
+                              {ev.crossed_out > 0 ? ` Ra ${ev.crossed_out}` : ''}
+                            </Badge>
+                          )}
+                          {(ev.suspicious_flags || []).includes('package_missing') && (
+                            <Badge tone="red">MẤT KIỆN HÀNG</Badge>
+                          )}
+                          {(ev.suspicious_flags || []).some((fl) => fl.startsWith('tamper_')) && (
+                            <Badge tone="red">
+                              {(ev.suspicious_flags || []).includes('tamper_occluded')
+                                ? 'Che ống kính'
+                                : (ev.suspicious_flags || []).includes('tamper_blur')
+                                  ? 'Mờ ống kính'
+                                  : 'Lệch góc cam'}
+                            </Badge>
+                          )}
                         </div>
                         <input
                           type="checkbox"

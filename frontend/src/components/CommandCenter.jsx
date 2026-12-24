@@ -20,6 +20,7 @@ import Button from './ui/Button';
 import EmptyState from './ui/EmptyState';
 import AnimatedNumber from './ui/AnimatedNumber';
 import SegmentedControl from './ui/SegmentedControl';
+import HoldSosButton from './ui/HoldSosButton';
 import {
   formatTimeVN,
   getVNDateKey,
@@ -103,6 +104,8 @@ export default function CommandCenter({
   isAdmin,
   onRefresh,
   onOpenWallboard,
+  onSetModeWithOptions,
+  onTriggerPanic,
   onSnoozeCamera,
   onSystemMaintenance,
   onOpenRoi,
@@ -114,6 +117,7 @@ export default function CommandCenter({
   const [maintNote, setMaintNote] = useState('');
   const [chartTab, setChartTab] = useState('all');
   const [hoveredIdx, setHoveredIdx] = useState(null);
+  const [cameraGroupFilter, setCameraGroupFilter] = useState('ALL');
 
   const nowMs = Date.now();
   const todayStr = getVNDateKey(new Date());
@@ -336,6 +340,46 @@ export default function CommandCenter({
             </button>
           )}
         </div>
+      </div>
+
+      {/* Wave 3 Quick Mode Delay / Guest Temporary / Panic Controls */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-line bg-surface px-4 py-2.5 text-xs">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="font-medium text-muted mr-1">Chuyển nhanh:</span>
+          {onSetModeWithOptions && (
+            <>
+              <Button
+                size="xs"
+                variant="secondary"
+                onClick={() => onSetModeWithOptions('away', { delaySeconds: 30 })}
+              >
+                Rời nhà (Đếm ngược 30s)
+              </Button>
+              <Button
+                size="xs"
+                variant="secondary"
+                onClick={() =>
+                  onSetModeWithOptions('guest', {
+                    revertAfterMinutes: 180,
+                    revertToMode: 'home',
+                  })
+                }
+              >
+                Có khách 3h
+              </Button>
+              <Button
+                size="xs"
+                variant="secondary"
+                onClick={() => onSetModeWithOptions('vacation', { delaySeconds: 60 })}
+              >
+                Vắng dài ngày (60s)
+              </Button>
+            </>
+          )}
+        </div>
+        {onTriggerPanic && (
+          <HoldSosButton compact onTrigger={() => onTriggerPanic('Tổng quan SOS')} />
+        )}
       </div>
 
       {/* Inline Maintenance Quick Bar (when toggled or active) */}
@@ -743,6 +787,34 @@ export default function CommandCenter({
           </Button>
         </div>
 
+        {(() => {
+          const groupNames = Array.from(
+            new Set(cameras.map((c) => (c.group_name || '').trim()).filter(Boolean))
+          );
+          if (!groupNames.length) return null;
+          return (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {['ALL', ...groupNames].map((grp) => {
+                const active = cameraGroupFilter === grp;
+                return (
+                  <button
+                    key={grp}
+                    type="button"
+                    onClick={() => setCameraGroupFilter(grp)}
+                    className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
+                      active
+                        ? 'border-ink bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)]'
+                        : 'border-line bg-surface text-muted hover:text-ink'
+                    }`}
+                  >
+                    {grp === 'ALL' ? `Tất cả (${cameras.length})` : grp}
+                  </button>
+                );
+              })}
+            </div>
+          );
+        })()}
+
         {cameras.length === 0 ? (
           <EmptyState
             icon={Camera}
@@ -763,7 +835,10 @@ export default function CommandCenter({
           />
         ) : (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {cameras.map((cam) => {
+            {(cameraGroupFilter === 'ALL'
+              ? cameras
+              : cameras.filter((c) => (c.group_name || '').trim() === cameraGroupFilter)
+            ).map((cam) => {
               const age = formatRelativeAge(cam.last_snapshot_at, nowMs);
               const snoozeMins = remainingMinutesFromUtc(cam.snoozed_until, nowMs);
               const camMaintMins = remainingMinutesFromUtc(cam.maintenance_until, nowMs);
@@ -812,6 +887,9 @@ export default function CommandCenter({
                         {cam.is_offline ? 'Offline' : cam.is_active ? 'Online' : 'Tắt'}
                       </Badge>
                       <Badge tone={age.stale ? 'yellow' : 'neutral'}>{age.label}</Badge>
+                      {cam.package_state === 'present' && <Badge tone="yellow">📦 Có kiện hàng</Badge>}
+                      {cam.package_state === 'picked_up' && <Badge tone="green">📦 Đã nhận</Badge>}
+                      {cam.package_state === 'missing_alert' && <Badge tone="red">📦 MẤT HÀNG</Badge>}
                       {camMaintMins > 0 && <Badge tone="yellow">Bảo trì {camMaintMins}p</Badge>}
                       {snoozeMins > 0 && <Badge tone="yellow">Snooze {snoozeMins}p</Badge>}
                       {driftWarn && <Badge tone="peach">Lệch giờ</Badge>}
@@ -822,6 +900,7 @@ export default function CommandCenter({
                     <div className="min-w-0">
                       <div className="truncate text-sm font-semibold text-ink">{cam.name}</div>
                       <div className="truncate text-[11px] text-muted">
+                        {cam.group_name ? `${cam.group_name} • ` : ''}
                         {cam.location || cam.id}
                         {cam.roi_polygons?.length > 0 ? ` • ${cam.roi_polygons.length} vùng` : ''}
                       </div>

@@ -152,12 +152,38 @@ export const api = {
 
   // System
   getStatus: () => request('/api/system/status'),
-  setHouseMode: (houseMode) =>
+  setHouseMode: (
+    houseMode,
+    { delaySeconds = 0, revertAfterMinutes = 0, revertToMode = null } = {}
+  ) =>
     request('/api/system/mode', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ house_mode: houseMode, updated_by: 'dashboard' }),
+      body: JSON.stringify({
+        house_mode: houseMode,
+        updated_by: 'dashboard',
+        delay_seconds: delaySeconds,
+        revert_after_minutes: revertAfterMinutes,
+        revert_to_mode: revertToMode,
+      }),
     }),
+  cancelPendingMode: () =>
+    request('/api/system/mode/cancel-pending', { method: 'POST' }),
+  updateModeProfiles: (profiles) =>
+    request('/api/system/mode-profiles', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profiles }),
+    }),
+  resetModeProfiles: () =>
+    request('/api/system/mode-profiles/reset', { method: 'POST' }),
+  triggerPanic: (note = '') =>
+    request('/api/system/panic', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ note }),
+    }),
+  listPresence: () => request('/api/system/presence'),
   setSystemMaintenance: (minutes = 60, note = '') =>
     request('/api/system/maintenance', {
       method: 'POST',
@@ -212,6 +238,14 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ minutes, note }),
     }),
+  setCameraReference: (cameraId) =>
+    request(`/api/cameras/${encodeURIComponent(cameraId)}/set-reference`, {
+      method: 'POST',
+    }),
+  getCameraDiagnostics: (cameraId) =>
+    request(`/api/cameras/${encodeURIComponent(cameraId)}/diagnostics`),
+  getCameraHeatmap: (cameraId, days = 7) =>
+    request(`/api/cameras/${encodeURIComponent(cameraId)}/heatmap?days=${days}`),
   deleteCamera: (cameraId) =>
     request(`/api/cameras/${encodeURIComponent(cameraId)}`, { method: 'DELETE' }),
 
@@ -278,11 +312,17 @@ export const api = {
     return `/api/events/export.csv?${params.toString()}`;
   },
   eventEvidenceZipUrl: (eventId) => `/api/events/${eventId}/evidence.zip`,
+  listIncidents: (limit = 20) => request(`/api/events/incidents?limit=${limit}`),
+  acknowledgeIncident: (incidentId) =>
+    request(`/api/events/incidents/${encodeURIComponent(incidentId)}/ack`, {
+      method: 'POST',
+    }),
 
-  ingestSnapshot: (cameraId, file, source = 'simulator') => {
+  ingestSnapshot: (cameraId, file, source = 'simulator', forceAnalyze = false) => {
     const formData = new FormData();
     formData.append('file', file);
     formData.append('source', source);
+    formData.append('force_analyze', forceAnalyze ? 'true' : 'false');
     return request(`/api/ingest/${encodeURIComponent(cameraId)}`, {
       method: 'POST',
       body: formData,
@@ -352,6 +392,11 @@ export const api = {
       retentionDays !== null
         ? `/api/admin/cleanup?retention_days=${retentionDays}`
         : '/api/admin/cleanup',
+      { method: 'POST' }
+    ),
+  cleanupOrphans: (dryRun = true, minAgeHours = 24) =>
+    request(
+      `/api/admin/cleanup-orphans?dry_run=${dryRun}&min_age_hours=${minAgeHours}`,
       { method: 'POST' }
     ),
   backupUrl: (includeSnapshots = false, passphrase = '') => {

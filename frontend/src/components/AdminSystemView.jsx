@@ -152,6 +152,8 @@ export default function AdminSystemView({
   const [verifyResult, setVerifyResult] = useState(null);
   const [confirmRestore, setConfirmRestore] = useState(false);
   const [confirmCleanup, setConfirmCleanup] = useState(false);
+  const [orphanResult, setOrphanResult] = useState(null);
+  const [confirmOrphanPurge, setConfirmOrphanPurge] = useState(false);
   const [busy, setBusy] = useState('');
 
   // AI / Escalation settings
@@ -312,6 +314,20 @@ export default function AdminSystemView({
       const res = await api.triggerCleanup();
       onToast('success', `Đã dọn ${res.deleted_events} sự kiện cũ (giữ nguyên sự kiện gắn sao).`);
       await loadAdminData();
+    });
+
+  const handleOrphanScan = (dryRun) =>
+    run('orphan', async () => {
+      setConfirmOrphanPurge(false);
+      const res = await api.cleanupOrphans(dryRun, 24);
+      setOrphanResult(res);
+      onToast(
+        dryRun ? 'info' : 'success',
+        dryRun
+          ? `Quét thấy ${res.orphan_count} file mồ côi (${res.freed_mb} MB).`
+          : `Đã xóa ${res.deleted_count} file mồ côi, giải phóng ${res.freed_mb} MB.`
+      );
+      if (!dryRun) await loadAdminData();
     });
 
   const handleCreateUser = (e) => {
@@ -685,6 +701,18 @@ export default function AdminSystemView({
                 />
                 <Stat label="Độ trễ SQL TB" value={`${health.avg_query_ms ?? 0} ms`} />
                 <Stat
+                  label="AI Latency p50 / p95"
+                  value={`${health.ai_latency_p50_ms ?? 0} / ${health.ai_latency_p95_ms ?? 0} ms`}
+                />
+                <Stat
+                  label="Skip tĩnh / RateLimit"
+                  value={`${health.total_skipped_static_frames ?? 0} / ${health.total_dropped_rate_limit ?? 0}`}
+                />
+                <Stat
+                  label="Queue AI (act/pend)"
+                  value={`${health.ai_queue?.active ?? 0}/${health.ai_queue?.pending ?? 0} (max ${health.ai_queue?.max_size ?? 30})`}
+                />
+                <Stat
                   label="Thumbnails / Rác"
                   value={`${health.thumbnail_count ?? 0} / ${health.trash_count ?? 0}`}
                 />
@@ -698,6 +726,12 @@ export default function AdminSystemView({
                   Object.entries(health.table_rows).map(([tbl, cnt]) => (
                     <span key={tbl} className="rounded-lg border border-line bg-elevated px-2 py-0.5">
                       {tbl}: <strong className="text-ink">{cnt}</strong>
+                    </span>
+                  ))}
+                {health.top_tables?.length > 0 &&
+                  health.top_tables.map((t) => (
+                    <span key={`sz-${t.table}`} className="rounded-lg border border-line bg-subtle px-2 py-0.5">
+                      {t.table}: <strong className="text-ink">{t.total_mb} MB</strong>
                     </span>
                   ))}
               </div>
@@ -838,7 +872,31 @@ export default function AdminSystemView({
                   <Trash2 className="h-3.5 w-3.5" />
                   <span>Dọn ảnh cũ ngay</span>
                 </Button>
+                <Button variant="secondary" size="sm" disabled={busy === 'orphan'} onClick={() => handleOrphanScan(true)}>
+                  <HardDrive className="h-3.5 w-3.5" />
+                  <span>Quét file mồ côi (Dry-run)</span>
+                </Button>
               </div>
+              {orphanResult && (
+                <div className="rounded-xl border border-line bg-subtle p-3 text-xs space-y-2 tabular-nums">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-ink">
+                      Đã quét <strong>{orphanResult.scanned_files}</strong> file • Mồ côi (&gt;{orphanResult.min_age_hours}h):{' '}
+                      <strong>{orphanResult.orphan_count}</strong> ({orphanResult.freed_mb} MB)
+                    </span>
+                    {orphanResult.dry_run && orphanResult.orphan_count > 0 && (
+                      <Button size="xs" variant="danger" onClick={() => setConfirmOrphanPurge(true)}>
+                        Xóa thật ({orphanResult.orphan_count} file)
+                      </Button>
+                    )}
+                  </div>
+                  {orphanResult.sample_paths?.length > 0 && (
+                    <div className="max-h-20 overflow-y-auto text-[11px] text-muted">
+                      {orphanResult.sample_paths.slice(0, 6).join(', ')}
+                    </div>
+                  )}
+                </div>
+              )}
             </Card>
 
             <Card className="space-y-3">
@@ -1259,6 +1317,15 @@ export default function AdminSystemView({
         danger
         onConfirm={handleCleanup}
         onCancel={() => setConfirmCleanup(false)}
+      />
+      <ConfirmDialog
+        open={confirmOrphanPurge}
+        title="Xóa các file ảnh mồ côi?"
+        message={`Xóa vĩnh viễn ${orphanResult?.orphan_count || 0} file không còn tham chiếu trong DB (cũ > 24h), giải phóng ${orphanResult?.freed_mb || 0} MB.`}
+        confirmLabel="Xóa file mồ côi"
+        danger
+        onConfirm={() => handleOrphanScan(false)}
+        onCancel={() => setConfirmOrphanPurge(false)}
       />
       <ConfirmDialog
         open={confirmRestore}

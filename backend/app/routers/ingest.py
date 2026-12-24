@@ -32,6 +32,7 @@ async def ingest_snapshot(
     camera_id: str,
     file: UploadFile = File(...),
     source: str = Form(default="http"),
+    force_analyze: bool = Form(default=False),
     x_camera_token: Optional[str] = Header(default=None, alias="X-Camera-Token"),
     user: Optional[User] = Depends(get_optional_user),
     db: Session = Depends(get_db),
@@ -70,6 +71,7 @@ async def ingest_snapshot(
                 image_bytes=image_bytes,
                 original_filename=filename,
                 source=source,
+                force_analyze=force_analyze,
             )
             ev_resp = event_service.to_event_response(ev) if ev else None
             return proc_status, message, ev_resp

@@ -156,6 +156,19 @@ def _migrate_sqlite_columns(mig_engine: Engine) -> None:
             "low_disk_alerted_date": "VARCHAR(16)",
             "maintenance_until": "DATETIME",
             "maintenance_note": "VARCHAR(200) NOT NULL DEFAULT ''",
+            "mode_profiles_json": "TEXT NOT NULL DEFAULT '{}'",
+            "pending_house_mode": "VARCHAR(20)",
+            "pending_mode_at": "DATETIME",
+            "pending_mode_by": "VARCHAR(64)",
+            "revert_to_mode": "VARCHAR(20)",
+            "revert_at": "DATETIME",
+            "last_panic_at": "DATETIME",
+            "panic_active_until": "DATETIME",
+            "presence_auto_switch": "BOOLEAN NOT NULL DEFAULT 1",
+            "night_watch_enabled": "BOOLEAN NOT NULL DEFAULT 0",
+            "night_watch_time": "VARCHAR(8) NOT NULL DEFAULT '23:00'",
+            "last_night_watch_date": "VARCHAR(16)",
+            "last_vacation_morning_date": "VARCHAR(16)",
         },
         "cameras": {
             "roi_polygons_json": "TEXT NOT NULL DEFAULT '[]'",
@@ -179,6 +192,21 @@ def _migrate_sqlite_columns(mig_engine: Engine) -> None:
             "static_fp_memory_json": "TEXT NOT NULL DEFAULT '[]'",
             "last_person_seen_start_at": "DATETIME",
             "last_person_seen_at": "DATETIME",
+            "frame_diff_enabled": "BOOLEAN NOT NULL DEFAULT 0",
+            "frame_diff_threshold": "FLOAT NOT NULL DEFAULT 0.8",
+            "skipped_static_frames": "INTEGER NOT NULL DEFAULT 0",
+            "min_ingest_interval_ms": "INTEGER NOT NULL DEFAULT 300",
+            "dropped_rate_limit_count": "INTEGER NOT NULL DEFAULT 0",
+            "tamper_enabled": "BOOLEAN NOT NULL DEFAULT 1",
+            "tamper_baseline_sharpness": "FLOAT",
+            "tamper_reference_path": "VARCHAR(512)",
+            "last_tamper_alert_at": "DATETIME",
+            "group_name": "VARCHAR(64) NOT NULL DEFAULT ''",
+            "sort_order": "INTEGER NOT NULL DEFAULT 0",
+            "alert_override_note": "VARCHAR(200) NOT NULL DEFAULT ''",
+            "camera_schedule_json": "TEXT NOT NULL DEFAULT '[]'",
+            "package_state": "VARCHAR(24) NOT NULL DEFAULT 'none'",
+            "package_since_at": "DATETIME",
         },
         "face_embeddings": {
             "quality_score": "FLOAT",
@@ -209,6 +237,9 @@ def _migrate_sqlite_columns(mig_engine: Engine) -> None:
             "plate_hint": "VARCHAR(64)",
             "loitering_detected": "BOOLEAN NOT NULL DEFAULT 0",
             "package_detected": "BOOLEAN NOT NULL DEFAULT 0",
+            "crossed_in": "INTEGER NOT NULL DEFAULT 0",
+            "crossed_out": "INTEGER NOT NULL DEFAULT 0",
+            "incident_id": "VARCHAR(64)",
             "escalated_at": "DATETIME",
             "suggested_ignore_zone_json": "TEXT",
             "thumbnail_path": "VARCHAR(512)",
@@ -311,6 +342,72 @@ def _apply_postgres_migrations(mig_engine: Engine) -> None:
                 """,
             ],
         ),
+        (
+            "007_phase7_wave2_columns",
+            "Add Wave 2 camera intelligence, CPU optimization, tripwire, and package state columns",
+            [
+                "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS frame_diff_enabled BOOLEAN NOT NULL DEFAULT false",
+                "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS frame_diff_threshold DOUBLE PRECISION NOT NULL DEFAULT 0.8",
+                "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS skipped_static_frames BIGINT NOT NULL DEFAULT 0",
+                "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS min_ingest_interval_ms INTEGER NOT NULL DEFAULT 300",
+                "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS dropped_rate_limit_count BIGINT NOT NULL DEFAULT 0",
+                "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS tamper_enabled BOOLEAN NOT NULL DEFAULT true",
+                "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS tamper_baseline_sharpness DOUBLE PRECISION",
+                "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS tamper_reference_path VARCHAR(512)",
+                "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS last_tamper_alert_at TIMESTAMPTZ",
+                "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS group_name VARCHAR(64) NOT NULL DEFAULT ''",
+                "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS sort_order INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS alert_override_note VARCHAR(200) NOT NULL DEFAULT ''",
+                "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS camera_schedule_json JSONB NOT NULL DEFAULT '[]'::jsonb",
+                "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS package_state VARCHAR(24) NOT NULL DEFAULT 'none'",
+                "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS package_since_at TIMESTAMPTZ",
+                "ALTER TABLE events ADD COLUMN IF NOT EXISTS crossed_in INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE events ADD COLUMN IF NOT EXISTS crossed_out INTEGER NOT NULL DEFAULT 0",
+                "CREATE INDEX IF NOT EXISTS ix_cameras_sort_group ON cameras (sort_order, group_name, created_at)",
+            ],
+        ),
+        (
+            "008_phase7_wave3",
+            "Add Wave 3 surveillance mode profiles, exit delay, auto-revert, panic, incidents, and member_presences",
+            [
+                """
+                CREATE TABLE IF NOT EXISTS member_presences (
+                    id SERIAL PRIMARY KEY,
+                    member_key VARCHAR(64) NOT NULL UNIQUE,
+                    display_name VARCHAR(120) NOT NULL,
+                    is_home BOOLEAN NOT NULL DEFAULT true,
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                )
+                """,
+                "CREATE INDEX IF NOT EXISTS ix_member_presences_key ON member_presences (member_key)",
+                "ALTER TABLE system_state ADD COLUMN IF NOT EXISTS mode_profiles_json JSONB NOT NULL DEFAULT '{}'::jsonb",
+                "ALTER TABLE system_state ADD COLUMN IF NOT EXISTS pending_house_mode VARCHAR(20)",
+                "ALTER TABLE system_state ADD COLUMN IF NOT EXISTS pending_mode_at TIMESTAMPTZ",
+                "ALTER TABLE system_state ADD COLUMN IF NOT EXISTS pending_mode_by VARCHAR(64)",
+                "ALTER TABLE system_state ADD COLUMN IF NOT EXISTS revert_to_mode VARCHAR(20)",
+                "ALTER TABLE system_state ADD COLUMN IF NOT EXISTS revert_at TIMESTAMPTZ",
+                "ALTER TABLE system_state ADD COLUMN IF NOT EXISTS last_panic_at TIMESTAMPTZ",
+                "ALTER TABLE system_state ADD COLUMN IF NOT EXISTS panic_active_until TIMESTAMPTZ",
+                "ALTER TABLE system_state ADD COLUMN IF NOT EXISTS presence_auto_switch BOOLEAN NOT NULL DEFAULT true",
+                "ALTER TABLE system_state ADD COLUMN IF NOT EXISTS night_watch_enabled BOOLEAN NOT NULL DEFAULT false",
+                "ALTER TABLE system_state ADD COLUMN IF NOT EXISTS night_watch_time VARCHAR(8) NOT NULL DEFAULT '23:00'",
+                "ALTER TABLE system_state ADD COLUMN IF NOT EXISTS last_night_watch_date VARCHAR(16)",
+                "ALTER TABLE system_state ADD COLUMN IF NOT EXISTS last_vacation_morning_date VARCHAR(16)",
+                "ALTER TABLE events ADD COLUMN IF NOT EXISTS incident_id VARCHAR(64)",
+                "CREATE INDEX IF NOT EXISTS ix_events_incident_id ON events (incident_id, created_at DESC)",
+                """
+                DO $$
+                BEGIN
+                    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'homeguard_app') THEN
+                        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE member_presences TO homeguard_app;
+                        GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO homeguard_app;
+                    END IF;
+                EXCEPTION WHEN insufficient_privilege THEN
+                    RAISE NOTICE 'Role grant update requires owner privileges; skipped.';
+                END $$;
+                """,
+            ],
+        ),
     ]
 
     with mig_engine.connect() as conn:
@@ -353,6 +450,7 @@ def _create_sqlite_indexes(mig_engine: Engine) -> None:
         "CREATE INDEX IF NOT EXISTS ix_events_unack_hot ON events (created_at DESC) WHERE acknowledged = 0 AND deleted_at IS NULL",
         "CREATE INDEX IF NOT EXISTS ix_events_fall_hot ON events (created_at DESC) WHERE fall_detected = 1 AND deleted_at IS NULL",
         "CREATE INDEX IF NOT EXISTS ix_events_starred_hot ON events (created_at DESC) WHERE is_starred = 1",
+        "CREATE INDEX IF NOT EXISTS ix_events_incident_id ON events (incident_id, created_at DESC)",
     ]
     with mig_engine.begin() as conn:
         for stmt in stmts:
@@ -393,9 +491,9 @@ def init_db() -> None:
                         "VALUES (:v, :d, :c, :t)"
                     ),
                     {
-                        "v": "006_sqlite_base",
-                        "d": "SQLite Phase 6 schema & partial indexes",
-                        "c": "sqlite-p6",
+                        "v": "008_sqlite_wave3",
+                        "d": "SQLite Wave 3 surveillance modes, incidents & member_presences",
+                        "c": "sqlite-p7w3",
                         "t": datetime.now(timezone.utc).isoformat(),
                     },
                 )
