@@ -445,6 +445,33 @@ def trigger_panic_sos(
     }
 
 
+@router.post("/panic/clear")
+def clear_panic_sos(
+    request: Request,
+    user: User = Depends(require_auth),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Clear active SOS / Panic banner manually while preserving cooldown timestamp."""
+    enforce_ip_allowlist(request)
+    state = _get_or_create_state(db)
+    state.panic_active_until = None
+    record_audit(
+        db,
+        action="panic_clear",
+        username=user.username,
+        role=user.role,
+        target="panic",
+        ip_address=get_client_ip(request),
+        detail="manual clear SOS banner",
+    )
+    db.commit()
+    get_hot_cache().invalidate("state")
+    get_sse_hub().publish_threadsafe(
+        "panic_cleared", {"cleared_by": user.username}
+    )
+    return {"status": "panic_cleared", "cleared_by": user.username}
+
+
 @router.get("/presence", response_model=List[MemberPresenceResponse])
 def list_member_presences(
     _user: User = Depends(require_auth),

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Minimize2, Radio, Shield, Siren } from 'lucide-react';
+import { Minimize2, Radio, Shield, Siren, VideoOff } from 'lucide-react';
 import Badge from './ui/Badge';
 import HoldSosButton from './ui/HoldSosButton';
 import { formatTimeVN, parseServerDate } from '../utils/datetime';
@@ -20,8 +20,10 @@ export default function WallboardModal({
   recentEvents,
   sseConnected,
   onTriggerPanic,
+  onClearPanic,
 }) {
   const [clock, setClock] = useState(() => new Date());
+  const [brokenImgUrls, setBrokenImgUrls] = useState({});
 
   useEffect(() => {
     if (!open) return undefined;
@@ -90,9 +92,20 @@ export default function WallboardModal({
       </header>
 
       {panicActive && (
-        <div className="flex items-center justify-center gap-2 border-b border-[#D94E2D] bg-[#D94E2D]/20 px-4 py-2 text-xs font-semibold text-[#FCA5A5]">
-          <Siren className="h-4 w-4 shrink-0" />
-          <span>TRẠNG THÁI KHẨN CẤP SOS ĐANG KÍCH HOẠT! Kiểm tra ngay camera và Telegram.</span>
+        <div className="flex flex-wrap items-center justify-center gap-3 border-b border-[#D94E2D] bg-[#D94E2D]/20 px-4 py-2 text-xs font-semibold text-[#FCA5A5]">
+          <div className="flex items-center gap-2">
+            <Siren className="h-4 w-4 shrink-0" />
+            <span>TRẠNG THÁI KHẨN CẤP SOS ĐANG KÍCH HOẠT! Kiểm tra ngay camera và Telegram.</span>
+          </div>
+          {onClearPanic && (
+            <button
+              type="button"
+              onClick={onClearPanic}
+              className="shrink-0 rounded-lg border border-[#FCA5A5]/60 bg-[#D94E2D] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90"
+            >
+              Tắt SOS (Đã an toàn)
+            </button>
+          )}
         </div>
       )}
 
@@ -114,15 +127,22 @@ export default function WallboardModal({
                   className="animate-attention-ring pointer-events-none absolute inset-0 z-10 rounded-2xl border-2 border-rose-500"
                 />
               )}
-              {cam.last_snapshot_url ? (
+              {cam.last_snapshot_url && brokenImgUrls[cam.id] !== cam.last_snapshot_url ? (
                 <img
                   src={cam.last_snapshot_url}
                   alt={cam.name}
+                  onError={() =>
+                    setBrokenImgUrls((prev) => ({
+                      ...prev,
+                      [cam.id]: cam.last_snapshot_url,
+                    }))
+                  }
                   className="h-full w-full object-cover"
                 />
               ) : (
-                <div className="flex h-full items-center justify-center text-sm text-slate-500">
-                  {cam.name} — Chưa có khung hình
+                <div className="flex h-full flex-col items-center justify-center gap-1.5 bg-[#121214] text-xs text-slate-400">
+                  <VideoOff className="h-5 w-5 opacity-70" />
+                  <span>{cam.name} — Chưa có ảnh mới</span>
                 </div>
               )}
               <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-gradient-to-t from-black/90 via-black/55 to-transparent px-4 py-3">

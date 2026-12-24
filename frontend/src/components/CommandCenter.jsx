@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Camera,
+  VideoOff,
   ShieldAlert,
   Sparkles,
   BellOff,
@@ -118,6 +119,7 @@ export default function CommandCenter({
   const [chartTab, setChartTab] = useState('all');
   const [hoveredIdx, setHoveredIdx] = useState(null);
   const [cameraGroupFilter, setCameraGroupFilter] = useState('ALL');
+  const [brokenImgUrls, setBrokenImgUrls] = useState({});
 
   const nowMs = Date.now();
   const todayStr = getVNDateKey(new Date());
@@ -860,15 +862,21 @@ export default function CommandCenter({
                 >
                   <div
                     onClick={() => onNavigate('timeline', { cameraId: cam.id })}
-                    className="relative aspect-video cursor-pointer overflow-hidden bg-[#0A0A0B]"
+                    className="relative aspect-video cursor-pointer overflow-hidden bg-subtle"
                   >
-                    {cam.last_snapshot_url ? (
+                    {cam.last_snapshot_url && brokenImgUrls[cam.id] !== cam.last_snapshot_url ? (
                       <>
                         <img
                           src={cam.last_snapshot_url}
                           alt={cam.name}
                           loading="lazy"
                           decoding="async"
+                          onError={() =>
+                            setBrokenImgUrls((prev) => ({
+                              ...prev,
+                              [cam.id]: cam.last_snapshot_url,
+                            }))
+                          }
                           className="h-full w-full object-cover transition-transform duration-300 ease-out-expo group-hover:scale-[1.02]"
                         />
                         <div
@@ -877,8 +885,9 @@ export default function CommandCenter({
                         />
                       </>
                     ) : (
-                      <div className="flex h-full items-center justify-center text-xs text-muted">
-                        Chưa nhận ảnh chụp
+                      <div className="flex h-full flex-col items-center justify-center gap-1.5 bg-subtle text-muted">
+                        <VideoOff className="h-5 w-5 opacity-70" strokeWidth={1.6} />
+                        <span className="text-xs">Chưa có ảnh mới</span>
                       </div>
                     )}
 

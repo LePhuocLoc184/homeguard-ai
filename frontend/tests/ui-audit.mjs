@@ -15,9 +15,10 @@ import { chromium } from 'playwright';
 const BASE_URL = process.env.HOMEGUARD_URL || 'http://localhost:8000';
 const OUT_DIR = path.resolve(process.cwd(), 'frontend/tests/screenshots');
 const VIEWPORTS = [
-  { name: 'desktop-1440', width: 1440, height: 900 },
-  { name: 'tablet-768', width: 768, height: 1024 },
-  { name: 'mobile-390', width: 390, height: 844 },
+  { name: 'desktop-1440', width: 1440, height: 900, testSidebarCollapse: true },
+  { name: 'desktop-1366', width: 1366, height: 768, testSidebarCollapse: true },
+  { name: 'tablet-768', width: 768, height: 1024, testSidebarCollapse: false },
+  { name: 'mobile-390', width: 390, height: 844, testSidebarCollapse: false },
 ];
 
 fs.mkdirSync(OUT_DIR, { recursive: true });
@@ -85,11 +86,42 @@ try {
     const okLight = lightState.overflowPx <= 1 && lightState.theme === 'light' && !lightState.hasDarkClass;
     const okDark = !darkState || (darkState.overflowPx <= 1 && darkState.theme === 'dark' && darkState.hasDarkClass);
     const okErrors = consoleErrors.length === 0 && pageErrors.length === 0;
-    if (!okLight || !okDark || !reloadPersisted || !okErrors) hasFailure = true;
+
+    let collapsedOk = true;
+    let collapsedDetail = '';
+    if (vp.testSidebarCollapse) {
+      const collapseBtn = page.locator('button[aria-label="Thu gọn thanh bên"]');
+      if (await collapseBtn.isVisible()) {
+        await collapseBtn.click();
+        await page.waitForTimeout(260);
+        const metrics = await page.evaluate(() => {
+          const aside = document.querySelector('aside');
+          const main = document.querySelector('main');
+          const asideRect = aside ? aside.getBoundingClientRect() : null;
+          const mainRect = main ? main.getBoundingClientRect() : null;
+          const topbarBtns = Array.from(document.querySelectorAll('header button'));
+          const topbarOverflow = topbarBtns.some((b) => b.getBoundingClientRect().right > window.innerWidth + 1);
+          return {
+            asideWidth: asideRect ? Math.round(asideRect.width) : 0,
+            leftGapPx: asideRect && mainRect ? Math.round(mainRect.left - asideRect.right) : 0,
+            overflowPx: document.documentElement.scrollWidth - window.innerWidth,
+            topbarOverflow,
+          };
+        });
+        collapsedOk = metrics.overflowPx <= 1 && !metrics.topbarOverflow && metrics.leftGapPx <= 2;
+        collapsedDetail = ` collapsed(w=${metrics.asideWidth}, gap=${metrics.leftGapPx}px, topbarClip=${metrics.topbarOverflow})`;
+        await page.screenshot({ path: path.join(OUT_DIR, `${vp.name}-collapsed.png`), fullPage: true });
+        const expandBtn = page.locator('button[aria-label="Mở rộng thanh bên"]');
+        if (await expandBtn.isVisible()) await expandBtn.click();
+      }
+    }
+
+    if (!okLight || !okDark || !reloadPersisted || !collapsedOk || !okErrors) hasFailure = true;
 
     console.log(
       `[${vp.name}] light=${lightState.theme}(overflow=${lightState.overflowPx}px)` +
         (darkState ? ` dark=${darkState.theme}(overflow=${darkState.overflowPx}px, reload=${reloadPersisted})` : '') +
+        collapsedDetail +
         ` | consoleErrors=${consoleErrors.length} pageErrors=${pageErrors.length}`
     );
     if (consoleErrors.length) console.error('  consoleErrors:', consoleErrors);

@@ -124,7 +124,12 @@ def parse_camera_schedule(raw_json: Optional[str]) -> List[CameraScheduleRule]:
 def to_camera_response(
     camera: Camera, include_secrets: bool = True, secrets_unlocked: bool = False
 ) -> CameraResponse:
-    snap_url = sign_media_url(to_storage_url(camera.last_snapshot_path))
+    snap_path = storage_url_to_path(camera.last_snapshot_path)
+    snap_url = (
+        sign_media_url(to_storage_url(camera.last_snapshot_path))
+        if (snap_path is not None and snap_path.is_file())
+        else None
+    )
     has_ref = bool(camera.tamper_reference_path and Path(camera.tamper_reference_path).is_file())
     return CameraResponse(
         id=camera.id,

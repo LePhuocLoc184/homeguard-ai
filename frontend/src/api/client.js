@@ -183,6 +183,7 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ note }),
     }),
+  clearPanic: () => request('/api/system/panic/clear', { method: 'POST' }),
   listPresence: () => request('/api/system/presence'),
   setSystemMaintenance: (minutes = 60, note = '') =>
     request('/api/system/maintenance', {

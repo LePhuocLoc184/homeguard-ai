@@ -189,7 +189,14 @@ def test_panic_sos_and_cooldown() -> None:
                 except HTTPException as exc:
                     raised_429 = exc.status_code == 429
                 assert raised_429, "Expected HTTP 429 during panic cooldown"
-        print("[PASS] 3. Panic SOS + Signed 5 Snapshots + Cooldown 429")
+
+                # Clear SOS manually -> clears active banner while preserving cooldown lock
+                clr = system_router.clear_panic_sos(req, admin_user, db)
+                assert clr["status"] == "panic_cleared"
+                st_after = db.query(SystemState).filter(SystemState.id == 1).first()
+                assert st_after.panic_active_until is None
+                assert st_after.last_panic_at is not None
+        print("[PASS] 3. Panic SOS + Signed 5 Snapshots + Clear + Cooldown 429")
     finally:
         engine.dispose()
         tmp.cleanup()
