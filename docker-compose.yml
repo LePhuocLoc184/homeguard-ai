@@ -13,9 +13,10 @@ services:
       POSTGRES_APP_USER: ${POSTGRES_APP_USER:-homeguard_app}
       POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:-ChangeMe_App_Pass!}
       POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
-    # Port 5432 is NOT exposed publicly; kept strictly on internal_net.
-    # For temporary local migration from host, bind loopback only via:
-    ports: # - "127.0.0.1:5432:5432"
+    # Port 5432 khóa kín hoàn toàn trong internal_net (không publish ra host/Internet).
+    # Chỉ mở tạm 127.0.0.1:5432 khi cần chạy tool từ host:
+    # ports:
+    #   - "127.0.0.1:5432:5432"
     command:
       - postgres
       - -c
@@ -39,9 +40,8 @@ services:
       - ./deploy/postgres/init-roles.sh:/docker-entrypoint-initdb.d/01-init-roles.sh:ro
     networks:
       - internal_net
-      # - default
     healthcheck:
-      test: [ "CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-homeguard}" ]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-homeguard}"]
       interval: 10s
       timeout: 5s
       retries: 6
@@ -80,7 +80,7 @@ services:
       - default
       - internal_net
     healthcheck:
-      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')" ]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
       interval: 30s
       timeout: 5s
       retries: 3

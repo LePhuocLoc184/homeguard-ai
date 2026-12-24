@@ -7,7 +7,6 @@ pydantic-settings>=2.7.0
 python-multipart>=0.0.20
 python-dotenv>=1.0.1
 pyftpdlib>=2.0.1
-ultralytics>=8.3.0
 onnxruntime>=1.20.0
 opencv-python-headless>=4.10.0
 pillow>=11.0.0

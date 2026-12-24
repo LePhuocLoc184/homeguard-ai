@@ -12,7 +12,8 @@ FROM python:3.11-slim AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    PYTHONPATH=/app/backend
+    PYTHONPATH=/app/backend \
+    YOLO_CONFIG_DIR=/tmp/ultralytics
 
 WORKDIR /app
 
@@ -26,6 +27,7 @@ COPY backend/requirements.txt ./backend/requirements.txt
 RUN pip install --upgrade pip && pip install -r backend/requirements.txt
 
 COPY backend/ ./backend/
+COPY .gitignore ./.gitignore
 COPY --from=frontend-builder /build/frontend/dist ./frontend/dist
 
 RUN useradd --create-home --shell /bin/bash homeguard && \

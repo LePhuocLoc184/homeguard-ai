@@ -1,16 +1,21 @@
-"""Phase 5: Multi-class CPU/ONNX YOLO detector (yolo11n / yolo11s) with 2-Pass Zoom Re-check."""
+"""Phase 5/6: Multi-class CPU ONNXRuntime YOLO detector (yolo11n / yolo11s) with 2-Pass Zoom Re-check.
+
+Runtime uses `onnxruntime.InferenceSession` + OpenCV + NumPy directly so production
+containers do not require PyTorch or Ultralytics (low RAM & small image footprint).
+"""
 
 import logging
 import os
 import threading
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
+import onnxruntime as ort
 
 from app.ai_pipeline.interfaces import DetectionBox
-from app.config import get_settings
+from app.config import PROJECT_ROOT, get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +53,160 @@ OBJECT_COLORS = {
 }
 
 
+class _OrtYoloSession:
+    """Lightweight YOLO11/YOLOv8 ONNXRuntime inference wrapper (zero PyTorch dependency)."""
+
+    def __init__(
+        self,
+        onnx_path: Path,
+        default_imgsz: int = 640,
+        intra_threads: int = 2,
+        inter_threads: int = 1,
+    ) -> None:
+        ort.set_default_logger_severity(3)
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = max(1, int(intra_threads))
+        opts.inter_op_num_threads = max(1, int(inter_threads))
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+
+        self.session = ort.InferenceSession(
+            str(onnx_path),
+            sess_options=opts,
+            providers=["CPUExecutionProvider"],
+        )
+        input_meta = self.session.get_inputs()[0]
+        self.input_name = input_meta.name
+        shape = input_meta.shape
+        if (
+            len(shape) == 4
+            and isinstance(shape[2], int)
+            and shape[2] > 0
+            and isinstance(shape[3], int)
+            and shape[3] > 0
+        ):
+            self.in_h = int(shape[2])
+            self.in_w = int(shape[3])
+        else:
+            self.in_h = int(default_imgsz)
+            self.in_w = int(default_imgsz)
+
+    def _preprocess(self, image: np.ndarray) -> Tuple[np.ndarray, float, int, int, int, int]:
+        h0, w0 = image.shape[:2]
+        r = min(self.in_h / float(h0), self.in_w / float(w0))
+        new_w = max(1, int(round(w0 * r)))
+        new_h = max(1, int(round(h0 * r)))
+
+        resized = (
+            cv2.resize(image, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
+            if (new_w != w0 or new_h != h0)
+            else image
+        )
+        dw = (self.in_w - new_w) / 2.0
+        dh = (self.in_h - new_h) / 2.0
+        top = int(round(dh - 0.1))
+        bottom = int(round(dh + 0.1))
+        left = int(round(dw - 0.1))
+        right = int(round(dw + 0.1))
+
+        padded = cv2.copyMakeBorder(
+            resized,
+            top,
+            bottom,
+            left,
+            right,
+            cv2.BORDER_CONSTANT,
+            value=(114, 114, 114),
+        )
+        rgb = padded[:, :, ::-1].astype(np.float32) * (1.0 / 255.0)
+        blob = np.ascontiguousarray(np.transpose(rgb, (2, 0, 1))[None, ...])
+        return blob, r, left, top, w0, h0
+
+    def predict(
+        self,
+        image: np.ndarray,
+        conf: float,
+        class_ids: List[int],
+        iou_threshold: float = 0.45,
+    ) -> List[Tuple[int, float, List[float]]]:
+        if image is None or image.size == 0:
+            return []
+
+        blob, scale, pad_left, pad_top, orig_w, orig_h = self._preprocess(image)
+        raw = self.session.run(None, {self.input_name: blob})[0]
+        preds = np.squeeze(raw, axis=0)
+        if preds.ndim != 2 or preds.shape[0] == 0:
+            return []
+
+        allowed_set = set(class_ids)
+
+        # Handle end2end NMS-exported ONNX (N, 6): [x1, y1, x2, y2, score, cls_id]
+        if preds.shape[1] == 6:
+            results: List[Tuple[int, float, List[float]]] = []
+            for row in preds:
+                score = float(row[4])
+                cid = int(row[5])
+                if score < conf or cid not in allowed_set:
+                    continue
+                x1 = float(np.clip((row[0] - pad_left) / scale, 0.0, orig_w))
+                y1 = float(np.clip((row[1] - pad_top) / scale, 0.0, orig_h))
+                x2 = float(np.clip((row[2] - pad_left) / scale, 0.0, orig_w))
+                y2 = float(np.clip((row[3] - pad_top) / scale, 0.0, orig_h))
+                if x2 > x1 and y2 > y1:
+                    results.append((cid, score, [x1, y1, x2, y2]))
+            results.sort(key=lambda item: item[1], reverse=True)
+            return results
+
+        # Standard YOLO11/YOLOv8 detect output: (4 + num_classes, num_anchors) -> transpose to (N, 4 + C)
+        if preds.shape[0] < preds.shape[1]:
+            preds = preds.T
+
+        class_scores = preds[:, 4:]
+        best_cls = np.argmax(class_scores, axis=1)
+        best_conf = class_scores[np.arange(class_scores.shape[0]), best_cls]
+
+        mask = (best_conf >= conf) & np.isin(best_cls, list(allowed_set))
+        if not np.any(mask):
+            return []
+
+        kept_boxes = preds[mask, :4]
+        kept_confs = best_conf[mask]
+        kept_cls = best_cls[mask]
+
+        cx = kept_boxes[:, 0]
+        cy = kept_boxes[:, 1]
+        bw = kept_boxes[:, 2]
+        bh = kept_boxes[:, 3]
+
+        x1 = np.clip(((cx - bw * 0.5) - pad_left) / scale, 0.0, float(orig_w))
+        y1 = np.clip(((cy - bh * 0.5) - pad_top) / scale, 0.0, float(orig_h))
+        x2 = np.clip(((cx + bw * 0.5) - pad_left) / scale, 0.0, float(orig_w))
+        y2 = np.clip(((cy + bh * 0.5) - pad_top) / scale, 0.0, float(orig_h))
+
+        # Per-class coordinate offset for standard multi-class NMS via OpenCV
+        nms_boxes = [
+            [
+                float(x1[i] + float(kept_cls[i]) * 7680.0),
+                float(y1[i] + float(kept_cls[i]) * 7680.0),
+                float(max(1.0, x2[i] - x1[i])),
+                float(max(1.0, y2[i] - y1[i])),
+            ]
+            for i in range(len(kept_confs))
+        ]
+        scores_list = [float(s) for s in kept_confs]
+        indices = cv2.dnn.NMSBoxes(nms_boxes, scores_list, float(conf), float(iou_threshold))
+        if len(indices) == 0:
+            return []
+
+        flat_idx = np.asarray(indices, dtype=np.int64).reshape(-1).tolist()
+        results = []
+        for idx in flat_idx:
+            bx1, by1, bx2, by2 = float(x1[idx]), float(y1[idx]), float(x2[idx]), float(y2[idx])
+            if bx2 > bx1 and by2 > by1:
+                results.append((int(kept_cls[idx]), float(kept_confs[idx]), [bx1, by1, bx2, by2]))
+        results.sort(key=lambda item: item[1], reverse=True)
+        return results
+
+
 class YoloObjectDetector:
     """Lazy-loaded YOLO11n/YOLO11s ONNX detector with 2-pass person verification."""
 
@@ -55,7 +214,7 @@ class YoloObjectDetector:
 
     def __init__(self) -> None:
         self._settings = get_settings()
-        self._models: Dict[str, object] = {}
+        self._models: Dict[str, Any] = {}
         self._loaded_variant: str = "yolo11n"
         self._init_lock = threading.Lock()
         self._infer_lock = threading.Lock()
@@ -69,8 +228,10 @@ class YoloObjectDetector:
         variant = variant if variant in {"yolo11n", "yolo11s"} else "yolo11n"
         candidates = [
             self._settings.models_dir / f"{variant}.onnx",
+            PROJECT_ROOT / f"{variant}.onnx",
             Path(f"{variant}.onnx"),
             self._settings.models_dir / f"{variant}.pt",
+            PROJECT_ROOT / f"{variant}.pt",
             Path(f"{variant}.pt"),
         ]
         for c in candidates:
@@ -86,16 +247,19 @@ class YoloObjectDetector:
             )
             for fb in (
                 self._settings.models_dir / "yolo11n.onnx",
+                PROJECT_ROOT / "yolo11n.onnx",
                 Path("yolo11n.onnx"),
                 Path(self._settings.yolo_model_path).with_suffix(".onnx"),
+                PROJECT_ROOT / self._settings.yolo_model_path,
                 Path(self._settings.yolo_model_path),
             ):
                 if fb.is_file():
                     return fb
 
-        return Path(self._settings.yolo_model_path)
+        root_pt = PROJECT_ROOT / self._settings.yolo_model_path
+        return root_pt if root_pt.is_file() else Path(self._settings.yolo_model_path)
 
-    def _load_model(self, variant: Optional[str] = None):
+    def _load_model(self, variant: Optional[str] = None) -> _OrtYoloSession:
         req_variant = (variant or self._settings.yolo_model_variant or "yolo11n").strip().lower()
         target_path = self._resolve_model_candidate(req_variant)
         cache_key = str(target_path)
@@ -107,60 +271,32 @@ class YoloObjectDetector:
             if cache_key in self._models:
                 return self._models[cache_key]
 
-            # Tune CPU thread counts for low-RAM 1-2 vCPU VPS before ONNX/YOLO init
+            # Tune CPU thread counts for low-RAM 1-2 vCPU VPS before ONNX init
             os.environ.setdefault("OMP_NUM_THREADS", str(max(1, self._settings.onnx_intra_threads)))
             os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
-            try:
-                import onnxruntime as ort
 
-                ort.set_default_logger_severity(3)
-            except Exception as exc:
-                logger.debug("ONNXRuntime pre-config note: %s", exc)
+            onnx_path = target_path if target_path.suffix.lower() == ".onnx" else target_path.with_suffix(".onnx")
+            if onnx_path.is_file():
+                logger.info("Loading ONNX YOLO model via ONNXRuntime from %s", onnx_path)
+                session = _OrtYoloSession(
+                    onnx_path=onnx_path,
+                    default_imgsz=self._settings.yolo_imgsz,
+                    intra_threads=self._settings.onnx_intra_threads,
+                    inter_threads=self._settings.onnx_inter_threads,
+                )
+                self._models[str(onnx_path)] = session
+                self._models[cache_key] = session
+                self._loaded_variant = onnx_path.stem
+                return session
 
-            from ultralytics import YOLO
-
-            if target_path.suffix.lower() == ".onnx":
-                logger.info("Loading ONNX YOLO model from %s", target_path)
-                model = YOLO(str(target_path), task="detect")
-                self._models[cache_key] = model
-                self._loaded_variant = target_path.stem
-                return model
-
-            onnx_path = target_path.with_suffix(".onnx")
-            if self._settings.yolo_use_onnx:
-                if onnx_path.is_file():
-                    model = YOLO(str(onnx_path), task="detect")
-                    self._models[str(onnx_path)] = model
-                    self._models[cache_key] = model
-                    self._loaded_variant = onnx_path.stem
-                    return model
-
-                logger.info("Exporting %s to ONNX for low-RAM CPU inference...", target_path)
-                base_model = YOLO(str(target_path))
-                try:
-                    exported = base_model.export(
-                        format="onnx",
-                        imgsz=self._settings.yolo_imgsz,
-                        simplify=True,
-                    )
-                    exp_path = Path(exported)
-                    model = YOLO(str(exp_path), task="detect")
-                    self._models[cache_key] = model
-                    self._loaded_variant = exp_path.stem
-                    return model
-                except Exception as exc:
-                    logger.warning("ONNX export failed (%s); using PyTorch weights.", exc)
-                    self._models[cache_key] = base_model
-                    self._loaded_variant = target_path.stem
-                    return base_model
-
-            model = YOLO(str(target_path))
-            self._models[cache_key] = model
-            self._loaded_variant = target_path.stem
-            return model
+            raise FileNotFoundError(
+                f"ONNX model not found for variant '{req_variant}' (checked {onnx_path}). "
+                "Export it on PC with requirements-export.txt: "
+                f"python backend/scripts/download_yolo_model.py --variant {req_variant}"
+            )
 
     def _verify_borderline_person(
-        self, model, image: np.ndarray, bbox: List[float], target_conf: float
+        self, model: _OrtYoloSession, image: np.ndarray, bbox: List[float], target_conf: float
     ) -> Optional[float]:
         """2-Pass Zoom Re-check: crop padded region around borderline person and verify."""
         h, w = image.shape[:2]
@@ -182,18 +318,15 @@ class YoloObjectDetector:
             return None
 
         verify_floor = max(0.30, target_conf * 0.90)
-        res = model.predict(
-            source=crop,
+        preds = model.predict(
+            crop,
             conf=verify_floor,
-            classes=[self.PERSON_CLASS_ID],
-            imgsz=self._settings.yolo_imgsz,
-            device="cpu",
-            verbose=False,
+            class_ids=[self.PERSON_CLASS_ID],
         )
-        if not res or res[0].boxes is None or len(res[0].boxes) == 0:
+        if not preds:
             return None
 
-        best_conf = max(float(b.conf[0].item()) for b in res[0].boxes)
+        best_conf = max(score for _, score, _ in preds)
         return best_conf if best_conf >= verify_floor else None
 
     def detect_objects(
@@ -203,7 +336,7 @@ class YoloObjectDetector:
         tracked_classes: Optional[List[str]] = None,
         variant: Optional[str] = None,
     ) -> List[DetectionBox]:
-        """Run multi-class detection + 2-Pass Zoom Re-check on borderline persons."""
+        """Run multi-class ONNX detection + 2-Pass Zoom Re-check on borderline persons."""
         model = self._load_model(variant=variant)
 
         wanted_names = tracked_classes or ["person"]
@@ -221,26 +354,19 @@ class YoloObjectDetector:
         )
 
         with self._infer_lock:
-            results = model.predict(
-                source=image,
+            raw_preds = model.predict(
+                image,
                 conf=low_conf,
-                classes=class_ids,
-                imgsz=self._settings.yolo_imgsz,
-                device="cpu",
-                verbose=False,
+                class_ids=class_ids,
             )
 
             detections: List[DetectionBox] = []
-            if not results or results[0].boxes is None:
+            if not raw_preds:
                 return detections
 
             borderline_checked = 0
-            for box in results[0].boxes:
-                cls_id = int(box.cls[0].item())
+            for cls_id, conf, xyxy in raw_preds:
                 label = ID_TO_LABEL.get(cls_id, "object")
-                conf = float(box.conf[0].item())
-                xyxy = [float(v) for v in box.xyxy[0].tolist()]
-
                 if label == "person":
                     if conf >= confidence_threshold:
                         detections.append(

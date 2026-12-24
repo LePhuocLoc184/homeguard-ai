@@ -1,0 +1,39 @@
+# Git & IDE
+.git
+.vscode
+.idea
+.DS_Store
+
+# Secrets & local runtime data (mounted via volumes, NEVER baked into image)
+.env
+.env.*
+!.env.example
+data/
+storage/
+ftp_root/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite3
+*.hgbackup
+*.dump
+
+# Python venvs & caches
+.venv/
+venv/
+backend/.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Frontend build artifacts & deps (built cleanly in Stage 1)
+frontend/node_modules/
+frontend/dist/
+
+# Large AI weights (mounted via volumes, not copied into image context)
+*.onnx
+*.pt
+
+# Test simulator & docs
+simulator/
+docs/

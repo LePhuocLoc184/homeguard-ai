@@ -1,0 +1,9 @@
+# PC-only dependencies for exporting YOLO .pt weights to .onnx
+# Runtime containers and production servers only need backend/requirements.txt (onnxruntime).
+# Install on PC with: pip install --extra-index-url https://download.pytorch.org/whl/cpu -r backend/requirements-export.txt
+torch
+torchvision
+ultralytics>=8.3.0
+onnx>=1.17.0
+onnxslim>=0.1.50
+onnxscript>=0.1.0

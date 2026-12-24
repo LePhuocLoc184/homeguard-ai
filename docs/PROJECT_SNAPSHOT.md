@@ -12,9 +12,9 @@
 | **Phiên bản / Phase** | `v5.0.0` runtime — **Phase 6 (PostgreSQL Dual-Role, OWASP Hardening & Ops Polish)** |
 | **Ngày cập nhật** | `2026-12-24` |
 | **Git HEAD (trước sửa chưa commit)** | Nhánh làm việc tại commit gốc `b54f2c9` |
-| **Python Runtime** | `Python 3.11.9` (`psycopg[binary]`, `fastapi`, `sqlalchemy>=2.0`, `ultralytics`, `onnxruntime`, `opencv-python-headless`, `cryptography`) |
+| **Python Runtime** | `Python 3.11.9` — Runtime Docker **không còn PyTorch/Ultralytics** (`detector.py` chạy trực tiếp `onnxruntime.InferenceSession` + OpenCV + NumPy với `backend/models/yolo11n.onnx`); gói export `.pt -> .onnx` tách riêng sang `backend/requirements-export.txt` |
 | **Frontend Runtime** | `Node v24.12.0` • `react ^18.3.1` • `vite ^6.0.5` • `tailwindcss ^3.4.17` • `postcss ^8.4.49` • `lucide-react ^0.468.0` |
-| **Database / Container** | PostgreSQL `17-alpine` (mặc định Docker VPS) + SQLite fallback (local dev) |
+| **Database / Container** | Full Docker Compose: `homeguard-postgres` (`postgres:17-alpine`, khóa kín `5432/tcp` trong `internal_net`, RAM `27.66 MiB / 384 MiB`) + `homeguard-ai` (RAM `112.9 MiB / 1.367 GiB`, image `408 MB` content / `1.45 GB` disk usage) |
 
 ### Trạng thái từng Module
 
@@ -37,6 +37,7 @@
 
 ```text
 homeguard-ai/
+├── .dockerignore                     # Loại .env, data/, storage/, .venv/, node_modules/, *.pt, *.onnx khỏi Docker context
 ├── .env.example                      # Mẫu biến môi trường đầy đủ (Phase 1–6)
 ├── .gitignore                        # Loại .env, data/, storage/, ftp_root/, *.db, *.pt, *.onnx
 ├── Dockerfile                        # Multi-stage Node 20 -> Python 3.11-slim + postgresql-client, user non-root
@@ -52,7 +53,8 @@ homeguard-ai/
 │   ├── requirements.txt              # Dependency tối giản cho script simulator client
 │   └── send_test.py                  # Giả lập camera local: webcam/folder + motion gate -> HTTP/FTP
 ├── backend/
-│   ├── requirements.txt              # Dependencies Python (>= style, psycopg[binary]>=3.2.0)
+│   ├── requirements.txt              # Dependencies runtime siêu nhẹ (không PyTorch/Ultralytics)
+│   ├── requirements-export.txt       # Dependencies PC-only để export YOLO .pt -> .onnx (ultralytics, torch, onnxscript)
 │   ├── scripts/
 │   │   ├── download_face_models.py   # Tải YuNet & SFace ONNX từ opencv_zoo vào backend/models/
 │   │   ├── download_yolo_model.py    # Export/tải yolo11n / yolo11s sang ONNX
@@ -69,7 +71,7 @@ homeguard-ai/
 │       ├── ai_pipeline/
 │       │   ├── interfaces.py         # DetectionBox, PipelineContext, PipelineResult, PipelineStage ABC
 │       │   ├── image_enhancer.py     # Privacy Mask, CLAHE+Gamma ban đêm/ngược sáng, Thumbnail WebP/JPEG 480px
-│       │   ├── detector.py           # YOLO11n/s ONNX CPU + 2-Pass Zoom Re-check + multi-class COCO + OMP tuning
+│       │   ├── detector.py           # YOLO11n/s thuần ONNXRuntime InferenceSession + 2-Pass Zoom Re-check (không cần PyTorch)
 │       │   ├── yolo_detector.py      # [COMPAT ALIAS] Re-export YoloObjectDetector từ detector.py
 │       │   ├── roi_filter.py         # Zone Studio filter: forbidden, warning, ignore, active_modes, package_watch
 │       │   ├── face_recognizer.py    # YuNet + SFace TTA, quality score 0–100, Anti-Spoof Lite, vectorized matrix search
@@ -277,12 +279,11 @@ $env:PYTHONPATH = "backend"; backend\.venv\Scripts\uvicorn.exe app.main:app --ho
 cd frontend; npm run dev
 backend\.venv\Scripts\python.exe simulator\send_test.py --source webcam --index 0 --mode http --motion --preview
 
-# 3. Chuyển đổi sang PostgreSQL, Kiểm tra bảo mật & Backup
-$env:PYTHONPATH = "backend"
-backend\.venv\Scripts\python.exe backend\scripts\generate_env_secrets.py
-backend\.venv\Scripts\python.exe backend\scripts\migrate_sqlite_to_pg.py --sqlite data/homeguard.db --pg-url postgresql+psycopg://homeguard_migrator:<PASS>@127.0.0.1:5432/homeguard
-backend\.venv\Scripts\python.exe backend\scripts\security_check.py
-backend\.venv\Scripts\python.exe backend\scripts\backup_pg.py --passphrase "<PASS>" --keep 7
+# 3. Vận hành Full Docker Compose (http://localhost:8000) & Bảo mật/Backup
+docker compose up -d --build
+docker compose logs -f homeguard
+docker compose exec -T homeguard python backend/scripts/security_check.py
+docker compose exec homeguard python backend/scripts/backup_pg.py --keep 7
 ```
 
 ---
@@ -295,7 +296,8 @@ backend\.venv\Scripts\python.exe backend\scripts\backup_pg.py --passphrase "<PAS
 ---
 
 ## 9. Vấn đề tồn đọng, Hạn chế đã biết & Khuyến nghị tiếp theo
-- **Local Dev DB:** PostgreSQL 17 Docker (`homeguard-postgres`) đã dựng, migrate dữ liệu từ `data/homeguard.db` (`52` audit rows, `max_abs_diff = 0.00e+00`) và `.env` đang trỏ `127.0.0.1:5432` để chạy `uvicorn` trực tiếp trên Windows host. Khi chuyển sang chạy full Docker Compose hoặc đưa lên VPS, cần đổi `@127.0.0.1:5432` thành `@postgres:5432` trong `.env` và đóng `ports` + `- default` trên service `postgres` trong `docker-compose.yml`.
+- **Môi trường Docker Full Stack (Verified):** Hệ thống chạy full Docker Compose tại `http://localhost:8000` (`homeguard-ai` + `homeguard-postgres`, `DATABASE_URL` & `MIGRATION_DATABASE_URL` trỏ `@postgres:5432`, cổng `5432/tcp` khóa kín trong `internal_net`, không mở ra host). Nhờ `detector.py` chạy trực tiếp `onnxruntime.InferenceSession` + OpenCV + NumPy với `backend/models/yolo11n.onnx` (gỡ hoàn toàn PyTorch/Ultralytics khỏi `backend/requirements.txt`, tách sang `backend/requirements-export.txt`, kèm `.dockerignore`), image `homeguard-ai` còn **`408 MB` content / `1.45 GB` disk usage**, `docker stats` thực tế chỉ tốn **`112.9 MiB / 1.367 GiB`** (`homeguard-ai`) và **`27.66 MiB / 384 MiB`** (`homeguard-postgres`), đồng thời đã dọn `12.69 GB` Docker Build Cache + `~1.4 GB` Windows `pip` cache.
+- **Trạng thái Bảo mật & Audit:** `main.py` đã đặt logger `httpx` ở mức `WARNING` để chặn log URL chứa `TELEGRAM_BOT_TOKEN`. `security_check.py` trong container đạt **`PASS=9 | WARN=2 | FAIL=0`** (2 mục `WARN` dự kiến khi test HTTP local: `APP_ENV=development` và `REQUIRE_CAMERA_TOKEN=false`, cần đổi sang `production` & `true` khi lên VPS); `audit_logs` giữ nguyên **`52/52`** bản ghi hash chain và chặn `DELETE`/`UPDATE` dưới role `homeguard_app`.
 - **Giới hạn tài nguyên VPS 1GB RAM:** Khuyến nghị giữ `YOLO_MODEL_VARIANT=yolo11n`, `AI_WORKER_THREADS=1..2`, `POSTGRES` giới hạn `mem_limit: 384m` (`shared_buffers=128MB`, `max_connections=25`).
 - **Yêu cầu thủ công trước Production:**
   1. Xoay `TELEGRAM_BOT_TOKEN` qua `@BotFather` (`/revoke`) nếu từng chia sẻ.
@@ -310,3 +312,4 @@ backend\.venv\Scripts\python.exe backend\scripts\backup_pg.py --passphrase "<PAS
 | Ngày | Phase / Commit | Thay đổi chính | File ảnh hưởng chính | Config / DB thay đổi |
 |---|---|---|---|---|
 | `2026-12-24` | Phase 6 (Fix PG/TZ/F10/SSE) | Reset & migrate PostgreSQL 17 Docker (`52/52` audit chain `MATCH`, chặn `DELETE/UPDATE` `audit_logs` ở DB); thêm `UtcDateTime` + `datetime.js` sửa lệch `+07:00`; thêm `_AUDIT_WRITE_LOCK`/`pg_advisory_xact_lock` chống fork audit chain; cải thiện JSON fence + prompt F10 & burst fall flag + `camera_fall_enabled`; bỏ GZip trên `/api/stream/*` & thêm Vite proxy `/api/stream` `timeout: 0` | `models.py`, `auth_service.py`, `schemas.py`, `event_service.py`, `vision_llm.py`, `ingestion_service.py`, `main.py`, `stream.py`, `migrate_sqlite_to_pg.py`, `frontend/vite.config.js`, `frontend/src/utils/datetime.js`, `App.jsx`, `EventTimeline.jsx`, `CommandCenter.jsx`, `CameraManager.jsx`, `AdminSystemView.jsx`, `WallboardModal.jsx`, `docs/PROJECT_SNAPSHOT.md` | PostgreSQL local kích hoạt (`127.0.0.1:5432` dev); sửa serialization UTC `+00:00`/`Z` |
+| `2026-12-24` | Phase 6 (ONNX-only Slim Docker & Full Compose) | Chuyển `detector.py` sang `onnxruntime.InferenceSession` + OpenCV + NumPy trực tiếp (không còn PyTorch/Ultralytics ở runtime, tách sang `requirements-export.txt`), export `backend/models/yolo11n.onnx` (`10.1 MB`); khóa kín `5432/tcp` trong `internal_net`, chuẩn hóa `.dockerignore`, thêm `COPY .gitignore` & chặn `httpx` log URL Telegram Bot Token; dựng full Docker Compose (`homeguard-ai` `112.9 MiB / 1.367 GiB`, `homeguard-postgres` `27.66 MiB / 384 MiB`, image `408 MB` content / `1.45 GB` disk, `security_check` `PASS=9 | WARN=2 | FAIL=0`, `audit_logs` `52/52` Append-Only) và dọn `12.69 GB` Build Cache + `1.4 GB` `pip` cache | `detector.py`, `requirements.txt`, `requirements-export.txt`, `Dockerfile`, `.dockerignore`, `docker-compose.yml`, `main.py`, `docs/PROJECT_SNAPSHOT.md` | `@postgres:5432`, khóa kín `5432/tcp` trong `internal_net`, ONNX-only CPU runtime |
