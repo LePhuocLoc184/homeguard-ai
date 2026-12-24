@@ -1,18 +1,68 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { X, Camera, Upload, Trash2, Check, RotateCcw } from 'lucide-react';
+import { X, Camera, Upload, Trash2, Check, RotateCcw, Package } from 'lucide-react';
 import { api } from '../api/client';
+import Button from './ui/Button';
+import Badge from './ui/Badge';
+
+const ZONE_TYPES = [
+  {
+    id: 'forbidden',
+    label: 'Vùng cấm (Đỏ)',
+    desc: 'Báo động cao (RED) khi có người lọt vào',
+    fill: 'rgba(239, 68, 68, 0.24)',
+    stroke: '#ef4444',
+    tone: 'red',
+  },
+  {
+    id: 'warning',
+    label: 'Cảnh báo nhẹ (Vàng)',
+    desc: 'Chú ý (YELLOW) cho sân ngoài / hành lang',
+    fill: 'rgba(245, 158, 11, 0.24)',
+    stroke: '#f59e0b',
+    tone: 'yellow',
+  },
+  {
+    id: 'ignore',
+    label: 'Bỏ qua báo nhầm (Xám)',
+    desc: 'Lọc bỏ cây rung, bóng đèn, vật tĩnh lặp lại',
+    fill: 'rgba(148, 163, 184, 0.28)',
+    stroke: '#94a3b8',
+    tone: 'neutral',
+  },
+  {
+    id: 'privacy',
+    label: 'Che mờ riêng tư (Đen/Tím)',
+    desc: 'Che đen vĩnh viễn TRƯỚC khi lưu đĩa & gửi LLM',
+    fill: 'rgba(15, 12, 28, 0.94)',
+    stroke: '#a855f7',
+    tone: 'purple',
+  },
+];
+
+const MODE_LABELS = [
+  { id: 'home', label: 'Ở nhà' },
+  { id: 'away', label: 'Vắng nhà' },
+  { id: 'night', label: 'Ngủ đêm' },
+];
 
 export default function RoiEditorModal({ camera, onClose, onSaved }) {
   const [polygons, setPolygons] = useState(() =>
     (camera.roi_polygons || []).map((p) => ({
       name: p.name || 'Vùng cấm',
+      zone_type: p.zone_type || 'forbidden',
       points: p.points.map(([x, y]) => [x, y]),
+      active_modes: p.active_modes?.length ? p.active_modes : ['away', 'night'],
+      package_watch: Boolean(p.package_watch),
     }))
   );
   const [draftPoints, setDraftPoints] = useState([]);
-  const [zoneName, setZoneName] = useState('Vùng cấm 1');
+  const [zoneName, setZoneName] = useState('Cổng chính');
+  const [zoneType, setZoneType] = useState('forbidden');
+  const [activeModes, setActiveModes] = useState(['away', 'night']);
+  const [packageWatch, setPackageWatch] = useState(false);
+
   const [bgUrl, setBgUrl] = useState(camera.last_snapshot_url || '');
-  const [draggingIdx, setDraggingIdx] = useState(null); // { polyIdx, ptIdx }
+  const [draggingIdx, setDraggingIdx] = useState(null);
   const [webcamActive, setWebcamActive] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -30,9 +80,7 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
     setWebcamActive(false);
   }, []);
 
-  useEffect(() => {
-    return () => stopWebcam();
-  }, [stopWebcam]);
+  useEffect(() => () => stopWebcam(), [stopWebcam]);
 
   const startWebcam = async () => {
     setError('');
@@ -41,9 +89,7 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
       streamRef.current = stream;
       setWebcamActive(true);
       setTimeout(() => {
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-        }
+        if (videoRef.current) videoRef.current.srcObject = stream;
       }, 50);
     } catch (err) {
       setError(`Không thể mở webcam: ${err.message}`);
@@ -61,13 +107,6 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
     stopWebcam();
   };
 
-  const handleUploadBg = (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    stopWebcam();
-    setBgUrl(URL.createObjectURL(file));
-  };
-
   const redraw = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -79,16 +118,16 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
     if (imgRef.current && imgRef.current.complete && imgRef.current.naturalWidth > 0) {
       ctx.drawImage(imgRef.current, 0, 0, w, h);
     } else {
-      ctx.fillStyle = '#0f172a';
+      ctx.fillStyle = '#0B0F17';
       ctx.fillRect(0, 0, w, h);
-      ctx.fillStyle = '#64748b';
+      ctx.fillStyle = '#9CA3AF';
       ctx.font = '14px sans-serif';
-      ctx.fillText('Chưa có ảnh nền — hãy chụp webcam hoặc tải ảnh lên', 24, h / 2);
+      ctx.fillText('Chưa có ảnh nền — hãy chụp webcam hoặc tải ảnh mẫu lên', 24, h / 2);
     }
 
-    // Draw saved polygons
     polygons.forEach((poly) => {
       if (poly.points.length < 3) return;
+      const zStyle = ZONE_TYPES.find((z) => z.id === poly.zone_type) || ZONE_TYPES[0];
       ctx.beginPath();
       poly.points.forEach(([nx, ny], idx) => {
         const px = nx * w;
@@ -97,30 +136,30 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
         else ctx.lineTo(px, py);
       });
       ctx.closePath();
-      ctx.fillStyle = 'rgba(239, 68, 68, 0.22)';
+      ctx.fillStyle = zStyle.fill;
       ctx.fill();
-      ctx.strokeStyle = '#f97316';
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = zStyle.stroke;
+      ctx.lineWidth = 2.2;
       ctx.stroke();
 
       poly.points.forEach(([nx, ny]) => {
         ctx.beginPath();
         ctx.arc(nx * w, ny * h, 5, 0, Math.PI * 2);
-        ctx.fillStyle = '#fb923c';
+        ctx.fillStyle = zStyle.stroke;
         ctx.fill();
-        ctx.strokeStyle = '#fff';
+        ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = 1.5;
         ctx.stroke();
       });
 
       const [lx, ly] = poly.points[0];
-      ctx.fillStyle = '#fed7aa';
-      ctx.font = 'bold 13px sans-serif';
-      ctx.fillText(poly.name, lx * w + 6, Math.max(ly * h - 8, 16));
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 12px sans-serif';
+      ctx.fillText(`${poly.name} [${poly.zone_type}]`, lx * w + 6, Math.max(ly * h - 8, 16));
     });
 
-    // Draw current draft polygon
     if (draftPoints.length > 0) {
+      const dStyle = ZONE_TYPES.find((z) => z.id === zoneType) || ZONE_TYPES[0];
       ctx.beginPath();
       draftPoints.forEach(([nx, ny], idx) => {
         const px = nx * w;
@@ -128,10 +167,9 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
         if (idx === 0) ctx.moveTo(px, py);
         else ctx.lineTo(px, py);
       });
-      ctx.strokeStyle = '#38bdf8';
+      ctx.strokeStyle = dStyle.stroke;
       ctx.lineWidth = 2;
       ctx.stroke();
-
       draftPoints.forEach(([nx, ny]) => {
         ctx.beginPath();
         ctx.arc(nx * w, ny * h, 5, 0, Math.PI * 2);
@@ -139,7 +177,7 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
         ctx.fill();
       });
     }
-  }, [polygons, draftPoints]);
+  }, [polygons, draftPoints, zoneType]);
 
   useEffect(() => {
     redraw();
@@ -159,21 +197,16 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
 
-    // Check if clicking near an existing vertex to drag
     for (let pIdx = 0; pIdx < polygons.length; pIdx++) {
       for (let vIdx = 0; vIdx < polygons[pIdx].points.length; vIdx++) {
         const [nx, ny] = polygons[pIdx].points[vIdx];
-        const vx = nx * rect.width;
-        const vy = ny * rect.height;
-        if (Math.hypot(mx - vx, my - vy) <= 10) {
+        if (Math.hypot(mx - nx * rect.width, my - ny * rect.height) <= 10) {
           setDraggingIdx({ polyIdx: pIdx, ptIdx: vIdx });
           return;
         }
       }
     }
-
-    const pt = getNormalizedCoords(e);
-    setDraftPoints((prev) => [...prev, pt]);
+    setDraftPoints((prev) => [...prev, getNormalizedCoords(e)]);
   };
 
   const handleMouseMove = (e) => {
@@ -182,30 +215,38 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
     setPolygons((prev) =>
       prev.map((poly, pIdx) => {
         if (pIdx !== draggingIdx.polyIdx) return poly;
-        const nextPts = poly.points.map((pt, vIdx) =>
-          vIdx === draggingIdx.ptIdx ? [nx, ny] : pt
-        );
-        return { ...poly, points: nextPts };
+        return {
+          ...poly,
+          points: poly.points.map((pt, vIdx) => (vIdx === draggingIdx.ptIdx ? [nx, ny] : pt)),
+        };
       })
     );
   };
 
-  const handleMouseUp = () => {
-    setDraggingIdx(null);
+  const toggleDraftMode = (m) => {
+    setActiveModes((prev) =>
+      prev.includes(m) ? prev.filter((x) => x !== m) : [...prev, m]
+    );
   };
 
   const finishDraftPolygon = () => {
     if (draftPoints.length < 3) {
-      setError('Một vùng ROI cần ít nhất 3 đỉnh.');
+      setError('Cần chấm ít nhất 3 đỉnh để tạo đa giác.');
       return;
     }
     setError('');
     setPolygons((prev) => [
       ...prev,
-      { name: zoneName.trim() || `Vùng ${prev.length + 1}`, points: draftPoints },
+      {
+        name: zoneName.trim() || `Vùng ${prev.length + 1}`,
+        zone_type: zoneType,
+        points: draftPoints,
+        active_modes: activeModes.length ? activeModes : ['away', 'night'],
+        package_watch: packageWatch,
+      },
     ]);
     setDraftPoints([]);
-    setZoneName(`Vùng cấm ${polygons.length + 2}`);
+    setZoneName(`Vùng ${polygons.length + 2}`);
   };
 
   const handleSave = async () => {
@@ -224,15 +265,15 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
-      <div className="max-h-[95vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-4 space-y-4">
-        <div className="flex items-center justify-between">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-3 sm:p-6 backdrop-blur-sm">
+      <div className="flex max-h-[95vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl">
+        <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
           <div>
-            <h3 className="text-base font-semibold text-white">
-              Cấu hình vùng cấm (ROI) — {camera.name}
+            <h3 className="text-base font-bold text-ink">
+              Interactive Zone Studio — {camera.name}
             </h3>
-            <p className="text-xs text-slate-400">
-              Click để chấm đỉnh đa giác, kéo đỉnh để chỉnh sửa. Để trống = giám sát toàn khung hình.
+            <p className="text-xs text-muted">
+              Click lên ảnh để chấm đỉnh đa giác, kéo đỉnh để tinh chỉnh. Để trống = giám sát toàn khung.
             </p>
           </div>
           <button
@@ -241,173 +282,254 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
               stopWebcam();
               onClose();
             }}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+            className="rounded-lg p-1.5 text-muted hover:text-ink"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700">
-            <Upload className="h-3.5 w-3.5" />
-            <span>Tải ảnh mẫu</span>
-            <input type="file" accept="image/*" className="hidden" onChange={handleUploadBg} />
-          </label>
+        <div className="grid flex-1 grid-cols-1 gap-5 overflow-y-auto p-5 lg:grid-cols-12">
+          {/* Left Canvas */}
+          <div className="lg:col-span-8 space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-elevated px-3 py-1.5 text-xs font-medium text-ink hover:bg-slate-800/20">
+                <Upload className="h-3.5 w-3.5" />
+                <span>Tải ảnh nền</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) {
+                      stopWebcam();
+                      setBgUrl(URL.createObjectURL(f));
+                    }
+                  }}
+                />
+              </label>
 
-          {!webcamActive ? (
-            <button
-              type="button"
-              onClick={startWebcam}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-3 py-1.5 text-xs font-medium text-indigo-300 hover:bg-indigo-500/25"
-            >
-              <Camera className="h-3.5 w-3.5" />
-              <span>Chụp từ Webcam</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={captureWebcamFrame}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
-            >
-              <Camera className="h-3.5 w-3.5" />
-              <span>Chụp frame này làm nền</span>
-            </button>
-          )}
+              {!webcamActive ? (
+                <Button size="sm" variant="secondary" onClick={startWebcam}>
+                  <Camera className="h-3.5 w-3.5 text-sky-400" />
+                  <span>Chụp từ Webcam</span>
+                </Button>
+              ) : (
+                <Button size="sm" variant="success" onClick={captureWebcamFrame}>
+                  <Camera className="h-3.5 w-3.5" />
+                  <span>Chụp frame này làm nền</span>
+                </Button>
+              )}
 
-          {camera.last_snapshot_url && (
-            <button
-              type="button"
-              onClick={() => {
-                stopWebcam();
-                setBgUrl(camera.last_snapshot_url);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span>Ảnh gần nhất</span>
-            </button>
-          )}
-        </div>
-
-        {webcamActive && (
-          <video
-            ref={videoRef}
-            autoPlay
-            playsInline
-            muted
-            className="max-h-64 w-full rounded-xl border border-indigo-500/40 bg-black object-contain"
-          />
-        )}
-
-        {bgUrl && (
-          <img
-            ref={imgRef}
-            src={bgUrl}
-            alt="ROI background"
-            className="hidden"
-            onLoad={redraw}
-          />
-        )}
-
-        <canvas
-          ref={canvasRef}
-          width={800}
-          height={450}
-          onMouseDown={handleMouseDown}
-          onMouseMove={handleMouseMove}
-          onMouseUp={handleMouseUp}
-          className="w-full cursor-crosshair rounded-xl border border-slate-700 bg-slate-950"
-        />
-
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              type="text"
-              value={zoneName}
-              onChange={(e) => setZoneName(e.target.value)}
-              placeholder="Tên vùng..."
-              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
-            />
-            <button
-              type="button"
-              onClick={finishDraftPolygon}
-              disabled={draftPoints.length < 3}
-              className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-40"
-            >
-              <Check className="h-3.5 w-3.5" />
-              <span>Chốt vùng ({draftPoints.length} đỉnh)</span>
-            </button>
-            {draftPoints.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setDraftPoints([])}
-                className="rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
-              >
-                Hủy nét đang vẽ
-              </button>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              setPolygons([]);
-              setDraftPoints([]);
-            }}
-            className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-300 hover:bg-rose-500/20"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            <span>Xóa tất cả vùng</span>
-          </button>
-        </div>
-
-        {polygons.length > 0 && (
-          <div className="flex flex-wrap gap-2">
-            {polygons.map((poly, idx) => (
-              <span
-                key={idx}
-                className="inline-flex items-center gap-1.5 rounded-full border border-orange-500/30 bg-orange-500/10 px-2.5 py-1 text-xs text-orange-200"
-              >
-                {poly.name} ({poly.points.length} đỉnh)
-                <button
-                  type="button"
-                  onClick={() =>
-                    setPolygons((prev) => prev.filter((_, i) => i !== idx))
-                  }
-                  className="text-orange-300 hover:text-white"
+              {camera.last_snapshot_url && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    stopWebcam();
+                    setBgUrl(camera.last_snapshot_url);
+                  }}
                 >
-                  ×
-                </button>
-              </span>
-            ))}
-          </div>
-        )}
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>Ảnh gần nhất</span>
+                </Button>
+              )}
+            </div>
 
-        {error && (
-          <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
-            {error}
-          </div>
-        )}
+            {webcamActive && (
+              <video
+                ref={videoRef}
+                autoPlay
+                playsInline
+                muted
+                className="max-h-56 w-full rounded-xl border border-sky-500/40 bg-black object-contain"
+              />
+            )}
 
-        <div className="flex justify-end gap-2 pt-2">
-          <button
-            type="button"
-            onClick={() => {
-              stopWebcam();
-              onClose();
-            }}
-            className="rounded-xl border border-slate-700 px-4 py-2 text-sm text-slate-300 hover:bg-slate-800"
-          >
-            Đóng
-          </button>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={handleSave}
-            className="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
-          >
-            {saving ? 'Đang lưu...' : 'Lưu cấu hình ROI'}
-          </button>
+            {bgUrl && <img ref={imgRef} src={bgUrl} alt="" className="hidden" onLoad={redraw} />}
+
+            <canvas
+              ref={canvasRef}
+              width={864}
+              height={486}
+              onMouseDown={handleMouseDown}
+              onMouseMove={handleMouseMove}
+              onMouseUp={() => setDraggingIdx(null)}
+              className="aspect-video w-full cursor-crosshair rounded-xl border border-line bg-[#0B0F17]"
+            />
+          </div>
+
+          {/* Right Controls & Zone Rules */}
+          <div className="lg:col-span-4 flex flex-col justify-between space-y-4">
+            <div className="space-y-4">
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-ink">
+                  1. Chọn loại vùng đang vẽ
+                </label>
+                <div className="grid grid-cols-1 gap-2">
+                  {ZONE_TYPES.map((z) => (
+                    <button
+                      key={z.id}
+                      type="button"
+                      onClick={() => setZoneType(z.id)}
+                      className={`rounded-xl border p-2.5 text-left transition ${
+                        zoneType === z.id
+                          ? 'border-indigo-500 bg-indigo-500/10'
+                          : 'border-line bg-elevated hover:border-slate-600'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-ink">{z.label}</span>
+                        <span
+                          className="h-2.5 w-2.5 rounded-full"
+                          style={{ backgroundColor: z.stroke }}
+                        />
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-muted">{z.desc}</p>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-line bg-elevated p-3 space-y-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-muted">Tên vùng</label>
+                  <input
+                    type="text"
+                    value={zoneName}
+                    onChange={(e) => setZoneName(e.target.value)}
+                    className="w-full rounded-lg border border-line bg-canvas px-2.5 py-1.5 text-xs text-ink"
+                  />
+                </div>
+
+                {(zoneType === 'forbidden' || zoneType === 'warning') && (
+                  <>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-muted">
+                        Kích hoạt ở chế độ nhà:
+                      </label>
+                      <div className="flex gap-1.5">
+                        {MODE_LABELS.map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => toggleDraftMode(m.id)}
+                            className={`rounded-lg px-2.5 py-1 text-xs font-medium ${
+                              activeModes.includes(m.id)
+                                ? 'bg-indigo-600 text-white'
+                                : 'border border-line bg-canvas text-muted'
+                            }`}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <label className="flex items-center gap-2 text-xs text-ink">
+                      <input
+                        type="checkbox"
+                        checked={packageWatch}
+                        onChange={(e) => setPackageWatch(e.target.checked)}
+                      />
+                      <Package className="h-3.5 w-3.5 text-sky-400" />
+                      <span>Canh hàng giao / vật để lại (Package Watch)</span>
+                    </label>
+                  </>
+                )}
+
+                <div className="flex gap-2">
+                  <Button
+                    size="sm"
+                    className="flex-1"
+                    disabled={draftPoints.length < 3}
+                    onClick={finishDraftPolygon}
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    <span>Chốt vùng ({draftPoints.length} đỉnh)</span>
+                  </Button>
+                  {draftPoints.length > 0 && (
+                    <Button size="sm" variant="secondary" onClick={() => setDraftPoints([])}>
+                      Hủy nét
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              {/* Saved zones list */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-ink">
+                    Danh sách vùng đã vẽ ({polygons.length})
+                  </span>
+                  {polygons.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPolygons([]);
+                        setDraftPoints([]);
+                      }}
+                      className="text-rose-400 hover:underline"
+                    >
+                      Xóa hết
+                    </button>
+                  )}
+                </div>
+                <div className="max-h-40 space-y-1.5 overflow-y-auto">
+                  {polygons.map((p, idx) => {
+                    const zMeta = ZONE_TYPES.find((z) => z.id === p.zone_type) || ZONE_TYPES[0];
+                    return (
+                      <div
+                        key={idx}
+                        className="flex items-center justify-between rounded-lg border border-line bg-elevated px-2.5 py-1.5 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-medium text-ink truncate">{p.name}</span>
+                            <Badge tone={zMeta.tone}>{p.zone_type}</Badge>
+                            {p.package_watch && <Badge tone="indigo">📦</Badge>}
+                          </div>
+                          {(p.zone_type === 'forbidden' || p.zone_type === 'warning') && (
+                            <div className="text-[10px] text-muted">
+                              Modes: {(p.active_modes || []).join(', ')}
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setPolygons((prev) => prev.filter((_, i) => i !== idx))}
+                          className="rounded p-1 text-muted hover:text-rose-400"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {error && (
+              <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-400">
+                {error}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 border-t border-line pt-3">
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  stopWebcam();
+                  onClose();
+                }}
+              >
+                Đóng
+              </Button>
+              <Button disabled={saving} onClick={handleSave}>
+                {saving ? 'Đang lưu...' : 'Lưu Zone Studio'}
+              </Button>
+            </div>
+          </div>
         </div>
       </div>
     </div>

@@ -1,12 +1,14 @@
-"""F05: Background camera heartbeat / offline health-check worker."""
+"""F05 + Phase 5 Disk Guard: Camera heartbeat health-check & VPS low-disk (<15%) warning."""
 
 import asyncio
 import logging
+import shutil
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from app.config import get_settings
 from app.database import db_session
-from app.models import Camera
+from app.models import Camera, SystemState
 from app.services.sse_service import get_sse_hub
 from app.services.telegram_bot import get_telegram_service
 
@@ -14,7 +16,8 @@ logger = logging.getLogger(__name__)
 
 
 def check_camera_health_once() -> int:
-    """Detect cameras that missed their heartbeat window and send a single offline alert."""
+    """Detect cameras that missed their heartbeat window and check VPS free disk space."""
+    settings = get_settings()
     now = datetime.now(timezone.utc)
     newly_offline = 0
     telegram = get_telegram_service()
@@ -38,14 +41,32 @@ def check_camera_health_once() -> int:
                 cam.offline_alerted_at = now
                 newly_offline += 1
                 msg = (
-                    f"[OFFLINE] Camera '{cam.name}' ({cam.id}) mat ket noi!\n"
-                    f"Lan cuoi nhan anh: {reference_time.strftime('%Y-%m-%d %H:%M:%S UTC')}\n"
-                    f"Nguong timeout: {cam.offline_timeout_minutes} phut."
+                    f"[OFFLINE] Camera '{cam.name}' ({cam.id}) mất kết nối!\n"
+                    f"Lần cuối nhận ảnh: {reference_time.strftime('%Y-%m-%d %H:%M:%S UTC')}\n"
+                    f"Ngưỡng timeout: {cam.offline_timeout_minutes} phút."
                 )
                 logger.warning(msg.replace("\n", " | "))
                 telegram.send_text_sync(msg)
                 get_sse_hub().publish_threadsafe(
                     "camera_updated", {"camera_id": cam.id, "is_offline": True}
+                )
+
+        # Phase 5: Low disk (<15%) proactive warning once per day
+        disk = shutil.disk_usage(".")
+        if disk.total > 0:
+            free_pct = (disk.free / disk.total) * 100.0
+            today_str = now.astimezone(ZoneInfo(settings.timezone)).strftime("%Y-%m-%d")
+            state = db.query(SystemState).filter(SystemState.id == 1).first()
+            if (
+                state is not None
+                and free_pct < settings.low_disk_warn_percent
+                and state.low_disk_alerted_date != today_str
+            ):
+                state.low_disk_alerted_date = today_str
+                db.add(state)
+                telegram.send_text_sync(
+                    f"⚠️ [CẢNH BÁO Ổ ĐĨA VPS] Dung lượng trống chỉ còn {free_pct:.1f}% "
+                    f"({disk.free / (1024**3):.2f} GB). Hãy kiểm tra hoặc dọn ảnh cũ!"
                 )
 
     return newly_offline

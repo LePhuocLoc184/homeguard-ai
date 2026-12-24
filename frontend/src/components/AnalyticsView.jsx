@@ -61,17 +61,17 @@ export default function AnalyticsView() {
                 <span>Tổng sự kiện ({days} ngày)</span>
                 <BarChart3 className="h-4 w-4 text-indigo-400" />
               </div>
-              <div className="mt-1 text-2xl font-bold text-ink">{data.total_events}</div>
+              <div className="mt-1 text-2xl font-bold text-ink tabular-nums">{data.total_events}</div>
             </Card>
             <Card>
               <div className="flex items-center justify-between text-xs text-muted">
                 <span>Độ trễ Vision LLM TB</span>
                 <Sparkles className="h-4 w-4 text-purple-400" />
               </div>
-              <div className="mt-1 text-2xl font-bold text-ink">
+              <div className="mt-1 text-2xl font-bold text-ink tabular-nums">
                 {data.avg_vision_latency_ms} ms
               </div>
-              <div className="text-[11px] text-muted">
+              <div className="text-[11px] text-muted tabular-nums">
                 {data.vision_calls_in_window} lượt phân tích
               </div>
             </Card>
@@ -80,7 +80,7 @@ export default function AnalyticsView() {
                 <span>Camera có báo nhầm</span>
                 <AlertTriangle className="h-4 w-4 text-amber-400" />
               </div>
-              <div className="mt-1 text-2xl font-bold text-ink">
+              <div className="mt-1 text-2xl font-bold text-ink tabular-nums">
                 {data.camera_false_positive_rates.filter((c) => c.false_positive > 0).length}
               </div>
             </Card>
@@ -105,7 +105,7 @@ export default function AnalyticsView() {
                           style={{ height: `${Math.max(pct, h.count > 0 ? 6 : 2)}%` }}
                         />
                       </div>
-                      <span className="text-[9px] text-muted">
+                      <span className="text-[9px] text-muted tabular-nums">
                         {h.hour % 3 === 0 ? h.hour : ''}
                       </span>
                     </div>
@@ -147,7 +147,7 @@ export default function AnalyticsView() {
                           <div className="bg-emerald-500" style={{ height: `${gPct}%` }} />
                         </div>
                       </div>
-                      <span className="text-[9px] text-muted">{d.date.slice(5)}</span>
+                      <span className="text-[9px] text-muted tabular-nums">{d.date.slice(5)}</span>
                     </div>
                   );
                 })}
@@ -168,7 +168,7 @@ export default function AnalyticsView() {
                   <div key={c.camera_id} className="space-y-1">
                     <div className="flex justify-between text-xs">
                       <span className="font-medium text-ink">{c.camera_name}</span>
-                      <span className="text-muted">
+                      <span className="text-muted tabular-nums">
                         {c.false_positive}/{c.total} ({c.false_positive_rate}%)
                       </span>
                     </div>

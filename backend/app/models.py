@@ -1,4 +1,4 @@
-"""SQLAlchemy ORM models for HomeGuard AI (Phase 1-4)."""
+"""SQLAlchemy ORM models for HomeGuard AI (Phase 1-5 Pro Edition)."""
 
 from datetime import datetime, timezone
 from typing import List, Optional
@@ -15,7 +15,7 @@ def utcnow() -> datetime:
 
 
 class User(Base):
-    """Dashboard user account with scrypt password hash and role (admin | viewer)."""
+    """Dashboard user account with scrypt password hash, role, and optional TOTP 2FA."""
 
     __tablename__ = "users"
 
@@ -25,6 +25,9 @@ class User(Base):
     role: Mapped[str] = mapped_column(String(16), nullable=False, default="viewer")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     token_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    totp_secret_enc: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    totp_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    recovery_codes_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False
     )
@@ -33,8 +36,79 @@ class User(Base):
     )
 
 
+class UserSession(Base):
+    """Server-tracked login session (stores SHA-256 hash of session token, never raw token)."""
+
+    __tablename__ = "user_sessions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    ip_address: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    user_agent: Mapped[str] = mapped_column(String(256), nullable=False, default="")
+    device_label: Mapped[str] = mapped_column(String(128), nullable=False, default="Web Browser")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    last_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    sudo_until: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class IpLockout(Base):
+    """Persistent progressive brute-force lockout record (web login & FTP)."""
+
+    __tablename__ = "ip_lockouts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ip_address: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    scope: Mapped[str] = mapped_column(String(32), nullable=False, default="web", index=True)
+    username_key: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    failed_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    locked_until: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_failed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+
+class ApiToken(Base):
+    """Scoped automation token (stores SHA-256 hash only) for webhooks/Shortcuts."""
+
+    __tablename__ = "api_tokens"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    token_prefix: Mapped[str] = mapped_column(String(16), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    scopes_json: Mapped[str] = mapped_column(Text, nullable=False, default='["mode:write"]')
+    created_by: Mapped[str] = mapped_column(String(64), nullable=False, default="admin")
+    expires_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_used_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+
 class AuditLog(Base):
-    """Security and administrative audit trail."""
+    """Tamper-evident hash-chained security and administrative audit trail."""
 
     __tablename__ = "audit_logs"
 
@@ -49,10 +123,12 @@ class AuditLog(Base):
     ip_address: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     detail: Mapped[str] = mapped_column(Text, nullable=False, default="")
     success: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    prev_hash: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    entry_hash: Mapped[str] = mapped_column(String(64), nullable=False, default="")
 
 
 class SystemState(Base):
-    """Singleton row storing global house mode, AI settings, quota, and daily digest."""
+    """Singleton row storing global house mode, AI settings, quota, and escalation config."""
 
     __tablename__ = "system_state"
 
@@ -77,6 +153,18 @@ class SystemState(Base):
     daily_digest_time: Mapped[str] = mapped_column(String(8), nullable=False, default="21:00")
     last_digest_date: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
 
+    # Phase 5: Pro AI, Security & Escalation overrides
+    yolo_model_variant: Mapped[str] = mapped_column(String(32), nullable=False, default="yolo11n")
+    face_ambiguity_margin: Mapped[float] = mapped_column(Float, nullable=False, default=0.05)
+    anti_spoof_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    vehicle_plate_hint_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    session_idle_timeout_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
+    escalation_delay_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    loitering_threshold_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=90)
+    webhook_escalation_url_enc: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    vision_api_key_enc: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    low_disk_alerted_date: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )
@@ -84,7 +172,7 @@ class SystemState(Base):
 
 
 class Camera(Base):
-    """Registered camera configuration, ROI, health-check, fall detection, and credentials."""
+    """Registered camera configuration, Zone Studio rules, AI toggles, and credentials."""
 
     __tablename__ = "cameras"
 
@@ -92,13 +180,13 @@ class Camera(Base):
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     location: Mapped[str] = mapped_column(String(120), nullable=False, default="")
     ftp_username: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
-    ftp_password: Mapped[str] = mapped_column(String(128), nullable=False)
-    ingest_token: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    ftp_password: Mapped[str] = mapped_column(String(256), nullable=False)
+    ingest_token: Mapped[Optional[str]] = mapped_column(String(256), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     confidence_threshold: Mapped[float] = mapped_column(Float, default=0.45, nullable=False)
     cooldown_seconds: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
 
-    # Phase 2: ROI polygons (normalized 0.0 -> 1.0 JSON list)
+    # Phase 2 & 5: Zone Studio polygons (forbidden / warning / ignore / privacy + active_modes)
     roi_polygons_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
 
     # Phase 2: F05 Health Check & F19 Snooze
@@ -121,6 +209,21 @@ class Camera(Base):
         DateTime(timezone=True), nullable=True
     )
     last_vision_call_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    # Phase 5: Low-light enhancer, Multi-class tracking, Package Watch, Loitering & Diagnostics
+    auto_enhance_low_light: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    tracked_classes_json: Mapped[str] = mapped_column(
+        Text, default='["person", "car", "motorcycle", "backpack", "handbag", "suitcase"]', nullable=False
+    )
+    package_watch_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    clock_drift_seconds: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    static_fp_memory_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    last_person_seen_start_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_person_seen_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
 
@@ -188,6 +291,19 @@ class Event(Base):
     burst_group_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
     burst_frames_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
 
+    # Phase 5: Enhancer, Multi-class, Vehicle/Plate Hint, Loitering, Package Watch, Escalation
+    enhanced_applied: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    detected_classes_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    vehicle_crop_path: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    vehicle_info_vi: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    plate_hint: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    loitering_detected: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    package_detected: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    escalated_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    suggested_ignore_zone_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
     source: Mapped[str] = mapped_column(String(20), default="http", nullable=False)
     notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
 
@@ -222,7 +338,7 @@ class KnownFace(Base):
 
 
 class FaceEmbedding(Base):
-    """128-D SFace embedding vector linked to a KnownFace."""
+    """128-D SFace embedding vector linked to a KnownFace, with quality score."""
 
     __tablename__ = "face_embeddings"
 
@@ -232,6 +348,8 @@ class FaceEmbedding(Base):
     )
     embedding_json: Mapped[str] = mapped_column(Text, nullable=False)
     sample_image_path: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    quality_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    quality_warnings_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False
     )

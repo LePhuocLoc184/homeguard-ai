@@ -1,17 +1,59 @@
-# Ví dụ cấu hình Caddy Reverse Proxy với HTTPS tự động (Let's Encrypt)
+# Caddy Reverse Proxy + HTTPS tự động (Let's Encrypt) cho HomeGuard AI
 # Thay cam.yourdomain.com bằng domain thật trỏ về IP Cloud VPS.
+# Backend đã tự gắn CSP / X-Frame-Options / nosniff / HSTS (khi COOKIE_SECURE=true),
+# Caddy chỉ bổ sung header an toàn KHÔNG xung đột CSP và tắt buffer cho SSE.
+#
+# .env tương ứng:
+#   APP_ENV=production
+#   COOKIE_SECURE=true
+#   ALLOWED_ORIGINS=https://cam.yourdomain.com
+#   PUBLIC_BASE_URL=https://cam.yourdomain.com
+#   TRUSTED_PROXIES=127.0.0.1/32,172.16.0.0/12   # để backend tin X-Forwarded-For từ Caddy
 
 cam.yourdomain.com {
-    encode gzip
+    encode zstd gzip
 
-    # SSE stream cần tắt buffer để nhận cảnh báo real-time tức thì
+    header {
+        # Ẩn thông tin server
+        -Server
+        # Không ghi đè CSP của backend (dùng "?" = chỉ đặt nếu upstream chưa có)
+        ?Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        ?X-Content-Type-Options "nosniff"
+        ?Referrer-Policy "strict-origin-when-cross-origin"
+    }
+
+    # Giới hạn dung lượng upload ảnh (khớp MAX_UPLOAD_MB=8 + biên form)
+    request_body {
+        max_size 10MB
+    }
+
+    # SSE stream: tắt buffer để cảnh báo real-time đến tức thì
     handle /api/stream/* {
         reverse_proxy localhost:8000 {
             flush_interval -1
+            transport http {
+                read_timeout 0
+            }
         }
     }
 
     handle {
-        reverse_proxy localhost:8000
+        reverse_proxy localhost:8000 {
+            header_up X-Forwarded-Proto {scheme}
+        }
+    }
+
+    log {
+        output file /var/log/caddy/homeguard.log {
+            roll_size 10MiB
+            roll_keep 5
+        }
+        # Không log query string (tránh lộ chữ ký media URL)
+        format filter {
+            request>uri query {
+                delete sig
+                delete passphrase
+            }
+        }
     }
 }

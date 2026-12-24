@@ -1,4 +1,4 @@
-"""SQLite database engine, session management, and safe Phase 2-4 migration."""
+"""SQLite database engine, session management, and safe Phase 2-5 migration."""
 
 import logging
 import secrets
@@ -27,7 +27,6 @@ engine = create_engine(
 if settings.database_url.startswith("sqlite"):
     @event.listens_for(engine, "connect")
     def _set_sqlite_pragma(dbapi_connection, _connection_record) -> None:
-        """Enable WAL mode and foreign keys for better concurrency on SQLite."""
         cursor = dbapi_connection.cursor()
         cursor.execute("PRAGMA journal_mode=WAL;")
         cursor.execute("PRAGMA foreign_keys=ON;")
@@ -42,7 +41,6 @@ class Base(DeclarativeBase):
 
 
 def get_db() -> Generator[Session, None, None]:
-    """FastAPI dependency yielding a database session."""
     db = SessionLocal()
     try:
         yield db
@@ -52,7 +50,6 @@ def get_db() -> Generator[Session, None, None]:
 
 @contextmanager
 def db_session() -> Generator[Session, None, None]:
-    """Context manager for background services (FTP, Telegram, Retention, Scheduler)."""
     db = SessionLocal()
     try:
         yield db
@@ -65,11 +62,20 @@ def db_session() -> Generator[Session, None, None]:
 
 
 def _migrate_sqlite_columns() -> None:
-    """Safely add Phase 2, 3, and 4 columns to existing SQLite tables."""
+    """Safely add Phase 2-5 columns to existing SQLite tables without data loss."""
     if not settings.database_url.startswith("sqlite"):
         return
 
     migrations: Dict[str, Dict[str, str]] = {
+        "users": {
+            "totp_secret_enc": "TEXT",
+            "totp_enabled": "BOOLEAN NOT NULL DEFAULT 0",
+            "recovery_codes_json": "TEXT NOT NULL DEFAULT '[]'",
+        },
+        "audit_logs": {
+            "prev_hash": "VARCHAR(64) NOT NULL DEFAULT ''",
+            "entry_hash": "VARCHAR(64) NOT NULL DEFAULT ''",
+        },
         "system_state": {
             "face_match_threshold": "FLOAT NOT NULL DEFAULT 0.363",
             "schedule_notify_telegram": "BOOLEAN NOT NULL DEFAULT 1",
@@ -81,6 +87,16 @@ def _migrate_sqlite_columns() -> None:
             "daily_digest_enabled": "BOOLEAN NOT NULL DEFAULT 1",
             "daily_digest_time": "VARCHAR(8) NOT NULL DEFAULT '21:00'",
             "last_digest_date": "VARCHAR(16)",
+            "yolo_model_variant": "VARCHAR(32) NOT NULL DEFAULT 'yolo11n'",
+            "face_ambiguity_margin": "FLOAT NOT NULL DEFAULT 0.05",
+            "anti_spoof_enabled": "BOOLEAN NOT NULL DEFAULT 1",
+            "vehicle_plate_hint_enabled": "BOOLEAN NOT NULL DEFAULT 0",
+            "session_idle_timeout_minutes": "INTEGER NOT NULL DEFAULT 60",
+            "escalation_delay_minutes": "INTEGER NOT NULL DEFAULT 3",
+            "loitering_threshold_seconds": "INTEGER NOT NULL DEFAULT 90",
+            "webhook_escalation_url_enc": "TEXT NOT NULL DEFAULT ''",
+            "vision_api_key_enc": "TEXT NOT NULL DEFAULT ''",
+            "low_disk_alerted_date": "VARCHAR(16)",
         },
         "cameras": {
             "roi_polygons_json": "TEXT NOT NULL DEFAULT '[]'",
@@ -93,7 +109,18 @@ def _migrate_sqlite_columns() -> None:
             "fall_detection_enabled": "BOOLEAN NOT NULL DEFAULT 0",
             "last_fall_alert_at": "DATETIME",
             "last_vision_call_at": "DATETIME",
-            "ingest_token": "VARCHAR(128)",
+            "ingest_token": "VARCHAR(256)",
+            "auto_enhance_low_light": "BOOLEAN NOT NULL DEFAULT 1",
+            "tracked_classes_json": "TEXT NOT NULL DEFAULT '[\"person\", \"car\", \"motorcycle\", \"backpack\", \"handbag\", \"suitcase\"]'",
+            "package_watch_enabled": "BOOLEAN NOT NULL DEFAULT 0",
+            "clock_drift_seconds": "INTEGER",
+            "static_fp_memory_json": "TEXT NOT NULL DEFAULT '[]'",
+            "last_person_seen_start_at": "DATETIME",
+            "last_person_seen_at": "DATETIME",
+        },
+        "face_embeddings": {
+            "quality_score": "FLOAT",
+            "quality_warnings_json": "TEXT NOT NULL DEFAULT '[]'",
         },
         "events": {
             "matched_faces_json": "TEXT NOT NULL DEFAULT '[]'",
@@ -113,12 +140,23 @@ def _migrate_sqlite_columns() -> None:
             "suspicious_flags_json": "TEXT NOT NULL DEFAULT '[]'",
             "burst_group_id": "VARCHAR(64)",
             "burst_frames_json": "TEXT NOT NULL DEFAULT '[]'",
+            "enhanced_applied": "BOOLEAN NOT NULL DEFAULT 0",
+            "detected_classes_json": "TEXT NOT NULL DEFAULT '[]'",
+            "vehicle_crop_path": "VARCHAR(512)",
+            "vehicle_info_vi": "TEXT",
+            "plate_hint": "VARCHAR(64)",
+            "loitering_detected": "BOOLEAN NOT NULL DEFAULT 0",
+            "package_detected": "BOOLEAN NOT NULL DEFAULT 0",
+            "escalated_at": "DATETIME",
+            "suggested_ignore_zone_json": "TEXT",
         },
     }
 
     with engine.begin() as conn:
         for table_name, columns in migrations.items():
             rows = conn.execute(text(f"PRAGMA table_info({table_name})")).fetchall()
+            if not rows:
+                continue
             existing_cols = {row[1] for row in rows}
             for col_name, col_def in columns.items():
                 if col_name not in existing_cols:
@@ -129,9 +167,9 @@ def _migrate_sqlite_columns() -> None:
 
 
 def init_db() -> None:
-    """Create all tables, run safe column migrations, backfill tokens, and bootstrap state."""
+    """Create tables, run safe migrations, backfill tokens & audit hash chain, bootstrap state."""
     from app import models  # noqa: F401
-    from app.services.auth_service import hash_password
+    from app.services.auth_service import compute_audit_hash, hash_password
 
     Base.metadata.create_all(bind=engine)
     _migrate_sqlite_columns()
@@ -150,11 +188,18 @@ def init_db() -> None:
                     vision_enable_on_yellow=settings.vision_enable_on_yellow,
                     daily_digest_enabled=settings.daily_digest_enabled,
                     daily_digest_time=settings.daily_digest_time,
+                    yolo_model_variant=settings.yolo_model_variant,
+                    face_ambiguity_margin=settings.face_ambiguity_margin,
+                    anti_spoof_enabled=settings.anti_spoof_enabled,
+                    vehicle_plate_hint_enabled=settings.vehicle_plate_hint_enabled,
+                    session_idle_timeout_minutes=settings.session_idle_timeout_minutes,
+                    escalation_delay_minutes=settings.escalation_delay_minutes,
+                    loitering_threshold_seconds=settings.loitering_threshold_seconds,
                     updated_by="system",
                 )
             )
 
-        # Backfill ingest_token for existing Phase 1-3 cameras
+        # Backfill ingest_token for existing cameras
         cameras_without_token = (
             db.query(models.Camera)
             .filter(
@@ -165,6 +210,23 @@ def init_db() -> None:
         for cam in cameras_without_token:
             cam.ingest_token = secrets.token_urlsafe(24)
             db.add(cam)
+
+        # Backfill hash chain on pre-Phase-5 audit_logs rows that lack entry_hash
+        unchained = (
+            db.query(models.AuditLog)
+            .filter(models.AuditLog.entry_hash == "")
+            .order_by(models.AuditLog.id.asc())
+            .all()
+        )
+        if unchained:
+            all_logs = db.query(models.AuditLog).order_by(models.AuditLog.id.asc()).all()
+            prev_h = "GENESIS"
+            for log in all_logs:
+                if not log.entry_hash:
+                    log.prev_hash = prev_h
+                    log.entry_hash = compute_audit_hash(prev_h, log)
+                    db.add(log)
+                prev_h = log.entry_hash
 
         # Optional ADMIN_PASSWORD bootstrap when users table is empty
         if settings.admin_password.strip():

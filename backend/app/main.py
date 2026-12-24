@@ -1,4 +1,4 @@
-"""FastAPI entrypoint for HomeGuard AI (Phase 1-4 Production-Ready)."""
+"""FastAPI entrypoint for HomeGuard AI (Phase 5 Pro Edition)."""
 
 import asyncio
 import logging
@@ -20,12 +20,14 @@ from app.routers import (
     cameras,
     events,
     faces,
+    hooks,
     ingest,
     media,
     schedules,
     stream,
     system,
 )
+from app.services.escalation_service import escalation_worker
 from app.services.ftp_server import FTPServerManager
 from app.services.health_service import health_check_worker
 from app.services.retention_service import retention_worker
@@ -44,7 +46,7 @@ logger = logging.getLogger("homeguard")
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Manage startup and shutdown of DB, SSE, FTP, Telegram, retention, health, and scheduler."""
+    """Manage startup and shutdown of DB, SSE, FTP/FTPS, Telegram, retention, health, scheduler & escalation."""
     settings.ensure_directories()
     init_db()
     get_sse_hub().bind_loop(asyncio.get_running_loop())
@@ -60,10 +62,11 @@ async def lifespan(_app: FastAPI):
         asyncio.create_task(retention_worker(stop_event)),
         asyncio.create_task(health_check_worker(stop_event)),
         asyncio.create_task(schedule_worker(stop_event)),
+        asyncio.create_task(escalation_worker(stop_event)),
     ]
 
     logger.info(
-        "%s (%s) started on %s:%d",
+        "%s v5.0 (%s) started on %s:%d",
         settings.app_name,
         settings.app_env,
         settings.app_host,
@@ -89,8 +92,8 @@ docs_kwargs = (
 
 app = FastAPI(
     title=settings.app_name,
-    version="4.0.0",
-    description="Production-Ready Event-driven Cloud AI home surveillance.",
+    version="5.0.0",
+    description="Pro Edition Event-driven Cloud AI home surveillance.",
     lifespan=lifespan,
     **docs_kwargs,
 )
@@ -103,6 +106,19 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+CSP_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+    "font-src 'self' https://fonts.gstatic.com data:; "
+    "img-src 'self' blob: data:; "
+    "connect-src 'self'; "
+    "media-src 'self' blob:; "
+    "frame-ancestors 'none'; "
+    "object-src 'none'; "
+    "base-uri 'self'"
+)
+
 
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
@@ -111,10 +127,14 @@ async def add_security_headers(request: Request, call_next):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Permissions-Policy"] = "camera=(self), microphone=(), geolocation=()"
+    response.headers["Content-Security-Policy"] = CSP_POLICY
+    if settings.cookie_secure:
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     return response
 
 
 app.include_router(auth.router)
+app.include_router(hooks.router)
 app.include_router(system.router)
 app.include_router(cameras.router)
 app.include_router(events.router)
@@ -131,8 +151,7 @@ app.include_router(media.router)
 @app.get("/health", tags=["system"])
 @app.get("/api/health", tags=["system"])
 def health_check() -> dict:
-    """Public health endpoint for Docker/Caddy/load-balancer checks."""
-    return {"status": "ok", "app": settings.app_name}
+    return {"status": "ok", "app": settings.app_name, "version": "5.0.0"}
 
 
 # Serve built React frontend when available

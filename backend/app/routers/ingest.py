@@ -1,4 +1,4 @@
-"""HTTP snapshot ingestion endpoint with optional/required X-Camera-Token & Web session auth."""
+"""HTTP snapshot ingestion endpoint with encrypted X-Camera-Token & Web session auth."""
 
 import hmac
 from typing import Optional
@@ -21,6 +21,7 @@ from app.models import Camera, User
 from app.schemas import IngestResponse
 from app.services import event_service, ingestion_service
 from app.services.auth_service import get_optional_user
+from app.services.crypto_service import decrypt_secret
 
 router = APIRouter(prefix="/api/ingest", tags=["ingest"])
 
@@ -34,7 +35,6 @@ async def ingest_snapshot(
     user: Optional[User] = Depends(get_optional_user),
     db: Session = Depends(get_db),
 ) -> IngestResponse:
-    """Receive a camera snapshot via HTTP multipart upload and run the AI pipeline."""
     settings = get_settings()
     camera = db.query(Camera).filter(Camera.id == camera_id).first()
     if camera is None:
@@ -44,7 +44,7 @@ async def ingest_snapshot(
         )
 
     if x_camera_token is not None:
-        expected = camera.ingest_token or ""
+        expected = decrypt_secret(camera.ingest_token)
         if not expected or not hmac.compare_digest(x_camera_token.strip(), expected):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,

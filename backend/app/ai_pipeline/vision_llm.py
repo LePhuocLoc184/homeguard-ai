@@ -1,9 +1,4 @@
-"""Phase 3 & 4: Lightweight Vision LLM client (Gemini / OpenAI-compatible / Mock).
-
-Handles F11 (Vietnamese alert descriptions + suspicious_flags), F10 (optional fall
-detection), and F20 (image Q&A for Quản gia AI) with image compression, daily quota
-guard, per-camera cooldown, and safe fallback on errors or missing API keys.
-"""
+"""Phase 3-5: Lightweight Vision LLM client with Multi-Frame Burst stitching & Vehicle Plate Hint."""
 
 import base64
 import json
@@ -13,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
 import cv2
@@ -37,7 +32,7 @@ ALLOWED_SUSPICIOUS_FLAGS = {
 
 @dataclass
 class VisionEventAnalysis:
-    """Structured analysis returned by Vision LLM for an event snapshot."""
+    """Structured analysis returned by Vision LLM for a single or multi-frame event."""
 
     summary_vi: str
     risk_hint: str = "medium"
@@ -45,14 +40,14 @@ class VisionEventAnalysis:
     fall_detected: bool = False
     fall_confidence: float = 0.0
     fall_reason_vi: Optional[str] = None
+    vehicle_info_vi: Optional[str] = None
+    plate_hint: Optional[str] = None
     provider: str = "mock"
     model: str = "mock"
     latency_ms: int = 0
 
 
 class VisionLLMStage(PipelineStage):
-    """Pipeline stage placeholder kept for modular pipeline compatibility."""
-
     name = "vision_llm"
 
     def process(
@@ -64,34 +59,79 @@ class VisionLLMStage(PipelineStage):
         return detections, []
 
 
+def stitch_burst_frames(image_paths: Sequence[Path]) -> Optional[np.ndarray]:
+    """Stitch 2 representative burst frames side-by-side so Vision LLM can judge motion/fall."""
+    valid_imgs = []
+    for idx, p in enumerate(image_paths[:2]):
+        img = cv2.imread(str(p))
+        if img is not None and img.size > 0:
+            banner = img.copy()
+            cv2.rectangle(banner, (0, 0), (165, 28), (11, 15, 23), -1)
+            cv2.putText(
+                banner,
+                f"KHUNG {idx + 1}",
+                (8, 20),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.58,
+                (0, 210, 255),
+                2,
+                cv2.LINE_AA,
+            )
+            valid_imgs.append(banner)
+
+    if not valid_imgs:
+        return None
+    if len(valid_imgs) == 1:
+        return valid_imgs[0]
+
+    target_h = min(valid_imgs[0].shape[0], valid_imgs[1].shape[0], 540)
+    resized = []
+    for im in valid_imgs:
+        h, w = im.shape[:2]
+        new_w = max(1, int(round(w * (target_h / float(h)))))
+        resized.append(cv2.resize(im, (new_w, target_h), interpolation=cv2.INTER_AREA))
+    divider = np.full((target_h, 4, 3), (0, 180, 255), dtype=np.uint8)
+    return np.hstack([resized[0], divider, resized[1]])
+
+
 class VisionLLMService:
     """Provider-agnostic Vision LLM client using httpx with strict quota & safety guards."""
 
     def __init__(self) -> None:
         self._settings = get_settings()
 
-    def _compress_image_b64(self, image_path: Path) -> str:
-        """Resize image to max side length and encode as compact JPEG base64."""
-        img = cv2.imread(str(image_path))
-        if img is None or img.size == 0:
-            raise ValueError(f"Cannot read image for Vision LLM: {image_path}")
+    def _resolve_api_key(self, state: Optional[SystemState]) -> str:
+        if state and state.vision_api_key_enc:
+            from app.services.crypto_service import decrypt_secret
 
+            dec = decrypt_secret(state.vision_api_key_enc)
+            if dec.strip():
+                return dec.strip()
+        return self._settings.vision_llm_api_key.strip()
+
+    def _encode_array_b64(self, img: np.ndarray) -> str:
         h, w = img.shape[:2]
         max_side = max(self._settings.vision_max_image_side, 256)
         if max(h, w) > max_side:
             scale = max_side / float(max(h, w))
-            new_w = max(1, int(round(w * scale)))
-            new_h = max(1, int(round(h * scale)))
-            img = cv2.resize(img, (new_w, new_h), interpolation=cv2.INTER_AREA)
-
+            img = cv2.resize(
+                img,
+                (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
+                interpolation=cv2.INTER_AREA,
+            )
         quality = min(95, max(30, self._settings.vision_jpeg_quality))
         ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
         if not ok:
             raise RuntimeError("Failed to JPEG-encode image for Vision LLM")
         return base64.b64encode(buf.tobytes()).decode("ascii")
 
+    def _compress_image_b64(self, image_path: Path) -> str:
+        img = cv2.imread(str(image_path))
+        if img is None or img.size == 0:
+            raise ValueError(f"Cannot read image for Vision LLM: {image_path}")
+        return self._encode_array_b64(img)
+
     def _consume_daily_quota(self, db: Session, state: SystemState) -> bool:
-        """Reset daily counter on date change (Asia/Ho_Chi_Minh) and enforce max calls."""
         today_str = (
             datetime.now(timezone.utc)
             .astimezone(ZoneInfo(self._settings.timezone))
@@ -115,14 +155,13 @@ class VisionLLMService:
 
     def _call_provider(
         self,
+        api_key: str,
         provider: str,
         model: str,
         prompt: str,
         img_b64: str,
         json_mode: bool = True,
     ) -> str:
-        """Execute synchronous HTTP call via httpx without ever logging API keys."""
-        api_key = self._settings.vision_llm_api_key.strip()
         if not api_key:
             raise RuntimeError("VISION_LLM_API_KEY is not configured")
 
@@ -168,7 +207,7 @@ class VisionLLMService:
             body = {
                 "model": model,
                 "temperature": 0.2,
-                "max_tokens": 380,
+                "max_tokens": 420,
                 "messages": [
                     {
                         "role": "user",
@@ -251,6 +290,12 @@ class VisionLLMService:
                 fall_conf = 0.0
             fall_conf = max(0.0, min(1.0, fall_conf))
             fall_reason = obj.get("fall_reason_vi")
+
+            veh_info = obj.get("vehicle_info_vi")
+            plate = obj.get("plate_hint")
+            if plate:
+                plate = f"{str(plate).strip()[:32]} (AI gợi ý, cần đối chiếu ảnh gốc)"
+
             return VisionEventAnalysis(
                 summary_vi=summary,
                 risk_hint=risk,
@@ -258,6 +303,8 @@ class VisionLLMService:
                 fall_detected=fall_det,
                 fall_confidence=fall_conf if fall_det else 0.0,
                 fall_reason_vi=str(fall_reason).strip() if (fall_det and fall_reason) else None,
+                vehicle_info_vi=str(veh_info).strip() if veh_info else None,
+                plate_hint=plate,
                 provider=provider,
                 model=model,
                 latency_ms=latency_ms,
@@ -266,10 +313,6 @@ class VisionLLMService:
             return VisionEventAnalysis(
                 summary_vi=cleaned[:300] or "Đã phân tích ảnh nhưng không đọc được JSON.",
                 risk_hint="medium",
-                suspicious_flags=[],
-                fall_detected=False,
-                fall_confidence=0.0,
-                fall_reason_vi=None,
                 provider=provider,
                 model=model,
                 latency_ms=latency_ms,
@@ -281,32 +324,43 @@ class VisionLLMService:
         house_mode: str,
         person_count: int,
         fall_enabled: bool,
+        is_multiframe: bool = False,
+        include_vehicle_hint: bool = False,
     ) -> str:
+        multi_note = (
+            "Ảnh gồm KHUNG 1 và KHUNG 2 liên tiếp nhau: hãy so sánh tư thế & vị trí giữa 2 khung để "
+            "phân biệt người đang đi/cúi nhặt đồ với té ngã thật sự hoặc lảng vảng sát cửa.\n"
+            if is_multiframe
+            else ""
+        )
         fall_instruction = (
             "Kiểm tra kỹ tư thế té ngã (F10): chỉ đặt fall_detected=true nếu thấy rõ người đang "
-            "ngã/nằm sấp/nằm bất thường dưới sàn nhà hoặc sân; KHÔNG nhầm với ngồi ghế, ngồi làm việc, "
-            "hay cúi nhặt đồ."
+            "ngã/nằm sấp/nằm bất thường dưới sàn; KHÔNG nhầm với ngồi ghế hay cúi nhặt đồ."
             if fall_enabled
             else "Đặt fall_detected=false, fall_confidence=0.0, fall_reason_vi=null."
         )
+        veh_instruction = (
+            "Nếu thấy xe hơi/xe máy, mô tả ngắn gọn vào vehicle_info_vi và đọc biển số nhìn thấy rõ vào plate_hint (null nếu mờ)."
+            if include_vehicle_hint
+            else "Đặt vehicle_info_vi=null, plate_hint=null."
+        )
         return (
             "Bạn là trợ lý an ninh gia đình HomeGuard AI. Hãy quan sát ảnh camera và trả về DUY NHẤT "
-            "một JSON hợp lệ (không thêm chữ ngoài JSON). Chỉ mô tả sự thật nhìn thấy trong ảnh, "
-            "tuyệt đối không bịa đặt danh tính hay chi tiết không có.\n"
+            "một JSON hợp lệ. Chỉ mô tả sự thật nhìn thấy, không bịa đặt danh tính.\n"
             f"Ngữ cảnh: Camera='{camera_name}', chế độ='{house_mode}', YOLO đếm được {person_count} người.\n"
-            "Kiểm tra thêm các dấu hiệu khả nghi và điền vào `suspicious_flags` (chỉ chọn từ danh sách sau nếu thấy rõ):\n"
-            "- \"face_concealed\": che kín mặt (khẩu trang + mũ trùm/nón bảo hiểm kín mặt)\n"
-            "- \"dark_full_coverage\": mặc đồ tối màu che kín người\n"
-            "- \"carrying_object\": cầm vật dài/túi lớn/công cụ khả nghi\n"
-            "- \"loitering_near_entry\": cúi rình cửa hoặc đứng sát cửa ra vào\n"
-            f"{fall_instruction}\n"
+            f"{multi_note}"
+            "Cờ `suspicious_flags` (chỉ chọn nếu thấy rõ): "
+            "\"face_concealed\", \"dark_full_coverage\", \"carrying_object\", \"loitering_near_entry\".\n"
+            f"{fall_instruction}\n{veh_instruction}\n"
             "Schema JSON:\n"
-            '{"summary_vi": "1-2 câu tiếng Việt ngắn gọn mô tả số người, trang phục/vật mang theo, vị trí, hành động", '
+            '{"summary_vi": "1-2 câu tiếng Việt súc tích", '
             '"risk_hint": "low|medium|high", '
             '"suspicious_flags": [], '
             '"fall_detected": false, '
             '"fall_confidence": 0.0, '
-            '"fall_reason_vi": null}'
+            '"fall_reason_vi": null, '
+            '"vehicle_info_vi": null, '
+            '"plate_hint": null}'
         )
 
     def analyze_event_snapshot(
@@ -318,23 +372,24 @@ class VisionLLMService:
         person_count: int,
         house_mode: str,
         now: datetime,
+        extra_frame_paths: Optional[Sequence[Path]] = None,
+        has_vehicle: bool = False,
         bypass_cooldown: bool = False,
     ) -> Optional[VisionEventAnalysis]:
-        """Run F11/F10 Vision LLM analysis with cooldown, quota, and safe fallback."""
         provider = (state.vision_provider or self._settings.vision_llm_provider).strip().lower()
         model = (state.vision_model or self._settings.vision_llm_model).strip()
+        api_key = self._resolve_api_key(state)
 
         if not bypass_cooldown and camera.last_vision_call_at is not None:
             last_call = camera.last_vision_call_at
             if last_call.tzinfo is None:
                 last_call = last_call.replace(tzinfo=timezone.utc)
-            elapsed = (now - last_call).total_seconds()
-            if elapsed < self._settings.vision_llm_cooldown_seconds:
+            if (now - last_call).total_seconds() < self._settings.vision_llm_cooldown_seconds:
                 return None
 
-        if provider != "mock" and not self._settings.vision_llm_api_key.strip():
+        if provider != "mock" and not api_key:
             logger.warning(
-                "VISION_LLM_PROVIDER=%s but VISION_LLM_API_KEY is empty; falling back to YOLO/Face alert.",
+                "VISION_LLM_PROVIDER=%s but API key is empty; falling back to YOLO/Face alert.",
                 provider,
             )
             return None
@@ -342,35 +397,50 @@ class VisionLLMService:
         if not self._consume_daily_quota(db, state):
             return None
 
+        is_multiframe = bool(extra_frame_paths and len(extra_frame_paths) >= 2)
+        include_veh = bool(has_vehicle and state.vehicle_plate_hint_enabled)
+
         start_ts = time.perf_counter()
         if provider == "mock":
-            fall_note = " Không phát hiện dấu hiệu té ngã." if camera.fall_detection_enabled else ""
+            mf_tag = " (Multi-Frame Burst)" if is_multiframe else ""
+            veh_info = "Phát hiện phương tiện trong khung hình." if include_veh else None
+            plate = "59A-123.45 (AI gợi ý, cần đối chiếu ảnh gốc)" if include_veh else None
             latency_ms = int((time.perf_counter() - start_ts) * 1000)
             camera.last_vision_call_at = now
             return VisionEventAnalysis(
                 summary_vi=(
-                    f"[MOCK] Ghi nhận {person_count} người tại '{camera.name}' "
-                    f"trong chế độ {house_mode}.{fall_note}"
+                    f"[MOCK{mf_tag}] Ghi nhận {person_count} người tại '{camera.name}' "
+                    f"trong chế độ {house_mode}."
                 ),
                 risk_hint="high" if house_mode == "away" else "medium",
-                suspicious_flags=[],
-                fall_detected=False,
-                fall_confidence=0.0,
-                fall_reason_vi=None,
+                vehicle_info_vi=veh_info,
+                plate_hint=plate,
                 provider="mock",
                 model=model or "mock-vision",
                 latency_ms=latency_ms,
             )
 
         try:
-            img_b64 = self._compress_image_b64(image_path)
+            if is_multiframe and extra_frame_paths:
+                stitched = stitch_burst_frames(extra_frame_paths)
+                img_b64 = (
+                    self._encode_array_b64(stitched)
+                    if stitched is not None
+                    else self._compress_image_b64(image_path)
+                )
+            else:
+                img_b64 = self._compress_image_b64(image_path)
+
             prompt = self._build_event_prompt(
                 camera_name=camera.name,
                 house_mode=house_mode,
                 person_count=person_count,
                 fall_enabled=camera.fall_detection_enabled,
+                is_multiframe=is_multiframe,
+                include_vehicle_hint=include_veh,
             )
             raw_text = self._call_provider(
+                api_key=api_key,
                 provider=provider,
                 model=model,
                 prompt=prompt,
@@ -405,11 +475,11 @@ class VisionLLMService:
         camera_name: str,
         captured_at_local: str,
     ) -> str:
-        """Answer a Vietnamese natural-language question about a camera snapshot (F20)."""
         provider = (state.vision_provider or self._settings.vision_llm_provider).strip().lower()
         model = (state.vision_model or self._settings.vision_llm_model).strip()
+        api_key = self._resolve_api_key(state)
 
-        if provider != "mock" and not self._settings.vision_llm_api_key.strip():
+        if provider != "mock" and not api_key:
             return (
                 f"Ảnh gần nhất của '{camera_name}' lúc {captured_at_local} đã sẵn sàng, "
                 "nhưng chưa cấu hình VISION_LLM_API_KEY nên chưa thể phân tích nội dung ảnh."
@@ -437,6 +507,7 @@ class VisionLLMService:
         try:
             img_b64 = self._compress_image_b64(image_path)
             answer = self._call_provider(
+                api_key=api_key,
                 provider=provider,
                 model=model,
                 prompt=prompt,

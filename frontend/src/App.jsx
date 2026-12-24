@@ -16,8 +16,20 @@ import {
   Search,
   PanelLeftClose,
   PanelLeftOpen,
+  Home,
+  Plane,
+  MoonStar,
+  Video,
+  Radio,
+  Maximize2,
+  Volume2,
+  VolumeX,
+  Lock,
+  Unlock,
 } from 'lucide-react';
-import { api, setUnauthorizedHandler } from './api/client';
+import { api, setUnauthorizedHandler, setSudoRequiredHandler } from './api/client';
+import SudoModal from './components/SudoModal';
+import WallboardModal from './components/WallboardModal';
 import LoginScreen from './components/LoginScreen';
 import CommandCenter from './components/CommandCenter';
 import AnalyticsView from './components/AnalyticsView';
@@ -44,7 +56,13 @@ const NAV_ITEMS = [
   { id: 'system', label: 'Hệ thống', icon: Settings },
 ];
 
-const MOBILE_NAV = NAV_ITEMS.slice(0, 5);
+const MOBILE_NAV = NAV_ITEMS.slice(0, 4);
+
+const MODE_OPTIONS = [
+  { id: 'home', label: 'Ở nhà', icon: Home, active: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40' },
+  { id: 'away', label: 'Vắng nhà', icon: Plane, active: 'bg-rose-500/15 text-rose-300 border-rose-500/40' },
+  { id: 'night', label: 'Ngủ đêm', icon: MoonStar, active: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/40' },
+];
 
 function playAlertBeep() {
   try {
@@ -89,6 +107,45 @@ export default function App() {
   const [sseConnected, setSseConnected] = useState(false);
   const [roiModalCam, setRoiModalCam] = useState(null);
   const [toasts, setToasts] = useState([]);
+  const [wallboardOpen, setWallboardOpen] = useState(false);
+  const [sudoOpen, setSudoOpen] = useState(false);
+  const [sudoUntil, setSudoUntil] = useState(null);
+  const [, setClockTick] = useState(0);
+  const sudoResolverRef = useRef(null);
+
+  const requestSudo = useCallback(
+    () =>
+      new Promise((resolve) => {
+        // Resolve any pending prompt as cancelled before opening a new one
+        if (sudoResolverRef.current) sudoResolverRef.current(false);
+        sudoResolverRef.current = resolve;
+        setSudoOpen(true);
+      }),
+    []
+  );
+
+  const finishSudo = (ok) => {
+    setSudoOpen(false);
+    if (ok) setSudoUntil(Date.now() + 5 * 60 * 1000);
+    const resolve = sudoResolverRef.current;
+    sudoResolverRef.current = null;
+    if (resolve) resolve(ok);
+  };
+
+  useEffect(() => {
+    setSudoRequiredHandler(requestSudo);
+    return () => setSudoRequiredHandler(null);
+  }, [requestSudo]);
+
+  // 1s tick only while Sudo countdown is visible
+  useEffect(() => {
+    if (!sudoUntil) return undefined;
+    const t = setInterval(() => {
+      if (Date.now() > sudoUntil) setSudoUntil(null);
+      setClockTick((n) => n + 1);
+    }, 1000);
+    return () => clearInterval(t);
+  }, [sudoUntil]);
 
   const addToast = useCallback((type, message) => {
     const id = Date.now() + Math.random();
@@ -121,6 +178,7 @@ export default function App() {
   const checkAuth = useCallback(async () => {
     try {
       const res = await api.getAuthStatus();
+      if (res.sudo_active && res.sudo_until) setSudoUntil(new Date(res.sudo_until).getTime());
       setAuthState({
         loading: false,
         needsSetup: res.needs_setup,
@@ -324,23 +382,121 @@ export default function App() {
 
       {/* Main Content Column */}
       <div className="flex min-w-0 flex-1 flex-col pb-20 md:pb-6">
-        <header className="sticky top-0 z-20 flex h-14 items-center justify-between border-b border-line bg-surface px-4 backdrop-blur">
-          <div className="flex items-center gap-2.5">
-            <span className="text-sm font-semibold text-ink">
-              {NAV_ITEMS.find((n) => n.id === activeTab)?.label}
+        <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-2 border-b border-line bg-surface px-3 backdrop-blur sm:px-4">
+          <div className="flex min-w-0 items-center gap-2">
+            {/* House mode pills (2-second glance) */}
+            <div className="flex items-center rounded-xl border border-line bg-elevated p-0.5">
+              {MODE_OPTIONS.map((m) => {
+                const Icon = m.icon;
+                const active = status?.house_mode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    disabled={updatingMode || active}
+                    onClick={() => handleModeChange(m.id)}
+                    title={m.label}
+                    className={`flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${
+                      active ? m.active : 'border-transparent text-muted hover:text-ink'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    <span className={active ? 'inline' : 'hidden lg:inline'}>{m.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Cameras online */}
+            <button
+              type="button"
+              onClick={() => handleNavigate('cameras')}
+              className={`hidden sm:inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold tabular-nums ${
+                (status?.offline_cameras || 0) > 0
+                  ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+                  : 'border-line bg-elevated text-ink'
+              }`}
+              title="Camera đang online / tổng số camera bật"
+            >
+              <Video className="h-3.5 w-3.5" />
+              <span>
+                {Math.max(0, (status?.active_cameras || 0) - (status?.offline_cameras || 0))}/
+                {status?.active_cameras || 0}
+              </span>
+            </button>
+
+            {/* LIVE SSE */}
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-2 py-1.5 text-[11px] font-bold tracking-wide ${
+                sseConnected
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                  : 'border-line bg-elevated text-muted'
+              }`}
+              title={sseConnected ? 'Real-time SSE đang kết nối' : 'Đang kết nối lại...'}
+            >
+              <span className="relative flex h-2 w-2">
+                {sseConnected && (
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-60 motion-reduce:animate-none" />
+                )}
+                <span className={`relative inline-flex h-2 w-2 rounded-full ${sseConnected ? 'bg-emerald-400' : 'bg-slate-500'}`} />
+              </span>
+              <span className="hidden sm:inline">{sseConnected ? 'LIVE' : 'OFF'}</span>
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}
-              className="hidden sm:inline-flex items-center gap-2 rounded-xl border border-line bg-elevated px-3 py-1.5 text-xs text-muted hover:text-ink"
+              className="hidden md:inline-flex items-center gap-2 rounded-xl border border-line bg-elevated px-3 py-1.5 text-xs text-muted hover:text-ink"
             >
               <Search className="h-3.5 w-3.5" />
               <span>Tìm nhanh</span>
               <kbd className="rounded bg-slate-800/30 px-1.5 py-0.5 text-[10px]">Ctrl+K</kbd>
             </button>
+
+            <button
+              type="button"
+              onClick={() => setWallboardOpen(true)}
+              className="rounded-xl border border-line bg-elevated p-2 text-muted hover:text-ink"
+              title="Màn hình giám sát (Wallboard)"
+            >
+              <Maximize2 className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSoundEnabled((s) => !s)}
+              className={`hidden sm:inline-flex rounded-xl border border-line bg-elevated p-2 ${
+                soundEnabled ? 'text-amber-300' : 'text-muted hover:text-ink'
+              }`}
+              title={soundEnabled ? 'Tắt chuông cảnh báo' : 'Bật chuông cảnh báo'}
+            >
+              {soundEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+            </button>
+
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => (sudoUntil ? null : requestSudo())}
+                className={`hidden sm:inline-flex items-center gap-1 rounded-xl border px-2 py-1.5 text-[11px] font-semibold tabular-nums ${
+                  sudoUntil
+                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                    : 'border-line bg-elevated text-muted hover:text-ink'
+                }`}
+                title={sudoUntil ? 'Sudo Mode đang mở' : 'Mở Sudo Mode (5 phút)'}
+              >
+                {sudoUntil ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+                {sudoUntil && (
+                  <span>
+                    {(() => {
+                      const s = Math.max(0, Math.round((sudoUntil - Date.now()) / 1000));
+                      return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+                    })()}
+                  </span>
+                )}
+              </button>
+            )}
 
             <button
               type="button"
@@ -363,17 +519,25 @@ export default function App() {
         </header>
 
         <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6">
+          <h1 className="mb-4 text-lg font-semibold tracking-tight text-ink">
+            {NAV_ITEMS.find((n) => n.id === activeTab)?.label}
+          </h1>
           {activeTab === 'overview' && (
             <CommandCenter
               status={status}
               cameras={cameras}
               recentEvents={recentEvents}
-              sseConnected={sseConnected}
-              soundEnabled={soundEnabled}
-              onToggleSound={() => setSoundEnabled((s) => !s)}
-              onChangeMode={handleModeChange}
-              updatingMode={updatingMode}
               isAdmin={isAdmin}
+              onQuickActionEvent={async (eventId, action) => {
+                try {
+                  await api.bulkEvents([eventId], action);
+                  addToast('success', action === 'false_positive' ? 'Đã đánh dấu báo nhầm.' : 'Đã xác nhận an toàn.');
+                  setEventRefreshToken((n) => n + 1);
+                  await loadAll();
+                } catch (err) {
+                  addToast('error', err.message);
+                }
+              }}
               onSnoozeCamera={async (camId, mins) => {
                 await api.snoozeCamera(camId, mins);
                 await loadAll();
@@ -411,6 +575,7 @@ export default function App() {
               onRefresh={loadAll}
               isAdmin={isAdmin}
               onToast={addToast}
+              onRequestSudo={requestSudo}
             />
           )}
 
@@ -443,7 +608,13 @@ export default function App() {
           )}
 
           {activeTab === 'system' && (
-            <AdminSystemView currentUser={authState.user} onToast={addToast} />
+            <AdminSystemView
+              currentUser={authState.user}
+              status={status}
+              onStatusRefresh={loadAll}
+              onUserRefresh={checkAuth}
+              onToast={addToast}
+            />
           )}
         </main>
       </div>
@@ -486,6 +657,22 @@ export default function App() {
           onSaved={loadAll}
         />
       )}
+
+      <WallboardModal
+        open={wallboardOpen}
+        onClose={() => setWallboardOpen(false)}
+        status={status}
+        cameras={cameras}
+        recentEvents={recentEvents}
+        sseConnected={sseConnected}
+      />
+
+      <SudoModal
+        open={sudoOpen}
+        totpEnabled={Boolean(authState.user?.totp_enabled)}
+        onClose={() => finishSudo(false)}
+        onUnlocked={() => finishSudo(true)}
+      />
 
       <CommandPalette
         open={paletteOpen}

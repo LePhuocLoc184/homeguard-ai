@@ -3,31 +3,43 @@
 @tailwind utilities;
 
 :root {
-  --bg-canvas: #f1f5f9;
-  --bg-surface: rgba(255, 255, 255, 0.88);
-  --bg-elevated: #ffffff;
-  --border-line: rgba(148, 163, 184, 0.35);
+  --bg-canvas: #f3f4f6;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f9fafb;
+  --border-line: rgba(15, 23, 42, 0.10);
   --text-primary: #0f172a;
-  --text-muted: #475569;
+  --text-muted: #4b5563;
 }
 
 html.dark {
-  --bg-canvas: #060b16;
-  --bg-surface: rgba(15, 23, 42, 0.72);
-  --bg-elevated: rgba(15, 23, 42, 0.92);
-  --border-line: rgba(51, 65, 85, 0.7);
-  --text-primary: #f8fafc;
-  --text-muted: #94a3b8;
+  --bg-canvas: #0B0F17;
+  --bg-surface: #111827;
+  --bg-elevated: #1A2232;
+  --border-line: rgba(255, 255, 255, 0.08);
+  --text-primary: #F3F4F6;
+  --text-muted: #9CA3AF;
 }
 
 body {
   background-color: var(--bg-canvas);
   color: var(--text-primary);
-  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  font-family: 'Be Vietnam Pro', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  line-height: 1.5;
 }
 
 .glass-panel {
   background-color: var(--bg-surface);
-  backdrop-filter: blur(12px);
   border: 1px solid var(--border-line);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

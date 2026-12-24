@@ -285,6 +285,9 @@ class TelegramBotService:
                     ev.acknowledged = True
                     ev.acknowledged_at = now
                     ev.acknowledged_by = f"telegram:{user_id}"
+                    from app.services.event_service import record_false_positive_memory
+
+                    record_false_positive_memory(db, ev)
             await query.answer("Đã đánh dấu Báo nhầm!")
             orig_caption = query.message.caption or ""
             new_caption = f"{orig_caption}\n\n[BÁO NHẦM] Đã ghi nhận phản hồi lúc {self._fmt_local(now)}"

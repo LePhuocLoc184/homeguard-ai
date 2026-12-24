@@ -1,4 +1,4 @@
-"""Shared data structures and plugin interfaces for the AI pipeline."""
+"""Shared data structures and plugin interfaces for the AI pipeline (Phase 1-5)."""
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -19,7 +19,6 @@ class DetectionBox:
     metadata: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
-        """Serialize detection to a JSON-friendly dictionary."""
         return {
             "label": self.label,
             "confidence": round(self.confidence, 4),
@@ -42,6 +41,12 @@ class PipelineContext:
     timestamp: datetime
     roi_polygons: List[Dict[str, Any]] = field(default_factory=list)
     face_match_threshold: float = 0.363
+    face_ambiguity_margin: float = 0.05
+    anti_spoof_enabled: bool = True
+    auto_enhance_low_light: bool = True
+    yolo_model_variant: str = "yolo11n"
+    tracked_classes: List[str] = field(default_factory=lambda: ["person"])
+    package_watch_enabled: bool = False
 
 
 @dataclass
@@ -54,7 +59,13 @@ class PipelineResult:
     notes: List[str] = field(default_factory=list)
     matched_faces: List[Dict[str, Any]] = field(default_factory=list)
     alert_override: Optional[str] = None
+    zone_priority_override: Optional[str] = None
     notify_on_green: bool = False
+    enhanced_applied: bool = False
+    detected_classes: List[str] = field(default_factory=list)
+    package_detected: bool = False
+    best_face_quality: float = 0.0
+    vehicle_boxes: List[List[float]] = field(default_factory=list)
 
 
 class PipelineStage(ABC):

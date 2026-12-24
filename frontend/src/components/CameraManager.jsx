@@ -13,6 +13,11 @@ import {
   Eye,
   EyeOff,
   RefreshCw,
+  Lock,
+  ShieldAlert,
+  Clock,
+  Sparkles,
+  Package,
 } from 'lucide-react';
 import { api } from '../api/client';
 import RoiEditorModal from './RoiEditorModal';
@@ -31,9 +36,31 @@ const EMPTY_FORM = {
   heartbeat_enabled: true,
   offline_timeout_minutes: 15,
   fall_detection_enabled: false,
+  auto_enhance_low_light: true,
+  package_watch_enabled: false,
+  tracked_classes: ['person', 'car', 'motorcycle', 'backpack', 'handbag', 'suitcase'],
 };
 
-export default function CameraManager({ cameras, onRefresh, isAdmin = true, onToast }) {
+const TRACKABLE_CLASSES = [
+  ['person', 'Người'],
+  ['car', 'Ô tô'],
+  ['motorcycle', 'Xe máy'],
+  ['bicycle', 'Xe đạp'],
+  ['truck', 'Xe tải'],
+  ['backpack', 'Balo'],
+  ['handbag', 'Túi xách'],
+  ['suitcase', 'Vali/hộp'],
+  ['cat', 'Mèo'],
+  ['dog', 'Chó'],
+];
+
+export default function CameraManager({
+  cameras,
+  onRefresh,
+  isAdmin = true,
+  onToast,
+  onRequestSudo,
+}) {
   const [form, setForm] = useState(EMPTY_FORM);
   const [editingId, setEditingId] = useState(null);
   const [roiCamera, setRoiCamera] = useState(null);
@@ -66,6 +93,11 @@ export default function CameraManager({ cameras, onRefresh, isAdmin = true, onTo
         heartbeat_enabled: Boolean(form.heartbeat_enabled),
         offline_timeout_minutes: Number(form.offline_timeout_minutes),
         fall_detection_enabled: Boolean(form.fall_detection_enabled),
+        auto_enhance_low_light: Boolean(form.auto_enhance_low_light),
+        package_watch_enabled: Boolean(form.package_watch_enabled),
+        tracked_classes: form.tracked_classes.includes('person')
+          ? form.tracked_classes
+          : ['person', ...form.tracked_classes],
       };
       if (!editingId && form.id.trim()) payload.id = form.id.trim();
       if (form.ftp_password.trim()) payload.ftp_password = form.ftp_password.trim();
@@ -99,6 +131,9 @@ export default function CameraManager({ cameras, onRefresh, isAdmin = true, onTo
       heartbeat_enabled: cam.heartbeat_enabled ?? true,
       offline_timeout_minutes: cam.offline_timeout_minutes ?? 15,
       fall_detection_enabled: cam.fall_detection_enabled ?? false,
+      auto_enhance_low_light: cam.auto_enhance_low_light ?? true,
+      package_watch_enabled: cam.package_watch_enabled ?? false,
+      tracked_classes: cam.tracked_classes?.length ? cam.tracked_classes : EMPTY_FORM.tracked_classes,
     });
     setError('');
   };
@@ -123,6 +158,25 @@ export default function CameraManager({ cameras, onRefresh, isAdmin = true, onTo
     } catch (err) {
       setError(err.message);
     }
+  };
+
+  const unlockSecrets = async (camId) => {
+    if (!onRequestSudo) return;
+    const ok = await onRequestSudo();
+    if (ok) {
+      await onRefresh();
+      setRevealedSecrets((p) => ({ ...p, [camId]: true }));
+    }
+  };
+
+  const toggleClass = (cls) => {
+    if (cls === 'person') return; // person is always tracked
+    setForm((f) => ({
+      ...f,
+      tracked_classes: f.tracked_classes.includes(cls)
+        ? f.tracked_classes.filter((c) => c !== cls)
+        : [...f.tracked_classes, cls],
+    }));
   };
 
   const nowMs = Date.now();
@@ -270,6 +324,53 @@ export default function CameraManager({ cameras, onRefresh, isAdmin = true, onTo
                 </p>
               </div>
 
+              <div className="rounded-xl border border-line bg-elevated/60 p-2.5 space-y-2">
+                <label className="flex items-center gap-2 text-xs font-medium text-ink">
+                  <input
+                    type="checkbox"
+                    checked={form.auto_enhance_low_light}
+                    onChange={(e) => setForm({ ...form, auto_enhance_low_light: e.target.checked })}
+                  />
+                  <Sparkles className="h-3.5 w-3.5 text-cyan-400" />
+                  <span>Tự tăng sáng ban đêm / ngược sáng (CLAHE + Gamma)</span>
+                </label>
+                <label className="flex items-center gap-2 text-xs font-medium text-ink">
+                  <input
+                    type="checkbox"
+                    checked={form.package_watch_enabled}
+                    onChange={(e) => setForm({ ...form, package_watch_enabled: e.target.checked })}
+                  />
+                  <Package className="h-3.5 w-3.5 text-amber-400" />
+                  <span>Canh hàng giao / vật để lại trước cửa</span>
+                </label>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-xs font-medium text-muted">Đối tượng theo dõi</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {TRACKABLE_CLASSES.map(([cls, label]) => {
+                    const on = form.tracked_classes.includes(cls) || cls === 'person';
+                    return (
+                      <button
+                        key={cls}
+                        type="button"
+                        onClick={() => toggleClass(cls)}
+                        className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                          on
+                            ? 'border-indigo-500/50 bg-indigo-500/15 text-indigo-300'
+                            : 'border-line bg-canvas/40 text-muted hover:text-ink'
+                        } ${cls === 'person' ? 'cursor-default' : ''}`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-[11px] text-muted">
+                  Bỏ chọn Chó/Mèo để thú cưng không gây báo nhầm ban đêm. "Người" luôn được theo dõi.
+                </p>
+              </div>
+
               <Button type="submit" disabled={submitting} className="w-full">
                 <Plus className="h-4 w-4" />
                 <span>{editingId ? 'Lưu thay đổi' : 'Thêm Camera'}</span>
@@ -301,6 +402,14 @@ export default function CameraManager({ cameras, onRefresh, isAdmin = true, onTo
                       </Badge>
                     )}
                     {cam.fall_detection_enabled && <Badge tone="purple">F10 Té ngã</Badge>}
+                    {cam.auto_enhance_low_light && <Badge tone="indigo">Tăng sáng đêm</Badge>}
+                    {cam.package_watch_enabled && <Badge tone="yellow">Canh hàng giao</Badge>}
+                    {Math.abs(cam.clock_drift_seconds || 0) > 120 && (
+                      <Badge tone="red">
+                        <Clock className="h-3 w-3" />
+                        Lệch giờ {Math.round(cam.clock_drift_seconds)}s
+                      </Badge>
+                    )}
                     {isSnoozed && (
                       <button
                         type="button"
@@ -362,16 +471,23 @@ export default function CameraManager({ cameras, onRefresh, isAdmin = true, onTo
                       <span>Thông số kết nối Camera (FTP & HTTP)</span>
                     </div>
                     <div className="flex items-center gap-1.5">
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        onClick={() =>
-                          setRevealedSecrets((p) => ({ ...p, [cam.id]: !p[cam.id] }))
-                        }
-                      >
-                        {showSec ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                        <span>{showSec ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}</span>
-                      </Button>
+                      {conn.secrets_unlocked ? (
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          onClick={() =>
+                            setRevealedSecrets((p) => ({ ...p, [cam.id]: !p[cam.id] }))
+                          }
+                        >
+                          {showSec ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                          <span>{showSec ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}</span>
+                        </Button>
+                      ) : (
+                        <Button size="xs" variant="ghost" onClick={() => unlockSecrets(cam.id)}>
+                          <Lock className="h-3.5 w-3.5" />
+                          <span>Mở khóa xem mật khẩu (Sudo)</span>
+                        </Button>
+                      )}
                       <Button size="xs" variant="secondary" onClick={() => handleRotate(cam.id)}>
                         <RefreshCw className="h-3 w-3" />
                         <span>Đổi FTP Pass & Token</span>
@@ -383,8 +499,8 @@ export default function CameraManager({ cameras, onRefresh, isAdmin = true, onTo
                     {[
                       ['FTP Host', `${conn.ftp_host}:${conn.ftp_port}`, `${cam.id}-host`, conn.ftp_host],
                       ['FTP User', conn.ftp_username, `${cam.id}-user`, conn.ftp_username],
-                      ['FTP Pass', showSec ? conn.ftp_password : '••••••••••••', `${cam.id}-pass`, conn.ftp_password],
-                      ['X-Camera-Token', showSec ? conn.ingest_token : '••••••••••••', `${cam.id}-tok`, conn.ingest_token],
+                      ['FTP Pass', showSec && conn.secrets_unlocked ? conn.ftp_password : '••••••••••••', `${cam.id}-pass`, conn.secrets_unlocked ? conn.ftp_password : null],
+                      ['X-Camera-Token', showSec && conn.secrets_unlocked ? conn.ingest_token : '••••••••••••', `${cam.id}-tok`, conn.secrets_unlocked ? conn.ingest_token : null],
                       ['HTTP Upload', conn.http_ingest_url, `${cam.id}-http`, conn.http_ingest_url],
                     ].map(([label, display, copyId, copyVal]) => (
                       <div
@@ -397,7 +513,9 @@ export default function CameraManager({ cameras, onRefresh, isAdmin = true, onTo
                         </div>
                         <button
                           type="button"
-                          onClick={() => handleCopy(copyId, copyVal)}
+                          onClick={() =>
+                            copyVal === null ? unlockSecrets(cam.id) : handleCopy(copyId, copyVal)
+                          }
                           className="shrink-0 rounded p-1 text-muted hover:text-ink"
                           title="Copy"
                         >
@@ -410,6 +528,16 @@ export default function CameraManager({ cameras, onRefresh, isAdmin = true, onTo
                       </div>
                     ))}
                   </div>
+                  {!conn.ftps_enabled && (
+                    <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-300">
+                      <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        FTP đang chạy <strong>không mã hóa</strong>. Nếu camera gửi ảnh qua Internet, nên dùng{' '}
+                        <strong>Tailscale / WireGuard VPN</strong> hoặc bật <strong>FTPS</strong> (cấu hình{' '}
+                        <code>FTP_TLS_CERT</code> + <code>FTP_TLS_KEY</code>).
+                      </span>
+                    </div>
+                  )}
                   <p className="text-[11px] text-muted">
                     Gợi ý Dahua / Hikvision / Reolink: Vào mục <strong>Event → Motion Detection → Snapshot FTP</strong>, nhập FTP Host/Port/User/Pass ở trên và để Remote Directory là <code>/</code>.
                   </p>

@@ -1,22 +1,39 @@
-"""Event timeline query, bulk actions, CSV export, and evidence zip download."""
+"""Event timeline query, Active Learning face enrollment, bulk actions, CSV & evidence zip."""
 
 import csv
 import io
 import json
+import uuid
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+import cv2
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session, joinedload
 
+from app.ai_pipeline.face_recognizer import get_face_engine
+from app.config import get_settings
 from app.database import get_db
-from app.models import Event, User
-from app.schemas import AlertLevel, EventBulkRequest, EventListResponse, EventResponse
+from app.models import Event, FaceEmbedding, KnownFace, User
+from app.schemas import (
+    ActiveEnrollFaceRequest,
+    AlertLevel,
+    EventBulkRequest,
+    EventListResponse,
+    EventResponse,
+)
 from app.services import event_service
-from app.services.auth_service import get_client_ip, record_audit, require_auth
+from app.services.auth_service import (
+    get_client_ip,
+    is_sudo_active,
+    record_audit,
+    require_admin,
+    require_auth,
+    resolve_user_and_session,
+)
 
 router = APIRouter(prefix="/api/events", tags=["events"])
 
@@ -81,6 +98,110 @@ def acknowledge_event(
     return event_service.to_event_response(event)
 
 
+@router.post("/{event_id}/enroll-face")
+def active_enroll_face_from_event(
+    event_id: int,
+    payload: ActiveEnrollFaceRequest,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Phase 5 Active Learning: extract clearest face from event snapshot and add to KnownFace."""
+    ev = db.query(Event).filter(Event.id == event_id).first()
+    if ev is None or not ev.raw_image_path or not Path(ev.raw_image_path).is_file():
+        raise HTTPException(status_code=404, detail="Không tìm thấy ảnh gốc của sự kiện.")
+
+    img = cv2.imread(ev.raw_image_path)
+    if img is None or img.size == 0:
+        raise HTTPException(status_code=400, detail="Không đọc được ảnh sự kiện.")
+
+    # Crop person upper body if YOLO bbox available, otherwise scan full frame
+    crop_target = img
+    try:
+        dets = json.loads(ev.detections_json or "[]")
+        person_dets = [d for d in dets if d.get("label") == "person" and len(d.get("bbox", [])) == 4]
+        if person_dets:
+            h, w = img.shape[:2]
+            x1, y1, x2, y2 = person_dets[0]["bbox"]
+            bw, bh = x2 - x1, y2 - y1
+            cx1 = max(0, int(round(x1 - 0.15 * bw)))
+            cx2 = min(w, int(round(x2 + 0.15 * bw)))
+            cy1 = max(0, int(round(y1 - 0.12 * bh)))
+            cy2 = min(h, int(round(y1 + 0.72 * bh)))
+            sub = img[cy1:cy2, cx1:cx2]
+            if sub.size > 0:
+                crop_target = sub
+    except Exception:
+        pass
+
+    engine = get_face_engine()
+    try:
+        emb_vec, q_score, q_warns = engine.extract_single_face_with_quality(crop_target)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    if q_score < 25.0:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Chất lượng khuôn mặt quá thấp ({q_score}/100: {', '.join(q_warns)}). Không nên thêm vào danh bạ.",
+        )
+
+    if payload.face_id:
+        kf = db.query(KnownFace).filter(KnownFace.id == payload.face_id).first()
+        if kf is None:
+            raise HTTPException(status_code=404, detail="Không tìm thấy thành viên trong danh bạ.")
+    elif payload.new_name and payload.new_name.strip():
+        kf = KnownFace(
+            name=payload.new_name.strip(),
+            trust_level=payload.trust_level.value,
+            always_allowed=True,
+        )
+        db.add(kf)
+        db.flush()
+    else:
+        raise HTTPException(status_code=400, detail="Vui lòng chọn thành viên có sẵn hoặc nhập tên mới.")
+
+    settings = get_settings()
+    face_dir = settings.faces_dir / str(kf.id)
+    face_dir.mkdir(parents=True, exist_ok=True)
+    sample_path = face_dir / f"active_{event_id}_{uuid.uuid4().hex[:6]}.jpg"
+    cv2.imwrite(str(sample_path), crop_target)
+
+    db.add(
+        FaceEmbedding(
+            face_id=kf.id,
+            embedding_json=json.dumps(emb_vec),
+            sample_image_path=str(sample_path),
+            quality_score=q_score,
+            quality_warnings_json=json.dumps(q_warns),
+        )
+    )
+    ev.acknowledged = True
+    ev.acknowledged_at = datetime.now(timezone.utc)
+    ev.acknowledged_by = admin.username
+    db.add(ev)
+
+    record_audit(
+        db,
+        action="active_enroll_face",
+        username=admin.username,
+        role=admin.role,
+        target=kf.name,
+        ip_address=get_client_ip(request),
+        detail=f"from_event=#{event_id} quality={q_score}",
+    )
+    db.commit()
+    return {
+        "status": "enrolled",
+        "face_id": kf.id,
+        "name": kf.name,
+        "quality_score": q_score,
+        "warnings": q_warns,
+    }
+
+
 @router.post("/bulk")
 def bulk_update_events(
     payload: EventBulkRequest,
@@ -88,12 +209,16 @@ def bulk_update_events(
     user: User = Depends(require_auth),
     db: Session = Depends(get_db),
 ) -> dict:
-    """Apply bulk ack, star/unstar, false_positive/clear_fp, or delete (admin only)."""
-    if payload.action == "delete" and user.role != "admin":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Chỉ admin mới được xóa sự kiện.",
-        )
+    if payload.action == "delete":
+        if user.role != "admin":
+            raise HTTPException(status_code=403, detail="Chỉ admin mới được xóa sự kiện.")
+        _u, sess = resolve_user_and_session(request, db)
+        sudo_on, _ = is_sudo_active(sess)
+        if not sudo_on:
+            raise HTTPException(
+                status_code=status.HTTP_428_PRECONDITION_REQUIRED,
+                detail="SUDO_REQUIRED: Vui lòng xác thực lại để xóa sự kiện hàng loạt.",
+            )
 
     events = db.query(Event).filter(Event.id.in_(payload.event_ids)).all()
     now = datetime.now(timezone.utc)
@@ -114,10 +239,11 @@ def bulk_update_events(
             ev.acknowledged = True
             ev.acknowledged_at = now
             ev.acknowledged_by = user.username
+            event_service.record_false_positive_memory(db, ev)
         elif payload.action == "clear_fp":
             ev.is_false_positive = False
         elif payload.action == "delete":
-            for p_str in (ev.raw_image_path, ev.annotated_image_path):
+            for p_str in (ev.raw_image_path, ev.annotated_image_path, ev.vehicle_crop_path):
                 if p_str:
                     Path(p_str).unlink(missing_ok=True)
             db.delete(ev)
@@ -146,7 +272,6 @@ def export_events_csv(
     _user: User = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
-    """Export filtered events to UTF-8 CSV."""
     _total, items = event_service.list_events(
         db=db,
         camera_id=camera_id,
@@ -158,7 +283,7 @@ def export_events_csv(
     )
 
     output = io.StringIO()
-    output.write("\ufeff")  # UTF-8 BOM for Excel
+    output.write("\ufeff")
     writer = csv.writer(output)
     writer.writerow(
         [
@@ -170,6 +295,9 @@ def export_events_csv(
             "alert_level",
             "person_count",
             "fall_detected",
+            "loitering_detected",
+            "package_detected",
+            "plate_hint",
             "is_starred",
             "is_false_positive",
             "acknowledged",
@@ -188,6 +316,9 @@ def export_events_csv(
                 ev.alert_level,
                 ev.person_count,
                 ev.fall_detected,
+                ev.loitering_detected,
+                ev.package_detected,
+                ev.plate_hint or "",
                 ev.is_starred,
                 ev.is_false_positive,
                 ev.acknowledged,
@@ -210,7 +341,6 @@ def download_event_evidence(
     _user: User = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
-    """Package raw image, annotated image, burst frames, and metadata.json into a .zip."""
     ev = db.query(Event).options(joinedload(Event.camera)).filter(Event.id == event_id).first()
     if ev is None:
         raise HTTPException(status_code=404, detail=f"Event {event_id} not found")
@@ -229,9 +359,13 @@ def download_event_evidence(
                 ev.annotated_image_path,
                 arcname=f"annotated_{Path(ev.annotated_image_path).name}",
             )
-        for idx, frame in enumerate(resp_obj.burst_frames):
+        if ev.vehicle_crop_path and Path(ev.vehicle_crop_path).is_file():
+            zf.write(ev.vehicle_crop_path, arcname=f"vehicle_{Path(ev.vehicle_crop_path).name}")
+
+        raw_burst = json.loads(ev.burst_frames_json or "[]")
+        for idx, frame in enumerate(raw_burst):
             for key, prefix in (("raw_image_url", "burst_raw"), ("annotated_image_url", "burst_ann")):
-                u = frame.get(key) or ""
+                u = (frame.get(key) or "").split("?", 1)[0]
                 p = Path(u.lstrip("/")) if u.startswith("/storage/") else None
                 if p and p.is_file():
                     zf.write(p, arcname=f"{prefix}_{idx}_{p.name}")

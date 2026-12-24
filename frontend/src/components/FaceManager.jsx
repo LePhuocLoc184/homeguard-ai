@@ -7,12 +7,14 @@ import {
   X,
   Edit3,
   Sliders,
+  GitCompare,
 } from 'lucide-react';
 import { api } from '../api/client';
 import ConfirmDialog from './ui/ConfirmDialog';
 import Card from './ui/Card';
 import Button from './ui/Button';
 import Badge from './ui/Badge';
+import Switch from './ui/Switch';
 
 const DAYS = [
   { id: 0, label: 'T2' },
@@ -34,6 +36,12 @@ const EMPTY_FACE = {
   notify_on_green: false,
 };
 
+function describeThreshold(val) {
+  if (val < 0.33) return 'Nhạy (dễ khớp khi thiếu sáng, nhưng cần nhiều mẫu)';
+  if (val <= 0.41) return 'Cân bằng (khuyên dùng chuẩn SFace)';
+  return 'Chặt chẽ (chống nhận nhầm tối đa, yêu cầu mặt rõ)';
+}
+
 export default function FaceManager({ status, onStatusRefresh, isAdmin = true, onToast }) {
   const [faces, setFaces] = useState([]);
   const [form, setForm] = useState(EMPTY_FACE);
@@ -42,7 +50,15 @@ export default function FaceManager({ status, onStatusRefresh, isAdmin = true, o
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
+  // Visual Threshold Lab state
   const [threshold, setThreshold] = useState(status?.face_match_threshold ?? 0.363);
+  const [margin, setMargin] = useState(status?.face_ambiguity_margin ?? 0.05);
+  const [antiSpoof, setAntiSpoof] = useState(status?.anti_spoof_enabled ?? true);
+  const [compareFileA, setCompareFileA] = useState(null);
+  const [compareFileB, setCompareFileB] = useState(null);
+  const [compareRes, setCompareRes] = useState(null);
+  const [comparing, setComparing] = useState(false);
+
   const [enrollFaceId, setEnrollFaceId] = useState(null);
   const [webcamOn, setWebcamOn] = useState(false);
 
@@ -63,10 +79,12 @@ export default function FaceManager({ status, onStatusRefresh, isAdmin = true, o
   }, [loadFaces]);
 
   useEffect(() => {
-    if (status?.face_match_threshold !== undefined) {
-      setThreshold(status.face_match_threshold);
+    if (status) {
+      setThreshold(status.face_match_threshold ?? 0.363);
+      setMargin(status.face_ambiguity_margin ?? 0.05);
+      setAntiSpoof(status.anti_spoof_enabled ?? true);
     }
-  }, [status?.face_match_threshold]);
+  }, [status]);
 
   const stopWebcam = useCallback(() => {
     if (streamRef.current) {
@@ -108,7 +126,7 @@ export default function FaceManager({ status, onStatusRefresh, isAdmin = true, o
         const file = new File([blob], `webcam_${Date.now()}.jpg`, { type: 'image/jpeg' });
         try {
           await api.uploadFaceSamples(enrollFaceId, [file]);
-          if (onToast) onToast('success', 'Đã thêm mẫu khuôn mặt từ webcam!');
+          if (onToast) onToast('success', 'Đã thêm mẫu khuôn mặt kèm điểm chất lượng!');
           await loadFaces();
         } catch (err) {
           setError(err.message);
@@ -125,10 +143,24 @@ export default function FaceManager({ status, onStatusRefresh, isAdmin = true, o
     setError('');
     try {
       await api.uploadFaceSamples(faceId, files);
-      if (onToast) onToast('success', `Đã thêm ${files.length} ảnh mẫu!`);
+      if (onToast) onToast('success', `Đã chấm điểm & lưu ${files.length} ảnh mẫu!`);
       await loadFaces();
     } catch (err) {
       setError(err.message);
+    }
+  };
+
+  const handleRunCompare = async () => {
+    if (!compareFileA || !compareFileB) return;
+    setComparing(true);
+    setError('');
+    try {
+      const res = await api.compareTwoFaces(compareFileA, compareFileB, Number(threshold));
+      setCompareRes(res);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setComparing(false);
     }
   };
 
@@ -163,48 +195,164 @@ export default function FaceManager({ status, onStatusRefresh, isAdmin = true, o
   return (
     <div className="space-y-6">
       {!status?.face_models_ready && (
-        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
-          Chưa tìm thấy 2 file model YuNet & SFace trong <code>backend/models/</code>. Hãy chạy{' '}
-          <code>python backend/scripts/download_face_models.py</code>.
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-300">
+          Chưa có model YuNet & SFace trong <code>backend/models/</code>. Chạy{' '}
+          <code>python backend/scripts/download_face_models.py</code> để kích hoạt.
         </div>
       )}
 
-      {isAdmin && (
-        <Card className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-2 text-xs text-ink">
-            <Sliders className="h-4 w-4 text-indigo-400" />
-            <span>Ngưỡng SFace Cosine Similarity:</span>
-            <input
-              type="number"
-              step="0.01"
-              min="0.1"
-              max="0.95"
-              value={threshold}
-              onChange={(e) => setThreshold(e.target.value)}
-              className="w-24 rounded-lg border border-line bg-elevated px-2.5 py-1 text-xs text-ink"
-            />
-            <Button
-              size="xs"
-              onClick={async () => {
-                await api.updateSettings({ face_match_threshold: Number(threshold) });
-                if (onToast) onToast('success', `Đã lưu ngưỡng: ${threshold}`);
-                if (onStatusRefresh) await onStatusRefresh();
-              }}
-            >
-              Lưu ngưỡng
-            </Button>
+      {/* Visual Threshold Lab & 2-Face Comparator */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <Card className="lg:col-span-7 space-y-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Sliders className="h-4 w-4 text-sky-400" />
+              <h2 className="text-sm font-bold text-ink">Visual Threshold Lab (Độ nhạy Face ID)</h2>
+            </div>
+            {isAdmin && (
+              <Button
+                size="xs"
+                onClick={async () => {
+                  await api.updateSettings({
+                    face_match_threshold: Number(threshold),
+                    face_ambiguity_margin: Number(margin),
+                    anti_spoof_enabled: antiSpoof,
+                  });
+                  if (onToast) onToast('success', 'Đã cập nhật cấu hình Face Engine!');
+                  if (onStatusRefresh) await onStatusRefresh();
+                }}
+              >
+                Lưu cấu hình
+              </Button>
+            )}
           </div>
-          <span className="text-xs text-muted">
-            Cao hơn = chặt chẽ hơn; Thấp hơn = dễ khớp hơn (mặc định 0.363).
-          </span>
+
+          <div className="space-y-2">
+            <div className="flex justify-between text-xs">
+              <span className="text-muted">Ngưỡng khớp khuôn mặt (Cosine):</span>
+              <span className="font-semibold text-ink tabular-nums">
+                {Number(threshold).toFixed(3)} — {describeThreshold(Number(threshold))}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 text-[11px] text-muted">
+              <span>Nhạy (0.25)</span>
+              <input
+                type="range"
+                min="0.25"
+                max="0.55"
+                step="0.005"
+                disabled={!isAdmin}
+                value={threshold}
+                onChange={(e) => setThreshold(Number(e.target.value))}
+                className="flex-1 accent-indigo-500"
+              />
+              <span>Chặt (0.55)</span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 items-center pt-1">
+            <div>
+              <div className="flex justify-between text-xs">
+                <span className="text-muted">Khoảng cách chống nhầm (Margin):</span>
+                <span className="font-semibold text-ink tabular-nums">{Number(margin).toFixed(2)}</span>
+              </div>
+              <input
+                type="range"
+                min="0.00"
+                max="0.15"
+                step="0.01"
+                disabled={!isAdmin}
+                value={margin}
+                onChange={(e) => setMargin(Number(e.target.value))}
+                className="mt-1 w-full accent-indigo-500"
+              />
+            </div>
+
+            <Switch
+              checked={antiSpoof}
+              disabled={!isAdmin}
+              onChange={setAntiSpoof}
+              label="Anti-Spoofing Lite (heuristic chống giơ ảnh/màn hình)"
+            />
+          </div>
         </Card>
-      )}
+
+        {/* 2-Photo Face Comparator */}
+        <Card className="lg:col-span-5 space-y-3">
+          <div className="flex items-center gap-2">
+            <GitCompare className="h-4 w-4 text-purple-400" />
+            <h2 className="text-sm font-bold text-ink">So sánh thử 2 ảnh khuôn mặt</h2>
+          </div>
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            <label className="flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-line bg-elevated p-3 text-center hover:border-indigo-500/50">
+              <span className="truncate max-w-full font-medium text-ink">
+                {compareFileA ? compareFileA.name : 'Chọn Ảnh A'}
+              </span>
+              <input
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => setCompareFileA(e.target.files?.[0] || null)}
+              />
+            </label>
+            <label className="flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-line bg-elevated p-3 text-center hover:border-indigo-500/50">
+              <span className="truncate max-w-full font-medium text-ink">
+                {compareFileB ? compareFileB.name : 'Chọn Ảnh B'}
+              </span>
+              <input
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => setCompareFileB(e.target.files?.[0] || null)}
+              />
+            </label>
+          </div>
+          <Button
+            size="sm"
+            variant="secondary"
+            className="w-full"
+            disabled={!compareFileA || !compareFileB || comparing}
+            onClick={handleRunCompare}
+          >
+            {comparing ? 'Đang trích xuất TTA...' : 'Đo Similarity & Chất lượng mặt'}
+          </Button>
+
+          {compareRes && (
+            <div className="rounded-lg border border-line bg-elevated p-2.5 text-xs space-y-1 tabular-nums">
+              <div className="flex items-center justify-between">
+                <span>
+                  Similarity: <strong>{compareRes.similarity}</strong> (ngưỡng {compareRes.threshold})
+                </span>
+                <Badge
+                  tone={
+                    compareRes.verdict === 'GREEN'
+                      ? 'green'
+                      : compareRes.verdict === 'YELLOW'
+                        ? 'yellow'
+                        : 'red'
+                  }
+                >
+                  {compareRes.verdict}
+                </Badge>
+              </div>
+              <div className="text-[11px] text-muted">
+                Chất lượng Ảnh A: {compareRes.face_a.quality_score}/100{' '}
+                {compareRes.face_a.warnings?.length ? `(${compareRes.face_a.warnings.join(', ')})` : ''}
+              </div>
+              <div className="text-[11px] text-muted">
+                Chất lượng Ảnh B: {compareRes.face_b.quality_score}/100{' '}
+                {compareRes.face_b.warnings?.length ? `(${compareRes.face_b.warnings.join(', ')})` : ''}
+              </div>
+            </div>
+          )}
+        </Card>
+      </div>
 
       {webcamOn && (
         <Card className="border-indigo-500/40 space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-semibold text-ink">
-              Chụp ảnh mẫu khuôn mặt từ Webcam
+              Chụp ảnh mẫu từ Webcam (nên chụp góc thẳng, nghiêng nhẹ trái/phải)
             </h3>
             <Button size="xs" variant="secondary" onClick={stopWebcam}>
               Tắt Webcam
@@ -220,14 +368,14 @@ export default function FaceManager({ status, onStatusRefresh, isAdmin = true, o
           <div className="flex justify-center">
             <Button variant="success" onClick={captureAndUpload}>
               <Camera className="h-4 w-4" />
-              <span>Chụp & Lưu mẫu</span>
+              <span>Chụp & Chấm điểm chất lượng</span>
             </Button>
           </div>
         </Card>
       )}
 
       {error && (
-        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-300">
+        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-400">
           {error}
         </div>
       )}
@@ -263,7 +411,7 @@ export default function FaceManager({ status, onStatusRefresh, isAdmin = true, o
                     placeholder="VD: Minh (Chủ nhà)"
                     value={form.name}
                     onChange={(e) => setForm({ ...form, name: e.target.value })}
-                    className="w-full rounded-xl border border-line bg-elevated px-3 py-2 text-sm text-ink"
+                    className="w-full rounded-lg border border-line bg-elevated px-3 py-2 text-sm text-ink"
                   />
                 </div>
 
@@ -272,7 +420,7 @@ export default function FaceManager({ status, onStatusRefresh, isAdmin = true, o
                   <select
                     value={form.trust_level}
                     onChange={(e) => setForm({ ...form, trust_level: e.target.value })}
-                    className="w-full rounded-xl border border-line bg-elevated px-3 py-2 text-sm text-ink"
+                    className="w-full rounded-lg border border-line bg-elevated px-3 py-2 text-sm text-ink"
                   >
                     <option value="GREEN">GREEN — Người nhà</option>
                     <option value="YELLOW">YELLOW — Khách quen / Shipper</option>
@@ -300,7 +448,7 @@ export default function FaceManager({ status, onStatusRefresh, isAdmin = true, o
                 </label>
 
                 {!form.always_allowed && (
-                  <div className="space-y-3 rounded-xl border border-line bg-elevated/60 p-3">
+                  <div className="space-y-3 rounded-xl border border-line bg-elevated p-3">
                     <div className="flex flex-wrap gap-1.5">
                       {DAYS.map((d) => (
                         <button
@@ -322,13 +470,13 @@ export default function FaceManager({ status, onStatusRefresh, isAdmin = true, o
                         type="time"
                         value={form.allowed_start}
                         onChange={(e) => setForm({ ...form, allowed_start: e.target.value })}
-                        className="rounded-lg border border-line bg-elevated px-2 py-1.5 text-xs text-ink"
+                        className="rounded-lg border border-line bg-canvas px-2 py-1.5 text-xs text-ink tabular-nums"
                       />
                       <input
                         type="time"
                         value={form.allowed_end}
                         onChange={(e) => setForm({ ...form, allowed_end: e.target.value })}
-                        className="rounded-lg border border-line bg-elevated px-2 py-1.5 text-xs text-ink"
+                        className="rounded-lg border border-line bg-canvas px-2 py-1.5 text-xs text-ink tabular-nums"
                       />
                     </div>
                   </div>
@@ -353,14 +501,12 @@ export default function FaceManager({ status, onStatusRefresh, isAdmin = true, o
                     <Badge tone={face.trust_level === 'GREEN' ? 'green' : 'yellow'}>
                       {face.trust_level}
                     </Badge>
-                    <Badge>{face.sample_count} mẫu ảnh</Badge>
+                    <Badge className="tabular-nums">{face.sample_count} mẫu</Badge>
                   </div>
                   <p className="mt-0.5 text-xs text-muted">
                     {face.always_allowed
                       ? 'Luôn cho phép 24/7'
-                      : `Khung giờ: ${face.allowed_start} – ${face.allowed_end} (${face.allowed_days
-                          .map((d) => DAYS.find((x) => x.id === d)?.label)
-                          .join(', ')})`}
+                      : `Khung giờ: ${face.allowed_start} – ${face.allowed_end}`}
                   </p>
                 </div>
 
@@ -378,7 +524,7 @@ export default function FaceManager({ status, onStatusRefresh, isAdmin = true, o
                       />
                     </label>
                     <Button size="xs" variant="secondary" onClick={() => startWebcamFor(face.id)}>
-                      <Camera className="h-3.5 w-3.5 text-indigo-400" />
+                      <Camera className="h-3.5 w-3.5 text-sky-400" />
                       <span>Chụp Webcam</span>
                     </Button>
                     <Button
@@ -407,29 +553,54 @@ export default function FaceManager({ status, onStatusRefresh, isAdmin = true, o
               </div>
 
               {face.samples?.length > 0 && (
-                <div className="flex flex-wrap gap-2">
-                  {face.samples.map((s) => (
-                    <div
-                      key={s.id}
-                      className="group relative h-16 w-16 overflow-hidden rounded-lg border border-line bg-slate-950"
-                    >
-                      {s.sample_image_url && (
-                        <img src={s.sample_image_url} alt={face.name} className="h-full w-full object-cover" />
-                      )}
-                      {isAdmin && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await api.deleteFaceSample(face.id, s.id);
-                            await loadFaces();
-                          }}
-                          className="absolute right-0.5 top-0.5 hidden rounded bg-black/75 px-1 text-[10px] text-rose-300 group-hover:block"
-                        >
-                          ×
-                        </button>
-                      )}
-                    </div>
-                  ))}
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4">
+                  {face.samples.map((s) => {
+                    const q = s.quality_score ?? 80;
+                    const qColor =
+                      q >= 70 ? 'bg-emerald-500' : q >= 45 ? 'bg-amber-400' : 'bg-rose-500';
+                    return (
+                      <div
+                        key={s.id}
+                        className="group relative overflow-hidden rounded-xl border border-line bg-elevated p-1.5 space-y-1.5"
+                      >
+                        <div className="relative aspect-square overflow-hidden rounded-lg bg-black">
+                          {s.sample_image_url && (
+                            <img
+                              src={s.sample_image_url}
+                              alt={face.name}
+                              className="h-full w-full object-cover"
+                            />
+                          )}
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await api.deleteFaceSample(face.id, s.id);
+                                await loadFaces();
+                              }}
+                              className="absolute right-1 top-1 hidden rounded bg-black/75 px-1.5 text-xs text-rose-300 group-hover:block"
+                            >
+                              ×
+                            </button>
+                          )}
+                        </div>
+                        <div className="space-y-1 px-0.5">
+                          <div className="flex justify-between text-[10px] tabular-nums">
+                            <span className="text-muted">Chất lượng</span>
+                            <span className="font-semibold text-ink">{Math.round(q)}/100</span>
+                          </div>
+                          <div className="h-1 w-full overflow-hidden rounded-full bg-slate-800">
+                            <div className={`h-full ${qColor}`} style={{ width: `${q}%` }} />
+                          </div>
+                          {s.quality_warnings?.length > 0 && (
+                            <div className="truncate text-[10px] text-amber-400" title={s.quality_warnings.join(', ')}>
+                              ⚠️ {s.quality_warnings[0]}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </Card>

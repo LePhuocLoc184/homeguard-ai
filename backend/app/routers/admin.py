@@ -1,26 +1,46 @@
-"""Phase 4 Admin: System health, manual retention cleanup, SQLite backup zip, audit logs, users."""
+"""Phase 4 & 5 Admin Router:
+- System & Model Health (7-day quality breakdown, clock drift, low-disk)
+- Manual cleanup, Encrypted .hgbackup Export / Verify / Restore (Sudo protected)
+- Hash-Chained Audit Logs + Integrity Verifier
+- Family Users CRUD + Scoped API Tokens + Multi-channel Escalation Test
+"""
 
 import io
+import json
 import os
 import platform
+import secrets
 import shutil
 import sqlite3
 import tempfile
 import time
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+    status,
+)
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
+from app.ai_pipeline import get_ai_pipeline
 from app.ai_pipeline.face_recognizer import get_face_engine
 from app.config import get_settings
 from app.database import get_db
-from app.models import AuditLog, User
+from app.models import ApiToken, AuditLog, Camera, Event, SystemState, User
 from app.schemas import (
+    ApiTokenCreateRequest,
+    ApiTokenResponse,
     AuditLogListResponse,
     AuditLogResponse,
     UserCreateRequest,
@@ -30,9 +50,20 @@ from app.schemas import (
 from app.services.auth_service import (
     get_client_ip,
     hash_password,
+    notify_security_event,
     record_audit,
     require_admin,
+    require_sudo,
+    sha256_hex,
+    verify_audit_chain,
 )
+from app.services.crypto_service import (
+    BACKUP_MAGIC,
+    decrypt_backup_bytes,
+    encrypt_backup_bytes,
+    is_encryption_ready,
+)
+from app.services.escalation_service import dispatch_multichannel_escalation
 from app.services.retention_service import cleanup_old_events
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -54,7 +85,6 @@ def _dir_size_bytes(path: Path) -> int:
 
 
 def _get_memory_stats() -> dict:
-    """Read lightweight RAM metrics without requiring psutil (Linux /proc or Windows ctypes)."""
     try:
         meminfo = Path("/proc/meminfo")
         if meminfo.exists():
@@ -106,27 +136,55 @@ def _get_memory_stats() -> dict:
 @router.get("/system-health")
 def get_system_health(
     _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
 ) -> dict:
-    """Return VPS disk, RAM, uptime, storage size, and loaded AI models."""
+    """Return VPS disk/RAM/uptime, 7-day recognition quality, clock-drifted cameras & security posture."""
     settings = get_settings()
     disk = shutil.disk_usage(".")
     db_file = Path("./data/homeguard.db")
     db_size_mb = round(db_file.stat().st_size / (1024 * 1024), 2) if db_file.exists() else 0.0
     storage_mb = round(_dir_size_bytes(settings.storage_dir) / (1024 * 1024), 2)
 
-    yolo_onnx = Path(settings.yolo_model_path).with_suffix(".onnx")
-    yolo_loaded = str(yolo_onnx) if (settings.yolo_use_onnx and yolo_onnx.exists()) else settings.yolo_model_path
+    state = db.query(SystemState).filter(SystemState.id == 1).first()
+    configured_variant = state.yolo_model_variant if state else settings.yolo_model_variant
 
+    # 7-day quality breakdown
+    cutoff_7d = datetime.now(timezone.utc) - timedelta(days=7)
+    evs_7d = db.query(Event).filter(Event.created_at >= cutoff_7d).all()
+    q_7d = {
+        "total": len(evs_7d),
+        "GREEN": sum(1 for e in evs_7d if e.alert_level == "GREEN"),
+        "YELLOW": sum(1 for e in evs_7d if e.alert_level == "YELLOW"),
+        "RED": sum(1 for e in evs_7d if e.alert_level == "RED"),
+        "false_positive": sum(1 for e in evs_7d if e.is_false_positive),
+        "enhanced_count": sum(1 for e in evs_7d if e.enhanced_applied),
+    }
+
+    drifted_cameras = [
+        {"id": c.id, "name": c.name, "drift_seconds": c.clock_drift_seconds}
+        for c in db.query(Camera).all()
+        if c.clock_drift_seconds is not None
+        and abs(c.clock_drift_seconds) > settings.clock_drift_warn_seconds
+    ]
+
+    free_pct = round((disk.free / disk.total) * 100, 1) if disk.total else 100.0
     return {
         "uptime_seconds": int(time.time() - _PROCESS_START_TIME),
         "app_env": settings.app_env,
         "disk_total_gb": round(disk.total / (1024**3), 2),
         "disk_free_gb": round(disk.free / (1024**3), 2),
-        "disk_used_percent": round(((disk.total - disk.free) / disk.total) * 100, 1) if disk.total else 0.0,
+        "disk_free_percent": free_pct,
+        "disk_used_percent": round(100.0 - free_pct, 1),
+        "low_disk_warning": free_pct < settings.low_disk_warn_percent,
         "db_size_mb": db_size_mb,
         "storage_size_mb": storage_mb,
-        "yolo_model": yolo_loaded,
+        "yolo_model": get_ai_pipeline().active_yolo_model or configured_variant,
+        "yolo_configured_variant": configured_variant,
         "face_models_ready": get_face_engine().is_ready,
+        "encryption_ready": is_encryption_ready(),
+        "ftps_enabled": settings.ftps_configured,
+        "quality_7d": q_7d,
+        "clock_drifted_cameras": drifted_cameras,
         **_get_memory_stats(),
     }
 
@@ -135,10 +193,9 @@ def get_system_health(
 def trigger_cleanup_now(
     request: Request,
     retention_days: Optional[int] = Query(default=None, ge=0, le=3650),
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_sudo),
     db: Session = Depends(get_db),
 ) -> dict:
-    """Manually prune unstarred events older than retention_days."""
     settings = get_settings()
     days = settings.retention_days if retention_days is None else retention_days
     deleted = cleanup_old_events(days)
@@ -156,29 +213,11 @@ def trigger_cleanup_now(
     return {"deleted_events": deleted, "retention_days": days}
 
 
-@router.get("/backup")
-def download_backup_zip(
-    request: Request,
-    include_snapshots: bool = Query(default=False),
-    admin: User = Depends(require_admin),
-    db: Session = Depends(get_db),
-):
-    """Create a safe online SQLite backup (.zip) excluding .env secrets."""
+def _build_raw_backup_zip(include_snapshots: bool) -> bytes:
     settings = get_settings()
     db_path = Path("./data/homeguard.db")
     if not db_path.exists():
         raise HTTPException(status_code=404, detail="Không tìm thấy file database.")
-
-    record_audit(
-        db,
-        action="download_backup",
-        username=admin.username,
-        role=admin.role,
-        target="homeguard_backup.zip",
-        ip_address=get_client_ip(request),
-        detail=f"include_snapshots={include_snapshots}",
-    )
-    db.commit()
 
     buf = io.BytesIO()
     with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp:
@@ -206,10 +245,191 @@ def download_backup_zip(
     finally:
         tmp_db_path.unlink(missing_ok=True)
 
-    buf.seek(0)
+    return buf.getvalue()
+
+
+@router.post("/backup")
+def download_backup_post(
+    request: Request,
+    include_snapshots: bool = Form(default=False),
+    passphrase: str = Form(default=""),
+    admin: User = Depends(require_sudo),
+    db: Session = Depends(get_db),
+):
+    """Preferred: POST form body keeps the backup passphrase out of URLs / proxy access logs."""
+    return _build_backup_response(request, include_snapshots, passphrase or None, admin, db)
+
+
+@router.get("/backup")
+def download_backup_zip(
+    request: Request,
+    include_snapshots: bool = Query(default=False),
+    passphrase: Optional[str] = Query(default=None),
+    admin: User = Depends(require_sudo),
+    db: Session = Depends(get_db),
+):
+    """Download safe SQLite backup as `.zip` or passphrase-encrypted `.hgbackup` (requires Sudo)."""
+    return _build_backup_response(request, include_snapshots, passphrase, admin, db)
+
+
+def _build_backup_response(
+    request: Request,
+    include_snapshots: bool,
+    passphrase: Optional[str],
+    admin: User,
+    db: Session,
+):
+    zip_bytes = _build_raw_backup_zip(include_snapshots)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-    headers = {"Content-Disposition": f'attachment; filename="homeguard_backup_{stamp}.zip"'}
-    return StreamingResponse(buf, media_type="application/zip", headers=headers)
+
+    if passphrase and passphrase.strip():
+        try:
+            enc_bytes = encrypt_backup_bytes(zip_bytes, passphrase.strip())
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        fname = f"homeguard_backup_{stamp}.hgbackup"
+        media_type = "application/octet-stream"
+        payload_bytes = enc_bytes
+    else:
+        fname = f"homeguard_backup_{stamp}.zip"
+        media_type = "application/zip"
+        payload_bytes = zip_bytes
+
+    record_audit(
+        db,
+        action="download_backup",
+        username=admin.username,
+        role=admin.role,
+        target=fname,
+        ip_address=get_client_ip(request),
+        detail=f"encrypted={bool(passphrase)} snapshots={include_snapshots}",
+    )
+    db.commit()
+
+    return StreamingResponse(
+        io.BytesIO(payload_bytes),
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
+@router.post("/backup/verify")
+async def verify_backup_archive(
+    file: UploadFile = File(...),
+    passphrase: str = Form(default=""),
+    _admin: User = Depends(require_sudo),
+) -> dict:
+    """Verify integrity & table contents of a `.zip` or encrypted `.hgbackup` file without overwriting DB."""
+    blob = await file.read()
+    is_encrypted = blob.startswith(BACKUP_MAGIC)
+    if is_encrypted:
+        if not passphrase:
+            raise HTTPException(status_code=400, detail="File .hgbackup yêu cầu nhập mật khẩu giải mã.")
+        try:
+            zip_bytes = decrypt_backup_bytes(blob, passphrase)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    else:
+        zip_bytes = blob
+
+    try:
+        with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+            names = zf.namelist()
+            if "data/homeguard.db" not in names:
+                raise ValueException("Không tìm thấy data/homeguard.db bên trong bản sao lưu.")
+            db_raw = zf.read("data/homeguard.db")
+    except zipfile.BadZipFile as exc:
+        raise HTTPException(status_code=400, detail="Tệp sao lưu không phải gói ZIP hợp lệ.") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp:
+        tmp_path = Path(tmp.name)
+        tmp_path.write_bytes(db_raw)
+    try:
+        conn = sqlite3.connect(str(tmp_path))
+        try:
+            check = conn.execute("PRAGMA integrity_check").fetchone()
+            cams = conn.execute("SELECT COUNT(*) FROM cameras").fetchone()[0]
+            evs = conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+        finally:
+            conn.close()
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+    return {
+        "valid": check and check[0] == "ok",
+        "encrypted": is_encrypted,
+        "files_count": len(names),
+        "cameras_count": cams,
+        "events_count": evs,
+    }
+
+
+@router.post("/backup/restore")
+async def restore_backup_archive(
+    request: Request,
+    file: UploadFile = File(...),
+    passphrase: str = Form(default=""),
+    admin: User = Depends(require_sudo),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Restore SQLite database (and face samples) from verified `.zip` or `.hgbackup` (requires Sudo)."""
+    blob = await file.read()
+    if blob.startswith(BACKUP_MAGIC):
+        if not passphrase:
+            raise HTTPException(status_code=400, detail="File .hgbackup yêu cầu mật khẩu giải mã.")
+        try:
+            zip_bytes = decrypt_backup_bytes(blob, passphrase)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    else:
+        zip_bytes = blob
+
+    try:
+        with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+            if "data/homeguard.db" not in zf.namelist():
+                raise HTTPException(status_code=400, detail="Thiếu data/homeguard.db trong file backup.")
+            db_raw = zf.read("data/homeguard.db")
+    except zipfile.BadZipFile as exc:
+        raise HTTPException(status_code=400, detail="File backup hỏng.") from exc
+
+    with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp:
+        tmp_path = Path(tmp.name)
+        tmp_path.write_bytes(db_raw)
+
+    try:
+        src = sqlite3.connect(str(tmp_path))
+        chk = src.execute("PRAGMA integrity_check").fetchone()
+        if not chk or chk[0] != "ok":
+            src.close()
+            raise HTTPException(status_code=400, detail="SQLite integrity_check thất bại.")
+        dst = sqlite3.connect("./data/homeguard.db")
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+            src.close()
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+    from app.database import init_db
+
+    init_db()
+    record_audit(
+        db,
+        action="restore_backup",
+        username=admin.username,
+        role=admin.role,
+        target=file.filename or "backup",
+        ip_address=get_client_ip(request),
+    )
+    db.commit()
+    notify_security_event(
+        "Đã khôi phục dữ liệu từ bản Backup",
+        f"Thực hiện bởi: {admin.username} | IP: {get_client_ip(request)}",
+    )
+    return {"status": "restored"}
 
 
 @router.get("/audit-logs", response_model=AuditLogListResponse)
@@ -231,6 +451,15 @@ def list_audit_logs(
     )
 
 
+@router.get("/audit-logs/verify")
+def check_audit_integrity(
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Verify hash-chained integrity of all audit_logs entries."""
+    return verify_audit_chain(db)
+
+
 @router.get("/users", response_model=List[UserResponse])
 def list_users(
     _admin: User = Depends(require_admin),
@@ -244,7 +473,7 @@ def list_users(
 def create_user(
     payload: UserCreateRequest,
     request: Request,
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_sudo),
     db: Session = Depends(get_db),
 ) -> UserResponse:
     username = payload.username.strip()
@@ -258,17 +487,22 @@ def create_user(
         is_active=True,
     )
     db.add(user)
+    ip = get_client_ip(request)
     record_audit(
         db,
         action="create_user",
         username=admin.username,
         role=admin.role,
         target=username,
-        ip_address=get_client_ip(request),
+        ip_address=ip,
         detail=f"role={user.role}",
     )
     db.commit()
     db.refresh(user)
+    notify_security_event(
+        "Tạo tài khoản gia đình mới",
+        f"Tài khoản mới: {username} ({user.role}) | Tạo bởi: {admin.username} ({ip})",
+    )
     return UserResponse.model_validate(user)
 
 
@@ -277,7 +511,7 @@ def update_user(
     user_id: int,
     payload: UserUpdateRequest,
     request: Request,
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_sudo),
     db: Session = Depends(get_db),
 ) -> UserResponse:
     target = db.query(User).filter(User.id == user_id).first()
@@ -305,15 +539,143 @@ def update_user(
         changes.append("password_reset")
 
     db.add(target)
+    ip = get_client_ip(request)
     record_audit(
         db,
         action="update_user",
         username=admin.username,
         role=admin.role,
         target=target.username,
-        ip_address=get_client_ip(request),
+        ip_address=ip,
         detail=", ".join(changes),
     )
     db.commit()
     db.refresh(target)
+    notify_security_event(
+        "Thay đổi phân quyền / trạng thái tài khoản",
+        f"Đối tượng: {target.username} | Thay đổi: {', '.join(changes)} | Bởi: {admin.username}",
+    )
     return UserResponse.model_validate(target)
+
+
+# --- Scoped Automation API Tokens ---
+
+ALLOWED_TOKEN_SCOPES = {"mode:write", "camera:read", "health:read"}
+
+
+@router.get("/api-tokens", response_model=List[ApiTokenResponse])
+def list_api_tokens(
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> List[ApiTokenResponse]:
+    rows = (
+        db.query(ApiToken)
+        .filter(ApiToken.revoked_at.is_(None))
+        .order_by(ApiToken.created_at.desc())
+        .all()
+    )
+    out = []
+    for r in rows:
+        try:
+            scopes = json.loads(r.scopes_json or "[]")
+        except (ValueError, TypeError):
+            scopes = []
+        out.append(
+            ApiTokenResponse(
+                id=r.id,
+                name=r.name,
+                token_prefix=r.token_prefix,
+                scopes=scopes,
+                created_by=r.created_by,
+                expires_at=r.expires_at,
+                last_used_at=r.last_used_at,
+                created_at=r.created_at,
+                raw_token=None,
+            )
+        )
+    return out
+
+
+@router.post("/api-tokens", response_model=ApiTokenResponse, status_code=status.HTTP_201_CREATED)
+def create_api_token(
+    payload: ApiTokenCreateRequest,
+    request: Request,
+    admin: User = Depends(require_sudo),
+    db: Session = Depends(get_db),
+) -> ApiTokenResponse:
+    scopes = [s for s in payload.scopes if s in ALLOWED_TOKEN_SCOPES] or ["mode:write"]
+    raw_token = f"hgk_{secrets.token_urlsafe(28)}"
+    now = datetime.now(timezone.utc)
+    expires_at = (
+        now + timedelta(days=payload.expires_in_days) if payload.expires_in_days else None
+    )
+
+    rec = ApiToken(
+        name=payload.name.strip(),
+        token_prefix=raw_token[:10],
+        token_hash=sha256_hex(raw_token),
+        scopes_json=json.dumps(scopes),
+        created_by=admin.username,
+        expires_at=expires_at,
+    )
+    db.add(rec)
+    record_audit(
+        db,
+        action="create_api_token",
+        username=admin.username,
+        role=admin.role,
+        target=rec.name,
+        ip_address=get_client_ip(request),
+        detail=f"scopes={scopes}",
+    )
+    db.commit()
+    db.refresh(rec)
+    return ApiTokenResponse(
+        id=rec.id,
+        name=rec.name,
+        token_prefix=rec.token_prefix,
+        scopes=scopes,
+        created_by=rec.created_by,
+        expires_at=rec.expires_at,
+        last_used_at=rec.last_used_at,
+        created_at=rec.created_at,
+        raw_token=raw_token,
+    )
+
+
+@router.delete("/api-tokens/{token_id}", status_code=status.HTTP_204_NO_CONTENT)
+def revoke_api_token(
+    token_id: int,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> None:
+    rec = db.query(ApiToken).filter(ApiToken.id == token_id).first()
+    if rec is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy API token.")
+    rec.revoked_at = datetime.now(timezone.utc)
+    db.add(rec)
+    record_audit(
+        db,
+        action="revoke_api_token",
+        username=admin.username,
+        role=admin.role,
+        target=rec.name,
+        ip_address=get_client_ip(request),
+    )
+    db.commit()
+
+
+@router.post("/test-escalation")
+def test_multichannel_escalation(
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Send a test escalation notification across Telegram, Webhook, and SMTP."""
+    state = db.query(SystemState).filter(SystemState.id == 1).first()
+    res = dispatch_multichannel_escalation(
+        state=state,
+        subject="[HomeGuard AI] Kiểm tra kênh leo thang khẩn cấp",
+        message=f"🔔 [TEST ESCALATION] Tin nhắn thử nghiệm kênh leo thang từ Admin '{admin.username}'.",
+    )
+    return {"status": "sent", "channels": res}

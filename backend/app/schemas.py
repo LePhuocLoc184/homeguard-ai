@@ -1,4 +1,4 @@
-"""Pydantic schemas for API request/response validation (Phase 1-4)."""
+"""Pydantic schemas for API request/response validation (Phase 1-5 Pro Edition)."""
 
 from datetime import datetime
 from enum import Enum
@@ -29,7 +29,14 @@ class UserRole(str, Enum):
     VIEWER = "viewer"
 
 
-# --- Phase 4: Auth & Users ---
+class ZoneType(str, Enum):
+    FORBIDDEN = "forbidden"
+    WARNING = "warning"
+    IGNORE = "ignore"
+    PRIVACY = "privacy"
+
+
+# --- Phase 4 & 5: Auth, 2FA, Sessions, Sudo & API Tokens ---
 
 class UserResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -38,6 +45,7 @@ class UserResponse(BaseModel):
     username: str
     role: UserRole
     is_active: bool
+    totp_enabled: bool = False
     created_at: datetime
     last_login_at: Optional[datetime] = None
 
@@ -45,6 +53,9 @@ class UserResponse(BaseModel):
 class AuthStatusResponse(BaseModel):
     needs_setup: bool
     authenticated: bool
+    sudo_active: bool = False
+    sudo_until: Optional[datetime] = None
+    csrf_token: Optional[str] = None
     user: Optional[UserResponse] = None
 
 
@@ -56,6 +67,43 @@ class SetupAdminRequest(BaseModel):
 class LoginRequest(BaseModel):
     username: str = Field(..., min_length=1, max_length=64)
     password: str = Field(..., min_length=1, max_length=128)
+    otp_code: Optional[str] = Field(default=None, max_length=32)
+
+
+class LoginResponse(BaseModel):
+    requires_2fa: bool = False
+    user: Optional[UserResponse] = None
+    csrf_token: Optional[str] = None
+
+
+class ReAuthRequest(BaseModel):
+    password: Optional[str] = Field(default=None, max_length=128)
+    otp_code: Optional[str] = Field(default=None, max_length=32)
+
+
+class TotpSetupResponse(BaseModel):
+    secret: str
+    otpauth_uri: str
+    qr_svg: str
+
+
+class TotpVerifyRequest(BaseModel):
+    code: str = Field(..., min_length=6, max_length=16)
+
+
+class TotpEnableResponse(BaseModel):
+    totp_enabled: bool
+    recovery_codes: List[str]
+
+
+class SessionInfoResponse(BaseModel):
+    id: int
+    ip_address: str
+    device_label: str
+    created_at: datetime
+    last_seen_at: datetime
+    expires_at: datetime
+    is_current: bool = False
 
 
 class ChangePasswordRequest(BaseModel):
@@ -75,6 +123,24 @@ class UserUpdateRequest(BaseModel):
     reset_password: Optional[str] = Field(default=None, min_length=8, max_length=128)
 
 
+class ApiTokenCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    scopes: List[str] = Field(default_factory=lambda: ["mode:write"])
+    expires_in_days: Optional[int] = Field(default=365, ge=1, le=3650)
+
+
+class ApiTokenResponse(BaseModel):
+    id: int
+    name: str
+    token_prefix: str
+    scopes: List[str]
+    created_by: str
+    expires_at: Optional[datetime] = None
+    last_used_at: Optional[datetime] = None
+    created_at: datetime
+    raw_token: Optional[str] = None
+
+
 class AuditLogResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -87,6 +153,8 @@ class AuditLogResponse(BaseModel):
     ip_address: str
     detail: str
     success: bool
+    prev_hash: str = ""
+    entry_hash: str = ""
 
 
 class AuditLogListResponse(BaseModel):
@@ -94,11 +162,14 @@ class AuditLogListResponse(BaseModel):
     items: List[AuditLogResponse]
 
 
-# --- ROI & System ---
+# --- Zone Studio (Phase 5) & System ---
 
 class ROIPolygon(BaseModel):
     name: str = Field(default="Vùng cấm", max_length=64)
+    zone_type: ZoneType = ZoneType.FORBIDDEN
     points: List[List[float]] = Field(..., min_length=3)
+    active_modes: List[str] = Field(default_factory=lambda: ["away", "night"])
+    package_watch: bool = False
 
 
 class ROIConfigUpdate(BaseModel):
@@ -112,12 +183,21 @@ class SystemModeUpdate(BaseModel):
 
 class SystemSettingsUpdate(BaseModel):
     face_match_threshold: Optional[float] = Field(default=None, ge=0.1, le=0.95)
+    face_ambiguity_margin: Optional[float] = Field(default=None, ge=0.0, le=0.35)
+    anti_spoof_enabled: Optional[bool] = None
+    yolo_model_variant: Optional[str] = Field(default=None, pattern=r"^(yolo11n|yolo11s)$")
+    vehicle_plate_hint_enabled: Optional[bool] = None
     schedule_notify_telegram: Optional[bool] = None
     vision_provider: Optional[str] = Field(default=None, pattern=r"^(mock|gemini|openai_compatible)$")
     vision_model: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    vision_api_key: Optional[str] = Field(default=None, max_length=256)
     vision_enable_on_yellow: Optional[bool] = None
     daily_digest_enabled: Optional[bool] = None
     daily_digest_time: Optional[str] = Field(default=None, pattern=r"^\d{2}:\d{2}$")
+    session_idle_timeout_minutes: Optional[int] = Field(default=None, ge=5, le=10080)
+    escalation_delay_minutes: Optional[int] = Field(default=None, ge=1, le=120)
+    loitering_threshold_seconds: Optional[int] = Field(default=None, ge=15, le=3600)
+    webhook_escalation_url: Optional[str] = Field(default=None, max_length=512)
 
 
 class SystemStatusResponse(BaseModel):
@@ -130,9 +210,14 @@ class SystemStatusResponse(BaseModel):
     telegram_configured: bool
     ftp_enabled: bool
     ftp_port: int
+    ftps_enabled: bool = False
     retention_days: int
     face_models_ready: bool
     face_match_threshold: float
+    face_ambiguity_margin: float = 0.05
+    anti_spoof_enabled: bool = True
+    yolo_model_variant: str = "yolo11n"
+    vehicle_plate_hint_enabled: bool = False
     schedule_notify_telegram: bool
     vision_provider: str
     vision_model: str
@@ -143,9 +228,16 @@ class SystemStatusResponse(BaseModel):
     vision_max_daily_calls: int
     daily_digest_enabled: bool
     daily_digest_time: str
+    session_idle_timeout_minutes: int = 60
+    escalation_delay_minutes: int = 3
+    loitering_threshold_seconds: int = 90
+    webhook_configured: bool = False
+    smtp_configured: bool = False
+    encryption_ready: bool = False
     require_camera_token: bool
     storage_used_mb: float = 0.0
     disk_free_gb: float = 0.0
+    disk_free_percent: float = 100.0
 
 
 # --- Cameras ---
@@ -159,14 +251,15 @@ class CameraBase(BaseModel):
     heartbeat_enabled: bool = True
     offline_timeout_minutes: int = Field(default=15, ge=1, le=1440)
     fall_detection_enabled: bool = False
+    auto_enhance_low_light: bool = True
+    tracked_classes: List[str] = Field(
+        default_factory=lambda: ["person", "car", "motorcycle", "backpack", "handbag", "suitcase"]
+    )
+    package_watch_enabled: bool = False
 
 
 class CameraCreate(CameraBase):
-    id: Optional[str] = Field(
-        default=None,
-        max_length=64,
-        pattern=r"^[a-zA-Z0-9_-]+$",
-    )
+    id: Optional[str] = Field(default=None, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
     ftp_username: Optional[str] = Field(default=None, max_length=64)
     ftp_password: Optional[str] = Field(default=None, min_length=4, max_length=128)
 
@@ -181,16 +274,21 @@ class CameraUpdate(BaseModel):
     heartbeat_enabled: Optional[bool] = None
     offline_timeout_minutes: Optional[int] = Field(default=None, ge=1, le=1440)
     fall_detection_enabled: Optional[bool] = None
+    auto_enhance_low_light: Optional[bool] = None
+    tracked_classes: Optional[List[str]] = None
+    package_watch_enabled: Optional[bool] = None
 
 
 class ConnectionInfo(BaseModel):
     ftp_host: str
     ftp_port: int
+    ftps_enabled: bool = False
     ftp_username: str
     ftp_password: str
     ftp_directory: str
     http_ingest_url: str
     ingest_token: str
+    secrets_unlocked: bool = False
 
 
 class CameraResponse(CameraBase):
@@ -200,6 +298,7 @@ class CameraResponse(CameraBase):
     ftp_username: Optional[str] = None
     ftp_password: Optional[str] = None
     roi_polygons: List[ROIPolygon] = Field(default_factory=list)
+    clock_drift_seconds: Optional[int] = None
     last_seen_at: Optional[datetime] = None
     is_offline: bool = False
     snoozed_until: Optional[datetime] = None
@@ -211,7 +310,7 @@ class CameraResponse(CameraBase):
     connection_info: Optional[ConnectionInfo] = None
 
 
-# --- Events & Bulk Actions ---
+# --- Events, Active Learning & Bulk Actions ---
 
 class EventResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -244,6 +343,15 @@ class EventResponse(BaseModel):
     suspicious_flags: List[str] = Field(default_factory=list)
     burst_group_id: Optional[str] = None
     burst_frames: List[Dict[str, Any]] = Field(default_factory=list)
+    enhanced_applied: bool = False
+    detected_classes: List[str] = Field(default_factory=list)
+    vehicle_crop_url: Optional[str] = None
+    vehicle_info_vi: Optional[str] = None
+    plate_hint: Optional[str] = None
+    loitering_detected: bool = False
+    package_detected: bool = False
+    escalated_at: Optional[datetime] = None
+    suggested_ignore_zone: Optional[Dict[str, Any]] = None
     source: str
     notes: str
 
@@ -258,6 +366,12 @@ class EventBulkRequest(BaseModel):
     action: str = Field(..., pattern=r"^(ack|star|unstar|false_positive|clear_fp|delete)$")
 
 
+class ActiveEnrollFaceRequest(BaseModel):
+    face_id: Optional[int] = None
+    new_name: Optional[str] = Field(default=None, max_length=120)
+    trust_level: FaceTrustLevel = FaceTrustLevel.GREEN
+
+
 class IngestResponse(BaseModel):
     status: str
     message: str
@@ -269,6 +383,8 @@ class IngestResponse(BaseModel):
 class FaceEmbeddingResponse(BaseModel):
     id: int
     sample_image_url: Optional[str] = None
+    quality_score: Optional[float] = None
+    quality_warnings: List[str] = Field(default_factory=list)
     created_at: datetime
 
 
@@ -335,7 +451,7 @@ class ScheduleResponse(BaseModel):
     updated_at: datetime
 
 
-# --- Assistant ---
+# --- Assistant & Hooks ---
 
 class AssistantQueryRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=500)
@@ -347,3 +463,8 @@ class AssistantQueryResponse(BaseModel):
     intent: str
     snapshot_urls: List[str] = Field(default_factory=list)
     pending_action: Optional[Dict[str, Any]] = None
+
+
+class HookModeRequest(BaseModel):
+    house_mode: HouseMode
+    source_label: str = Field(default="shortcut", max_length=64)

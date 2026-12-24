@@ -17,6 +17,17 @@ services:
       - ./storage:/app/storage
       - ./ftp_root:/app/ftp_root
       - ./backend/models:/app/backend/models
+      # FTPS (tùy chọn): mount chứng chỉ rồi đặt FTP_TLS_CERT=/app/certs/fullchain.pem, FTP_TLS_KEY=/app/certs/privkey.pem
+      # - ./certs:/app/certs:ro
+    # Container chạy user non-root "homeguard" (UID 1000). Trên VPS Linux chạy 1 lần:
+    #   sudo chown -R 1000:1000 data storage ftp_root backend/models
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
       interval: 30s

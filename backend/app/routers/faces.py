@@ -1,4 +1,4 @@
-"""F08/F09/F22: Known faces directory and multi-sample enrollment endpoints (RBAC protected)."""
+"""F08/F09/F22 + Phase 5 Threshold Lab: Known faces CRUD, quality-scored samples & 2-face comparator."""
 
 import json
 import uuid
@@ -7,13 +7,13 @@ from typing import List
 
 import cv2
 import numpy as np
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 from sqlalchemy.orm import Session
 
 from app.ai_pipeline.face_recognizer import get_face_engine
 from app.config import get_settings
 from app.database import get_db
-from app.models import FaceEmbedding, KnownFace, User
+from app.models import FaceEmbedding, KnownFace, SystemState, User
 from app.schemas import (
     FaceEmbeddingResponse,
     FaceTrustLevel,
@@ -26,6 +26,7 @@ from app.services.auth_service import (
     record_audit,
     require_admin,
     require_auth,
+    sign_media_url,
 )
 from app.services.camera_service import to_storage_url
 
@@ -38,14 +39,21 @@ def _to_face_response(kf: KnownFace) -> KnownFaceResponse:
     except (ValueError, TypeError):
         days = [0, 1, 2, 3, 4, 5, 6]
 
-    samples = [
-        FaceEmbeddingResponse(
-            id=emb.id,
-            sample_image_url=to_storage_url(emb.sample_image_path),
-            created_at=emb.created_at,
+    samples = []
+    for emb in kf.embeddings:
+        try:
+            warns = json.loads(emb.quality_warnings_json or "[]")
+        except (ValueError, TypeError):
+            warns = []
+        samples.append(
+            FaceEmbeddingResponse(
+                id=emb.id,
+                sample_image_url=sign_media_url(to_storage_url(emb.sample_image_path)),
+                quality_score=emb.quality_score,
+                quality_warnings=warns,
+                created_at=emb.created_at,
+            )
         )
-        for emb in kf.embeddings
-    ]
     return KnownFaceResponse(
         id=kf.id,
         name=kf.name,
@@ -69,6 +77,34 @@ def list_faces(
 ) -> List[KnownFaceResponse]:
     faces = db.query(KnownFace).order_by(KnownFace.created_at.desc()).all()
     return [_to_face_response(kf) for kf in faces]
+
+
+@router.post("/compare")
+async def compare_two_face_photos(
+    file_a: UploadFile = File(...),
+    file_b: UploadFile = File(...),
+    threshold: float = Form(default=0.363),
+    _user: User = Depends(require_auth),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Visual Threshold Lab: compare 2 photos directly and return similarity, quality & verdict."""
+    bytes_a = await file_a.read()
+    bytes_b = await file_b.read()
+    img_a = cv2.imdecode(np.frombuffer(bytes_a, dtype=np.uint8), cv2.IMREAD_COLOR)
+    img_b = cv2.imdecode(np.frombuffer(bytes_b, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if img_a is None or img_b is None:
+        raise HTTPException(status_code=400, detail="Vui lòng chọn 2 file ảnh hợp lệ.")
+
+    state = db.query(SystemState).filter(SystemState.id == 1).first()
+    eff_thresh = threshold if threshold > 0 else (state.face_match_threshold if state else 0.363)
+
+    engine = get_face_engine()
+    try:
+        return engine.compare_two_images(img_a, img_b, threshold=eff_thresh)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @router.post("", response_model=KnownFaceResponse, status_code=status.HTTP_201_CREATED)
@@ -113,9 +149,7 @@ def update_face(
 ) -> KnownFaceResponse:
     kf = db.query(KnownFace).filter(KnownFace.id == face_id).first()
     if kf is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy hồ sơ khuôn mặt"
-        )
+        raise HTTPException(status_code=404, detail="Không tìm thấy hồ sơ khuôn mặt")
 
     data = payload.model_dump(exclude_unset=True)
     if "trust_level" in data and data["trust_level"] is not None:
@@ -150,9 +184,7 @@ def delete_face(
 ) -> None:
     kf = db.query(KnownFace).filter(KnownFace.id == face_id).first()
     if kf is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy hồ sơ khuôn mặt"
-        )
+        raise HTTPException(status_code=404, detail="Không tìm thấy hồ sơ khuôn mặt")
     for emb in kf.embeddings:
         if emb.sample_image_path:
             Path(emb.sample_image_path).unlink(missing_ok=True)
@@ -178,9 +210,7 @@ async def upload_face_samples(
 ) -> KnownFaceResponse:
     kf = db.query(KnownFace).filter(KnownFace.id == face_id).first()
     if kf is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy hồ sơ khuôn mặt"
-        )
+        raise HTTPException(status_code=404, detail="Không tìm thấy hồ sơ khuôn mặt")
 
     engine = get_face_engine()
     settings = get_settings()
@@ -193,20 +223,15 @@ async def upload_face_samples(
         img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
         if img is None:
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"File '{upload.filename}' không phải ảnh hợp lệ.",
+                status_code=400, detail=f"File '{upload.filename}' không phải ảnh hợp lệ."
             )
 
         try:
-            embedding = engine.extract_single_face_embedding(img)
+            embedding, q_score, q_warns = engine.extract_single_face_with_quality(img)
         except ValueError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-            ) from exc
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         except RuntimeError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
-            ) from exc
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
 
         sample_path = face_dir / f"{uuid.uuid4().hex[:10]}.jpg"
         cv2.imwrite(str(sample_path), img)
@@ -215,6 +240,8 @@ async def upload_face_samples(
                 face_id=kf.id,
                 embedding_json=json.dumps(embedding),
                 sample_image_path=str(sample_path),
+                quality_score=q_score,
+                quality_warnings_json=json.dumps(q_warns),
             )
         )
 
@@ -236,7 +263,7 @@ async def upload_face_samples(
 def delete_face_sample(
     face_id: int,
     sample_id: int,
-    admin: User = Depends(require_admin),
+    _admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> None:
     emb = (
@@ -245,9 +272,7 @@ def delete_face_sample(
         .first()
     )
     if emb is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy ảnh mẫu"
-        )
+        raise HTTPException(status_code=404, detail="Không tìm thấy ảnh mẫu")
     if emb.sample_image_path:
         Path(emb.sample_image_path).unlink(missing_ok=True)
     db.delete(emb)

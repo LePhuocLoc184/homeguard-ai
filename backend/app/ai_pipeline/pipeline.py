@@ -1,4 +1,4 @@
-"""Core AI pipeline orchestrating YOLO, ROI filter, Face Recognition, and Phase 3 stub."""
+"""Core AI pipeline orchestrating Privacy Mask, Low-Light Enhancer, 2-Pass YOLO, Zone Studio & Face ID."""
 
 import logging
 from functools import lru_cache
@@ -6,7 +6,12 @@ from typing import Any, Dict, List
 
 import cv2
 
+from app.ai_pipeline.detector import YoloObjectDetector
 from app.ai_pipeline.face_recognizer import FaceRecognizerStage
+from app.ai_pipeline.image_enhancer import (
+    apply_privacy_masks,
+    enhance_low_light_if_needed,
+)
 from app.ai_pipeline.interfaces import (
     DetectionBox,
     PipelineContext,
@@ -15,18 +20,19 @@ from app.ai_pipeline.interfaces import (
 )
 from app.ai_pipeline.roi_filter import ROIFilterStage
 from app.ai_pipeline.vision_llm import VisionLLMStage
-from app.ai_pipeline.yolo_detector import YoloPersonDetector
 
 logger = logging.getLogger(__name__)
 
 LEVEL_PRIORITY = {"GREEN": 1, "YELLOW": 2, "RED": 3}
+VEHICLE_LABELS = {"car", "motorcycle", "truck"}
+PACKAGE_LABELS = {"backpack", "handbag", "suitcase"}
 
 
 class AIPipeline:
-    """Runs on-demand AI inference and modular post-processing stages."""
+    """Runs on-demand AI inference and modular post-processing stages (Phase 5 Pro)."""
 
     def __init__(self, stages: List[PipelineStage] | None = None) -> None:
-        self._detector = YoloPersonDetector()
+        self._detector = YoloObjectDetector()
         self._stages: List[PipelineStage] = (
             stages
             if stages is not None
@@ -37,37 +43,79 @@ class AIPipeline:
             ]
         )
 
+    @property
+    def active_yolo_model(self) -> str:
+        return self._detector.active_model_name
+
     def run(self, context: PipelineContext) -> PipelineResult:
-        """Execute detection and all registered stages on a snapshot."""
-        image = cv2.imread(str(context.raw_image_path))
-        if image is None or image.size == 0:
+        """Execute privacy masking, adaptive enhancement, multi-class YOLO, zones, and face ID."""
+        raw_img = cv2.imread(str(context.raw_image_path))
+        if raw_img is None or raw_img.size == 0:
             raise ValueError(f"Invalid or corrupted image: {context.raw_image_path}")
 
-        detections: List[DetectionBox] = self._detector.detect_persons(
-            image=image,
+        # 1. Permanent Privacy Mask BEFORE disk persistence or any AI/LLM inference
+        masked_img, mask_count = apply_privacy_masks(raw_img, context.roi_polygons)
+        if mask_count > 0:
+            cv2.imwrite(str(context.raw_image_path), masked_img)
+
+        # 2. Adaptive Low-Light / Backlight / IR Enhancer (keeps raw file untouched on disk)
+        working_img, was_enhanced, enhance_reason = enhance_low_light_if_needed(
+            masked_img, enabled=context.auto_enhance_low_light
+        )
+
+        # 3. Multi-class YOLO + 2-Pass Zoom Re-check
+        detections: List[DetectionBox] = self._detector.detect_objects(
+            image=working_img,
             confidence_threshold=context.confidence_threshold,
+            tracked_classes=context.tracked_classes,
+            variant=context.yolo_model_variant,
         )
 
         notes: List[str] = []
+        if was_enhanced:
+            notes.append(f"Auto-enhanced ({enhance_reason})")
+
         for stage in self._stages:
-            detections, stage_notes = stage.process(context, detections, image)
+            detections, stage_notes = stage.process(context, detections, working_img)
             if stage_notes:
                 notes.extend(stage_notes)
 
-        annotated = ROIFilterStage.draw_roi_overlays(image, context.roi_polygons)
+        annotated = ROIFilterStage.draw_roi_overlays(working_img, context.roi_polygons)
         annotated = self._detector.draw_detections(annotated, detections)
         context.annotated_image_path.parent.mkdir(parents=True, exist_ok=True)
         written = cv2.imwrite(str(context.annotated_image_path), annotated)
         if not written:
-            raise IOError(
-                f"Failed to write annotated image to {context.annotated_image_path}"
-            )
+            raise IOError(f"Failed to write annotated image to {context.annotated_image_path}")
+
+        person_dets = [d for d in detections if d.label == "person"]
+        detected_classes = sorted({d.label for d in detections})
+        vehicle_boxes = [d.bbox for d in detections if d.label in VEHICLE_LABELS]
+
+        has_parcel_obj = any(d.label in PACKAGE_LABELS for d in detections)
+        in_pkg_zone = any(d.metadata.get("zone_package_watch") for d in detections)
+        package_detected = bool(
+            has_parcel_obj and (context.package_watch_enabled or in_pkg_zone)
+        )
 
         matched_faces: List[Dict[str, Any]] = []
         highest_trust: str | None = None
+        highest_zone_prio: str | None = None
         notify_on_green = False
+        best_face_quality = 0.0
 
-        for det in detections:
+        for det in person_dets:
+            z_prio = det.metadata.get("zone_priority")
+            if z_prio in LEVEL_PRIORITY:
+                if (
+                    highest_zone_prio is None
+                    or LEVEL_PRIORITY[z_prio] > LEVEL_PRIORITY[highest_zone_prio]
+                ):
+                    highest_zone_prio = z_prio
+
+            fq = float(det.metadata.get("face_quality") or 0.0)
+            if fq > best_face_quality:
+                best_face_quality = fq
+
             trust = det.metadata.get("trust_level")
             if trust in LEVEL_PRIORITY:
                 if highest_trust is None or LEVEL_PRIORITY[trust] > LEVEL_PRIORITY[highest_trust]:
@@ -81,21 +129,27 @@ class AIPipeline:
                         "trust_level": det.metadata.get("trust_level"),
                         "reason": det.metadata.get("face_reason"),
                         "similarity": det.metadata.get("similarity"),
+                        "quality": det.metadata.get("face_quality"),
                     }
                 )
 
         return PipelineResult(
-            person_count=len(detections),
+            person_count=len(person_dets),
             detections=detections,
             annotated_image_path=context.annotated_image_path,
             notes=notes,
             matched_faces=matched_faces,
             alert_override=highest_trust,
+            zone_priority_override=highest_zone_prio,
             notify_on_green=notify_on_green,
+            enhanced_applied=was_enhanced,
+            detected_classes=detected_classes,
+            package_detected=package_detected,
+            best_face_quality=best_face_quality,
+            vehicle_boxes=vehicle_boxes,
         )
 
 
 @lru_cache
 def get_ai_pipeline() -> AIPipeline:
-    """Return singleton AIPipeline instance."""
     return AIPipeline()

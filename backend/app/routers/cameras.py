@@ -1,4 +1,4 @@
-"""Camera CRUD, ROI configuration, credential rotation, and snooze endpoints (RBAC protected)."""
+"""Camera CRUD, Zone Studio, Sudo-gated credential reveal/rotation, and 1-click Ignore Mask."""
 
 from datetime import datetime, timedelta, timezone
 from typing import List
@@ -8,13 +8,17 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models import User
-from app.schemas import CameraCreate, CameraResponse, CameraUpdate, ROIConfigUpdate
+from app.schemas import CameraCreate, CameraResponse, CameraUpdate, ROIConfigUpdate, ROIPolygon
 from app.services import camera_service
 from app.services.auth_service import (
     get_client_ip,
+    is_sudo_active,
+    notify_security_event,
     record_audit,
     require_admin,
     require_auth,
+    require_sudo,
+    resolve_user_and_session,
 )
 from app.services.sse_service import get_sse_hub
 
@@ -23,14 +27,19 @@ router = APIRouter(prefix="/api/cameras", tags=["cameras"])
 
 @router.get("", response_model=List[CameraResponse])
 def list_cameras(
+    request: Request,
     user: User = Depends(require_auth),
     db: Session = Depends(get_db),
 ) -> List[CameraResponse]:
-    """List cameras; connection secrets are visible only to admin."""
+    """List cameras; raw FTP password / token revealed ONLY when Admin has Sudo active."""
     include_secrets = user.role == "admin"
+    _u, sess = resolve_user_and_session(request, db)
+    sudo_on, _until = is_sudo_active(sess)
     cameras = camera_service.list_cameras(db)
     return [
-        camera_service.to_camera_response(cam, include_secrets=include_secrets)
+        camera_service.to_camera_response(
+            cam, include_secrets=include_secrets, secrets_unlocked=(include_secrets and sudo_on)
+        )
         for cam in cameras
     ]
 
@@ -48,6 +57,8 @@ def create_camera(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
         ) from exc
+    _u, sess = resolve_user_and_session(request, db)
+    sudo_on, _ = is_sudo_active(sess)
     record_audit(
         db,
         action="create_camera",
@@ -59,7 +70,9 @@ def create_camera(
     )
     db.commit()
     get_sse_hub().publish_threadsafe("camera_updated", {"camera_id": camera.id})
-    return camera_service.to_camera_response(camera, include_secrets=True)
+    return camera_service.to_camera_response(
+        camera, include_secrets=True, secrets_unlocked=sudo_on
+    )
 
 
 @router.patch("/{camera_id}", response_model=CameraResponse)
@@ -77,6 +90,8 @@ def update_camera(
             detail=f"Camera '{camera_id}' not found",
         )
     updated = camera_service.update_camera(db, camera, payload)
+    _u, sess = resolve_user_and_session(request, db)
+    sudo_on, _ = is_sudo_active(sess)
     record_audit(
         db,
         action="update_camera",
@@ -88,7 +103,9 @@ def update_camera(
     )
     db.commit()
     get_sse_hub().publish_threadsafe("camera_updated", {"camera_id": camera_id})
-    return camera_service.to_camera_response(updated, include_secrets=True)
+    return camera_service.to_camera_response(
+        updated, include_secrets=True, secrets_unlocked=sudo_on
+    )
 
 
 @router.post("/{camera_id}/rotate-credentials", response_model=CameraResponse)
@@ -97,27 +114,32 @@ def rotate_credentials(
     request: Request,
     rotate_ftp: bool = Query(default=True),
     rotate_token: bool = Query(default=True),
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_sudo),
     db: Session = Depends(get_db),
 ) -> CameraResponse:
-    """Rotate FTP password and/or HTTP ingest token for a camera."""
+    """Rotate FTP password and/or HTTP ingest token (requires Sudo Re-Auth)."""
     camera = camera_service.get_camera(db, camera_id)
     if camera is None:
         raise HTTPException(status_code=404, detail=f"Camera '{camera_id}' not found")
     updated = camera_service.rotate_camera_credentials(
         db, camera, rotate_ftp=rotate_ftp, rotate_token=rotate_token
     )
+    ip = get_client_ip(request)
     record_audit(
         db,
         action="rotate_camera_credentials",
         username=admin.username,
         role=admin.role,
         target=camera_id,
-        ip_address=get_client_ip(request),
+        ip_address=ip,
         detail=f"ftp={rotate_ftp}, token={rotate_token}",
     )
     db.commit()
-    return camera_service.to_camera_response(updated, include_secrets=True)
+    notify_security_event(
+        "Đã xoay mật khẩu FTP / Ingest Token của Camera",
+        f"Camera: {camera.name} ({camera_id}) | Bởi: {admin.username} ({ip})",
+    )
+    return camera_service.to_camera_response(updated, include_secrets=True, secrets_unlocked=True)
 
 
 @router.put("/{camera_id}/roi", response_model=CameraResponse)
@@ -135,6 +157,8 @@ def update_camera_roi(
             detail=f"Camera '{camera_id}' not found",
         )
     updated = camera_service.update_camera_roi(db, camera, payload.polygons)
+    _u, sess = resolve_user_and_session(request, db)
+    sudo_on, _ = is_sudo_active(sess)
     record_audit(
         db,
         action="update_camera_roi",
@@ -143,6 +167,36 @@ def update_camera_roi(
         target=camera_id,
         ip_address=get_client_ip(request),
         detail=f"polygons={len(payload.polygons)}",
+    )
+    db.commit()
+    return camera_service.to_camera_response(
+        updated, include_secrets=True, secrets_unlocked=sudo_on
+    )
+
+
+@router.post("/{camera_id}/add-ignore-zone", response_model=CameraResponse)
+def append_ignore_zone(
+    camera_id: str,
+    zone: ROIPolygon,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> CameraResponse:
+    """1-click append a suggested static false-positive Ignore Mask to a camera."""
+    camera = camera_service.get_camera(db, camera_id)
+    if camera is None:
+        raise HTTPException(status_code=404, detail=f"Camera '{camera_id}' not found")
+    existing = camera_service.parse_roi_polygons(camera.roi_polygons_json)
+    existing.append(zone)
+    updated = camera_service.update_camera_roi(db, camera, existing)
+    record_audit(
+        db,
+        action="add_ignore_mask",
+        username=admin.username,
+        role=admin.role,
+        target=camera_id,
+        ip_address=get_client_ip(request),
+        detail=zone.name,
     )
     db.commit()
     return camera_service.to_camera_response(updated, include_secrets=True)
@@ -156,7 +210,6 @@ def snooze_camera(
     user: User = Depends(require_auth),
     db: Session = Depends(get_db),
 ) -> CameraResponse:
-    """Snooze or unsnooze alerts for a camera (allowed for viewer & admin)."""
     camera = camera_service.get_camera(db, camera_id)
     if camera is None:
         raise HTTPException(
@@ -188,9 +241,10 @@ def snooze_camera(
 def delete_camera(
     camera_id: str,
     request: Request,
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require_sudo),
     db: Session = Depends(get_db),
 ) -> None:
+    """Delete camera (requires Sudo Re-Auth)."""
     camera = camera_service.get_camera(db, camera_id)
     if camera is None:
         raise HTTPException(
