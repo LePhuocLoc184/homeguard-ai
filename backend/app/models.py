@@ -422,6 +422,24 @@ class Camera(Base):
         UtcDateTime(), nullable=True
     )
 
+    # Universal Camera Compatibility & Connection Diagnostics
+    connection_mode: Mapped[str] = mapped_column(String(24), default="ftp", nullable=False)
+    last_ingest_status: Mapped[str] = mapped_column(String(32), default="never", nullable=False)
+    last_ingest_detail: Mapped[str] = mapped_column(String(256), default="", nullable=False)
+    last_file_name: Mapped[str] = mapped_column(String(180), default="", nullable=False)
+    last_connection_test_at: Mapped[Optional[datetime]] = mapped_column(
+        UtcDateTime(), nullable=True
+    )
+    ignored_non_image_count: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"), default=0, nullable=False
+    )
+    rejected_corrupt_count: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"), default=0, nullable=False
+    )
+    rejected_bad_token_count: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"), default=0, nullable=False
+    )
+
     last_alert_at: Mapped[Optional[datetime]] = mapped_column(
         UtcDateTime(), nullable=True
     )

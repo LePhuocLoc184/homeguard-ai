@@ -132,6 +132,8 @@ export default function App() {
   const [sudoOpen, setSudoOpen] = useState(false);
   const [sudoUntil, setSudoUntil] = useState(null);
   const [panicBanner, setPanicBanner] = useState(null);
+  const [simulatorCameraId, setSimulatorCameraId] = useState('');
+  const [lastConnectionEvent, setLastConnectionEvent] = useState(null);
   const [, setClockTick] = useState(0);
   const sudoResolverRef = useRef(null);
   const accountMenuRef = useRef(null);
@@ -343,6 +345,20 @@ export default function App() {
         loadAll();
       });
       es.addEventListener('camera_updated', () => loadAll());
+      es.addEventListener('camera_connection_event', (e) => {
+        try {
+          const payload = JSON.parse(e.data);
+          setLastConnectionEvent(payload);
+          if (payload.status === 'ftp_test_ok') {
+            addToast('success', `${payload.camera_name}: ${payload.detail}`);
+          } else if (payload.status === 'auth_failed' || payload.status === 'corrupt_image') {
+            addToast('error', `${payload.camera_name}: ${payload.detail}`);
+          }
+        } catch {
+          // ignore
+        }
+        loadAll();
+      });
       es.addEventListener('tamper_alert', (e) => {
         try {
           const payload = JSON.parse(e.data);
@@ -1070,6 +1086,11 @@ export default function App() {
                   isAdmin={isAdmin}
                   onToast={addToast}
                   onRequestSudo={requestSudo}
+                  lastConnectionEvent={lastConnectionEvent}
+                  onOpenSimulator={(camId) => {
+                    setSimulatorCameraId(camId || '');
+                    handleNavigate('simulator');
+                  }}
                 />
               )}
 
@@ -1094,6 +1115,7 @@ export default function App() {
               {activeTab === 'simulator' && (
                 <TestSimulator
                   cameras={cameras}
+                  initialCameraId={simulatorCameraId}
                   onEventCreated={() => {
                     setEventRefreshToken((n) => n + 1);
                     loadAll();

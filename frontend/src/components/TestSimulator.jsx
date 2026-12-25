@@ -16,11 +16,17 @@ const LEVEL_BADGE = {
   RED: 'border-[#E95D3A]/45 bg-[#FEF2F2] text-[#991B1B] dark:bg-[#E95D3A]/20 dark:text-[#FCA5A5]',
 };
 
-export default function TestSimulator({ cameras, onEventCreated }) {
+export default function TestSimulator({ cameras, onEventCreated, initialCameraId = '' }) {
   const [modeTab, setModeTab] = useState('webcam'); // 'upload' | 'webcam'
   const [selectedCameraId, setSelectedCameraId] = useState(
-    cameras[0]?.id || ''
+    initialCameraId || cameras[0]?.id || ''
   );
+
+  useEffect(() => {
+    if (initialCameraId && cameras.some((c) => c.id === initialCameraId)) {
+      setSelectedCameraId(initialCameraId);
+    }
+  }, [initialCameraId, cameras]);
 
   // Upload state
   const [file, setFile] = useState(null);

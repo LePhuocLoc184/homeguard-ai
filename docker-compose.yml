@@ -94,6 +94,34 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  # Bridge tùy chọn cho camera chỉ có RTSP/HTTP Snapshot (bật bằng: docker compose --profile bridge up -d rtsp-bridge)
+  rtsp-bridge:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: homeguard-rtsp-bridge
+    profiles: ["bridge"]
+    restart: unless-stopped
+    mem_limit: 256m
+    depends_on:
+      homeguard:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      HOMEGUARD_SERVER_URL: "http://homeguard:8000"
+      OPENCV_FFMPEG_CAPTURE_OPTIONS: "rtsp_transport;tcp"
+    volumes:
+      - ./simulator:/app/simulator:ro
+    command: ["python", "/app/simulator/rtsp_bridge.py", "--config", "/app/simulator/rtsp_cameras.json"]
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
 networks:
   internal_net:
     driver: bridge

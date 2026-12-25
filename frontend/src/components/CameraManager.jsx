@@ -23,6 +23,10 @@ import {
   Crosshair,
   ArrowUp,
   ArrowDown,
+  Plug,
+  Play,
+  KeyRound,
+  Radio,
 } from 'lucide-react';
 import { api } from '../api/client';
 import RoiEditorModal from './RoiEditorModal';
@@ -52,16 +56,36 @@ const EMPTY_FORM = {
   frame_diff_threshold: 0.8,
   min_ingest_interval_ms: 300,
   tamper_enabled: true,
+  connection_mode: 'ftp',
   tracked_classes: ['person', 'car', 'motorcycle', 'backpack', 'handbag', 'suitcase'],
   camera_schedule: [],
 };
 
 const FORM_TABS = [
   { id: 'basic', label: 'Cơ bản' },
-  { id: 'ai', label: 'AI & Phá hoại' },
+  { id: 'connect', label: 'Kết nối' },
+  { id: 'ai', label: 'AI & Lọc' },
   { id: 'schedule', label: 'Lịch riêng' },
   { id: 'diag', label: 'Chẩn đoán' },
 ];
+
+const CONNECTION_MODE_OPTIONS = [
+  { id: 'ftp', label: 'FTP / FTPS', hint: 'Dahua, Hikvision, Reolink, KBVision' },
+  { id: 'rtsp', label: 'RTSP / Wi-Fi', hint: 'EZVIZ, Tapo, Imou, Yoosee' },
+  { id: 'http', label: 'HTTP Push', hint: 'ESP32-CAM, NVR, Script' },
+  { id: 'webcam', label: 'Webcam / Phone', hint: 'Simulator trực tiếp' },
+];
+
+const INGEST_STATUS_META = {
+  never: { label: 'Chưa nhận tín hiệu', tone: 'neutral' },
+  ok: { label: 'Đang nhận ảnh OK', tone: 'green' },
+  ftp_test_ok: { label: 'Test FTP thành công', tone: 'green' },
+  non_image_ignored: { label: 'Bỏ qua file phụ', tone: 'yellow' },
+  corrupt_image: { label: 'Ảnh hỏng / cắt ngang', tone: 'red' },
+  auth_failed: { label: 'Sai mật khẩu / Token', tone: 'red' },
+  too_large: { label: 'Ảnh quá dung lượng', tone: 'red' },
+  rate_limited: { label: 'Gửi quá nhanh (Rate limit)', tone: 'yellow' },
+};
 
 const WEEKDAY_BTNS = [
   [0, 'T2'],
@@ -99,6 +123,8 @@ export default function CameraManager({
   isAdmin = true,
   onToast,
   onRequestSudo,
+  onOpenSimulator,
+  lastConnectionEvent = null,
 }) {
   const [form, setForm] = useState(EMPTY_FORM);
   const [formTab, setFormTab] = useState('basic');
@@ -175,6 +201,7 @@ export default function CameraManager({
         frame_diff_threshold: Number(form.frame_diff_threshold) || 0.8,
         min_ingest_interval_ms: Number(form.min_ingest_interval_ms) || 0,
         tamper_enabled: Boolean(form.tamper_enabled),
+        connection_mode: form.connection_mode || 'ftp',
         tracked_classes: form.tracked_classes.includes('person')
           ? form.tracked_classes
           : ['person', ...form.tracked_classes],
@@ -239,6 +266,7 @@ export default function CameraManager({
       frame_diff_threshold: cam.frame_diff_threshold ?? 0.8,
       min_ingest_interval_ms: cam.min_ingest_interval_ms ?? 300,
       tamper_enabled: cam.tamper_enabled ?? true,
+      connection_mode: cam.connection_mode || 'ftp',
       tracked_classes: cam.tracked_classes?.length ? cam.tracked_classes : EMPTY_FORM.tracked_classes,
       camera_schedule: Array.isArray(cam.camera_schedule) ? cam.camera_schedule : [],
     });
@@ -292,10 +320,34 @@ export default function CameraManager({
     }));
   };
 
-  const handleRotate = async (camId) => {
+  const handleRotate = async (camId, friendlyFtpOnly = false) => {
     try {
-      await api.rotateCameraCredentials(camId, true, true);
-      if (onToast) onToast('success', 'Đã cấp lại mật khẩu FTP & Ingest Token mới.');
+      await api.rotateCameraCredentials(
+        camId,
+        true,
+        !friendlyFtpOnly,
+        true
+      );
+      setRevealedSecrets((p) => ({ ...p, [camId]: true }));
+      if (onToast) {
+        onToast(
+          'success',
+          friendlyFtpOnly
+            ? 'Đã tạo mật khẩu FTP an toàn [A-Za-z0-9] (14 ký tự).'
+            : 'Đã cấp lại mật khẩu FTP & Ingest Token mới.'
+        );
+      }
+      await onRefresh();
+    } catch (err) {
+      if (onToast) onToast('error', err.message);
+    }
+  };
+
+  const handleSaveConnectionMode = async (camId, mode) => {
+    setForm((f) => ({ ...f, connection_mode: mode }));
+    if (!camId) return;
+    try {
+      await api.updateCamera(camId, { connection_mode: mode });
       await onRefresh();
     } catch (err) {
       if (onToast) onToast('error', err.message);
@@ -371,8 +423,12 @@ export default function CameraManager({
               <SegmentedControl
                 options={FORM_TABS}
                 value={formTab}
-                compactLabels
+                scrollable
                 onChange={(nextTab) => {
+                  if (nextTab === 'connect' && !editingId && cameras[0]) {
+                    startEdit(cameras[0], 'connect');
+                    return;
+                  }
                   setFormTab(nextTab);
                   if (nextTab === 'diag' && editingId) loadDiagnostics(editingId);
                 }}
@@ -506,6 +562,322 @@ export default function CameraManager({
                   </div>
                 </div>
               )}
+
+              {formTab === 'connect' && (() => {
+                const wizardCam = cameras.find((c) => c.id === editingId) || cameras[0] || null;
+                if (!wizardCam) {
+                  return (
+                    <div className="rounded-xl border border-dashed border-line bg-subtle px-3 py-6 text-center text-xs text-muted">
+                      Hãy tạo ít nhất 1 camera ở tab <strong>Cơ bản</strong> trước để xem hướng dẫn kết nối.
+                    </div>
+                  );
+                }
+                const wConn = wizardCam.connection_info;
+                const wShow = Boolean(revealedSecrets[wizardCam.id]);
+                const wMode = form.connection_mode || wizardCam.connection_mode || 'ftp';
+                const browserOrigin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8000';
+                const browserHost = typeof window !== 'undefined' ? window.location.hostname : 'localhost';
+                const effectiveFtpHost = wConn?.ftp_public_host_is_local ? browserHost : (wConn?.ftp_host || browserHost);
+                const liveEvt =
+                  lastConnectionEvent && lastConnectionEvent.camera_id === wizardCam.id
+                    ? lastConnectionEvent
+                    : null;
+                const liveStatusKey = liveEvt?.status || wizardCam.last_ingest_status || 'never';
+                const liveMeta = INGEST_STATUS_META[liveStatusKey] || INGEST_STATUS_META.never;
+                const liveDetail = liveEvt?.detail || wizardCam.last_ingest_detail || '';
+                const liveFile = liveEvt?.file_name || wizardCam.last_file_name || '';
+                const liveTime = liveEvt?.timestamp || wizardCam.last_connection_test_at;
+                const nonImgCnt = liveEvt?.ignored_non_image_count ?? wizardCam.ignored_non_image_count ?? 0;
+                const corruptCnt = liveEvt?.rejected_corrupt_count ?? wizardCam.rejected_corrupt_count ?? 0;
+                const badTokCnt = liveEvt?.rejected_bad_token_count ?? wizardCam.rejected_bad_token_count ?? 0;
+
+                const tokenPreview =
+                  wConn && wShow && wConn.secrets_unlocked ? wConn.ingest_token : '<INGEST_TOKEN>';
+                const curlMultipart = `curl -X POST "${browserOrigin}/api/ingest/${wizardCam.id}" -H "X-Camera-Token: ${tokenPreview}" -F "file=@snapshot.jpg"`;
+                const curlBinary = `curl -X POST "${browserOrigin}/api/ingest/${wizardCam.id}" -H "Authorization: Bearer ${tokenPreview}" -H "Content-Type: image/jpeg" --data-binary @snapshot.jpg`;
+                const rtspCmd = `python simulator/rtsp_bridge.py --camera-id ${wizardCam.id} --server "${browserOrigin}" --rtsp-url "rtsp://USER:PASS@CAM_IP:554/stream1"`;
+                const simCmd = `python simulator/send_test.py --camera-id ${wizardCam.id} --server "${browserOrigin}" --webcam`;
+
+                return (
+                  <div className="space-y-3 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="font-medium text-muted shrink-0">Camera đang cấu hình:</label>
+                      <select
+                        value={wizardCam.id}
+                        onChange={(e) => {
+                          const target = cameras.find((c) => c.id === e.target.value);
+                          if (target) startEdit(target, 'connect');
+                        }}
+                        className="min-w-0 flex-1 rounded-lg border border-line bg-elevated px-2.5 py-1.5 text-xs font-medium text-ink"
+                      >
+                        {cameras.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name} ({c.id})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <div className="mb-1.5 font-semibold text-ink">1. Chọn loại kết nối Camera</div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {CONNECTION_MODE_OPTIONS.map((opt) => {
+                          const active = wMode === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => handleSaveConnectionMode(wizardCam.id, opt.id)}
+                              className={`rounded-xl border px-2.5 py-2 text-left transition ${
+                                active
+                                  ? 'border-ink bg-elevated text-ink'
+                                  : 'border-line bg-subtle text-muted hover:text-ink'
+                              }`}
+                            >
+                              <div className="font-semibold text-[11px]">{opt.label}</div>
+                              <div className="text-[10px] opacity-80 truncate">{opt.hint}</div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {wMode === 'ftp' && wConn && (
+                      <div className="space-y-2 rounded-xl border border-line bg-subtle p-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <span className="font-semibold text-ink">2. Thông số nhập vào Camera FTP</span>
+                          <div className="flex flex-wrap items-center gap-1">
+                            {wConn.secrets_unlocked ? (
+                              <Button
+                                size="xs"
+                                variant="ghost"
+                                type="button"
+                                onClick={() =>
+                                  setRevealedSecrets((p) => ({ ...p, [wizardCam.id]: !p[wizardCam.id] }))
+                                }
+                              >
+                                {wShow ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+                                <span>{wShow ? 'Ẩn' : 'Hiện'}</span>
+                              </Button>
+                            ) : (
+                              <Button
+                                size="xs"
+                                variant="ghost"
+                                type="button"
+                                onClick={() => unlockSecrets(wizardCam.id)}
+                              >
+                                <Lock className="h-3 w-3" />
+                                <span>Mở Sudo</span>
+                              </Button>
+                            )}
+                            <Button
+                              size="xs"
+                              variant="secondary"
+                              type="button"
+                              onClick={() => handleRotate(wizardCam.id, true)}
+                              title="Tạo mật khẩu chỉ gồm chữ và số [A-Za-z0-9] tương thích camera đời cũ"
+                            >
+                              <KeyRound className="h-3 w-3" />
+                              <span>Tạo mật khẩu FTP an toàn</span>
+                            </Button>
+                          </div>
+                        </div>
+
+                        {wConn.ftp_public_host_is_local && (
+                          <div className="flex items-start gap-2 rounded-lg border border-[#FACC15]/60 bg-[#FEFCE8] px-2.5 py-1.5 text-[11px] text-[#854D0E] dark:bg-[#FACC15]/10 dark:text-[#FDE047]">
+                            <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                            <span>
+                              <code>FTP_PUBLIC_HOST</code> đang là <strong>{wConn.ftp_host || 'localhost'}</strong>. Camera thật trong LAN/WAN cần đổi sang IP LAN máy chủ (vd <strong>{browserHost}</strong>) hoặc IP Public VPS trong <code>.env</code> để Passive Mode không bị timeout.
+                            </span>
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                          {[
+                            ['Server / Host', effectiveFtpHost, `wiz-host-${wizardCam.id}`, effectiveFtpHost],
+                            ['Port (FTP)', String(wConn.ftp_port), `wiz-port-${wizardCam.id}`, String(wConn.ftp_port)],
+                            ['Username', wConn.ftp_username, `wiz-user-${wizardCam.id}`, wConn.ftp_username],
+                            [
+                              'Password',
+                              wShow && wConn.secrets_unlocked ? wConn.ftp_password : '••••••••••••',
+                              `wiz-pass-${wizardCam.id}`,
+                              wConn.secrets_unlocked ? wConn.ftp_password : null,
+                            ],
+                            ['Thư mục gốc', '/', `wiz-dir-${wizardCam.id}`, '/'],
+                            ['Passive Ports', wConn.ftp_passive_ports, `wiz-pasv-${wizardCam.id}`, wConn.ftp_passive_ports],
+                          ].map(([lbl, disp, cKey, cVal]) => (
+                            <div
+                              key={cKey}
+                              className="flex items-center justify-between gap-2 rounded-lg border border-line bg-canvas px-2 py-1"
+                            >
+                              <div className="min-w-0">
+                                <div className="text-[10px] text-muted">{lbl}</div>
+                                <code className="block truncate text-[11px] text-ink tabular-nums">{disp}</code>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  cVal === null ? unlockSecrets(wizardCam.id) : handleCopy(cKey, cVal)
+                                }
+                                className="shrink-0 rounded p-1 text-muted hover:text-ink"
+                                title="Copy"
+                              >
+                                {copiedKey === cKey ? (
+                                  <Check className="h-3.5 w-3.5 text-emerald-500" />
+                                ) : (
+                                  <Copy className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                        <p className="text-[11px] text-muted leading-relaxed">
+                          <strong>Mẹo theo hãng:</strong> Chọn <strong>FTP (không chọn SFTP cổng 22)</strong>, bật{' '}
+                          <strong>Passive Mode (PASV)</strong>. Dahua/Hikvision/Reolink đặt Remote Dir <code>/</code>, bấm nút{' '}
+                          <em>Test FTP</em> ngay trên camera để kiểm tra ở ô Trạng thái bên dưới.
+                        </p>
+                      </div>
+                    )}
+
+                    {wMode === 'rtsp' && (
+                      <div className="space-y-2 rounded-xl border border-line bg-subtle p-2.5">
+                        <div className="font-semibold text-ink">2. Kết nối qua RTSP Bridge (EZVIZ / Tapo / Imou)</div>
+                        <p className="text-[11px] text-muted">
+                          Camera Wi-Fi không có FTP? Chạy script <code>simulator/rtsp_bridge.py</code> trên máy LAN/Raspberry Pi để chỉ đẩy frame khi có chuyển động:
+                        </p>
+                        <div className="flex items-start justify-between gap-2 rounded-lg border border-line bg-canvas p-2">
+                          <code className="break-all text-[11px] text-ink">{rtspCmd}</code>
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(`wiz-rtsp-${wizardCam.id}`, rtspCmd)}
+                            className="shrink-0 rounded p-1 text-muted hover:text-ink"
+                            title="Copy lệnh"
+                          >
+                            {copiedKey === `wiz-rtsp-${wizardCam.id}` ? (
+                              <Check className="h-3.5 w-3.5 text-emerald-500" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        </div>
+                        <p className="text-[11px] text-muted">
+                          Nhiều camera cùng lúc: copy <code>simulator/rtsp_cameras.example.json</code> →{' '}
+                          <code>rtsp_cameras.json</code> hoặc chạy Docker profile <code>bridge</code>.
+                        </p>
+                      </div>
+                    )}
+
+                    {wMode === 'http' && wConn && (
+                      <div className="space-y-2 rounded-xl border border-line bg-subtle p-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-ink">2. HTTP Push Endpoint (ESP32-CAM / NVR)</span>
+                          {!wConn.secrets_unlocked && (
+                            <Button size="xs" variant="ghost" type="button" onClick={() => unlockSecrets(wizardCam.id)}>
+                              <Lock className="h-3 w-3" />
+                              <span>Mở Sudo lấy Token</span>
+                            </Button>
+                          )}
+                        </div>
+                        <div className="flex items-start justify-between gap-2 rounded-lg border border-line bg-canvas p-2">
+                          <code className="break-all text-[11px] text-ink">{curlMultipart}</code>
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(`wiz-curl1-${wizardCam.id}`, curlMultipart)}
+                            className="shrink-0 rounded p-1 text-muted hover:text-ink"
+                            title="Copy cURL multipart"
+                          >
+                            {copiedKey === `wiz-curl1-${wizardCam.id}` ? (
+                              <Check className="h-3.5 w-3.5 text-emerald-500" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        </div>
+                        <div className="flex items-start justify-between gap-2 rounded-lg border border-line bg-canvas p-2">
+                          <code className="break-all text-[11px] text-ink">{curlBinary}</code>
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(`wiz-curl2-${wizardCam.id}`, curlBinary)}
+                            className="shrink-0 rounded p-1 text-muted hover:text-ink"
+                            title="Copy cURL raw binary"
+                          >
+                            {copiedKey === `wiz-curl2-${wizardCam.id}` ? (
+                              <Check className="h-3.5 w-3.5 text-emerald-500" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {wMode === 'webcam' && (
+                      <div className="space-y-2 rounded-xl border border-line bg-subtle p-2.5">
+                        <div className="font-semibold text-ink">2. Giả lập Webcam Laptop / Điện thoại</div>
+                        <div className="flex items-start justify-between gap-2 rounded-lg border border-line bg-canvas p-2">
+                          <code className="break-all text-[11px] text-ink">{simCmd}</code>
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(`wiz-sim-${wizardCam.id}`, simCmd)}
+                            className="shrink-0 rounded p-1 text-muted hover:text-ink"
+                            title="Copy lệnh Simulator"
+                          >
+                            {copiedKey === `wiz-sim-${wizardCam.id}` ? (
+                              <Check className="h-3.5 w-3.5 text-emerald-500" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 3. Live SSE Connection Listener */}
+                    <div className="space-y-2 rounded-xl border border-line bg-subtle p-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 font-semibold text-ink">
+                          <Radio className="h-3.5 w-3.5 text-[#34D399]" />
+                          <span>3. Trạng thái nhận tín hiệu trực tiếp (SSE)</span>
+                        </div>
+                        <Badge tone={liveMeta.tone}>{liveMeta.label}</Badge>
+                      </div>
+                      <div className="space-y-1 text-[11px] text-muted tabular-nums">
+                        <div>
+                          Cập nhật gần nhất:{' '}
+                          <strong className="text-ink">
+                            {liveTime ? formatDateTimeVN(liveTime) : 'Chưa có'}
+                          </strong>
+                        </div>
+                        {liveFile && (
+                          <div>
+                            File mới nhất: <code className="text-ink break-all">{liveFile}</code>
+                          </div>
+                        )}
+                        {liveDetail && (
+                          <div className="text-ink">{liveDetail}</div>
+                        )}
+                        <div className="flex flex-wrap gap-3 pt-0.5 text-[10px]">
+                          <span>Bỏ qua non-image: <strong className="text-ink">{nonImgCnt}</strong></span>
+                          <span>Ảnh lỗi: <strong className="text-ink">{corruptCnt}</strong></span>
+                          <span>Sai token/pass: <strong className="text-ink">{badTokCnt}</strong></span>
+                        </div>
+                      </div>
+                      {onOpenSimulator && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="primary"
+                          onClick={() => onOpenSimulator(wizardCam.id)}
+                          className="w-full"
+                        >
+                          <Play className="h-3.5 w-3.5" />
+                          <span>Mở Simulator test nhanh</span>
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {formTab === 'ai' && (
                 <div className="space-y-3">
@@ -868,7 +1240,7 @@ export default function CameraManager({
                 </div>
               )}
 
-              {formTab !== 'diag' && (
+              {formTab !== 'diag' && formTab !== 'connect' && (
                 <Button type="submit" disabled={submitting} className="w-full">
                   <Plus className="h-4 w-4" />
                   <span>{editingId ? 'Lưu thay đổi' : 'Thêm Camera'}</span>
@@ -977,6 +1349,15 @@ export default function CameraManager({
                   </Button>
                   {isAdmin && (
                     <>
+                      <Button
+                        size="xs"
+                        variant="secondary"
+                        onClick={() => startEdit(cam, 'connect')}
+                        title="Trình hướng dẫn Kết nối FTP / RTSP / HTTP"
+                      >
+                        <Plug className="h-3.5 w-3.5" />
+                        <span>Kết nối</span>
+                      </Button>
                       <Button
                         size="xs"
                         variant="secondary"

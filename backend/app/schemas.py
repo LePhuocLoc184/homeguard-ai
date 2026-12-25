@@ -352,6 +352,7 @@ class CameraBase(BaseModel):
     frame_diff_threshold: float = Field(default=0.8, ge=0.05, le=50.0)
     min_ingest_interval_ms: int = Field(default=300, ge=0, le=60000)
     tamper_enabled: bool = True
+    connection_mode: str = Field(default="ftp", pattern=r"^(ftp|http|rtsp|webcam)$")
 
 
 class CameraCreate(CameraBase):
@@ -381,12 +382,15 @@ class CameraUpdate(BaseModel):
     frame_diff_threshold: Optional[float] = Field(default=None, ge=0.05, le=50.0)
     min_ingest_interval_ms: Optional[int] = Field(default=None, ge=0, le=60000)
     tamper_enabled: Optional[bool] = None
+    connection_mode: Optional[str] = Field(default=None, pattern=r"^(ftp|http|rtsp|webcam)$")
     camera_schedule: Optional[List[CameraScheduleRule]] = None
 
 
 class ConnectionInfo(BaseModel):
     ftp_host: str
     ftp_port: int
+    ftp_passive_ports: str = "30000-30010"
+    ftp_public_host_is_local: bool = False
     ftps_enabled: bool = False
     ftp_username: str
     ftp_password: str
@@ -419,6 +423,13 @@ class CameraResponse(CameraBase):
     last_alert_at: Optional[datetime] = None
     last_snapshot_at: Optional[datetime] = None
     last_snapshot_url: Optional[str] = None
+    last_ingest_status: str = "never"
+    last_ingest_detail: str = ""
+    last_file_name: str = ""
+    last_connection_test_at: Optional[datetime] = None
+    ignored_non_image_count: int = 0
+    rejected_corrupt_count: int = 0
+    rejected_bad_token_count: int = 0
     created_at: datetime
     updated_at: datetime
     connection_info: Optional[ConnectionInfo] = None
@@ -428,6 +439,13 @@ class CameraDiagnosticsResponse(BaseModel):
     camera_id: str
     camera_name: str
     last_seen_at: Optional[datetime] = None
+    last_ingest_status: str = "never"
+    last_ingest_detail: str = ""
+    last_file_name: str = ""
+    last_connection_test_at: Optional[datetime] = None
+    ignored_non_image_count: int = 0
+    rejected_corrupt_count: int = 0
+    rejected_bad_token_count: int = 0
     skipped_static_frames: int = 0
     dropped_rate_limit_count: int = 0
     tamper_baseline_sharpness: Optional[float] = None

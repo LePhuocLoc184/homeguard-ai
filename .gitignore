@@ -6,6 +6,8 @@ venv/
 
 # Environment & local state
 .env
+simulator/rtsp_cameras.json
+*.hgbackup
 data/
 storage/
 ftp_root/

@@ -1,0 +1,27 @@
+{
+  "server_url": "http://localhost:8000",
+  "cameras": [
+    {
+      "camera_id": "cam_san_vuon",
+      "enabled": true,
+      "mode": "rtsp",
+      "rtsp_url_env": "CAM_SAN_VUON_RTSP_URL",
+      "token_env": "CAM_SAN_VUON_TOKEN",
+      "diff_threshold_pct": 1.2,
+      "cooldown_seconds": 6,
+      "heartbeat_seconds": 120,
+      "sample_interval_ms": 600
+    },
+    {
+      "camera_id": "cam_cua_sau",
+      "enabled": false,
+      "mode": "snapshot",
+      "snapshot_url_env": "CAM_CUA_SAU_SNAPSHOT_URL",
+      "token_env": "CAM_CUA_SAU_TOKEN",
+      "poll_seconds": 3,
+      "diff_threshold_pct": 1.2,
+      "cooldown_seconds": 6,
+      "heartbeat_seconds": 120
+    }
+  ]
+}

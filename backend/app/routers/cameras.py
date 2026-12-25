@@ -124,6 +124,7 @@ def rotate_credentials(
     request: Request,
     rotate_ftp: bool = Query(default=True),
     rotate_token: bool = Query(default=True),
+    friendly_ftp: bool = Query(default=True),
     admin: User = Depends(require_sudo),
     db: Session = Depends(get_db),
 ) -> CameraResponse:
@@ -132,7 +133,11 @@ def rotate_credentials(
     if camera is None:
         raise HTTPException(status_code=404, detail=f"Camera '{camera_id}' not found")
     updated = camera_service.rotate_camera_credentials(
-        db, camera, rotate_ftp=rotate_ftp, rotate_token=rotate_token
+        db,
+        camera,
+        rotate_ftp=rotate_ftp,
+        rotate_token=rotate_token,
+        friendly_ftp=friendly_ftp,
     )
     ip = get_client_ip(request)
     record_audit(

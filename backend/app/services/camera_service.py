@@ -4,6 +4,7 @@ import json
 import re
 import secrets
 import shutil
+import string
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -75,14 +76,25 @@ def storage_url_to_path(url_or_path: Optional[str]) -> Optional[Path]:
     return p
 
 
+def generate_friendly_ftp_password(length: int = 14) -> str:
+    """Generate an alphanumeric [A-Za-z0-9] password safe for legacy IP camera FTP forms."""
+    alphabet = string.ascii_letters + string.digits
+    safe_len = max(12, min(16, length))
+    return "".join(secrets.choice(alphabet) for _ in range(safe_len))
+
+
 def build_connection_info(camera: Camera, secrets_unlocked: bool = False) -> ConnectionInfo:
     settings = get_settings()
     base_url = settings.public_base_url.rstrip("/")
     raw_pw = decrypt_secret(camera.ftp_password) if secrets_unlocked else "••••••••••••"
     raw_tok = decrypt_secret(camera.ingest_token) if secrets_unlocked else "••••••••••••"
+    ftp_host_clean = (settings.ftp_public_host or "").strip().lower()
+    is_local_ftp = ftp_host_clean in {"", "localhost", "127.0.0.1", "0.0.0.0"}
     return ConnectionInfo(
         ftp_host=settings.ftp_public_host,
         ftp_port=settings.ftp_port,
+        ftp_passive_ports=f"{settings.ftp_passive_ports_start}-{settings.ftp_passive_ports_end}",
+        ftp_public_host_is_local=is_local_ftp,
         ftps_enabled=settings.ftps_configured,
         ftp_username=camera.ftp_username,
         ftp_password=raw_pw,
@@ -174,6 +186,14 @@ def to_camera_response(
         last_alert_at=camera.last_alert_at,
         last_snapshot_at=camera.last_snapshot_at,
         last_snapshot_url=snap_url,
+        connection_mode=camera.connection_mode or "ftp",
+        last_ingest_status=camera.last_ingest_status or "never",
+        last_ingest_detail=camera.last_ingest_detail or "",
+        last_file_name=camera.last_file_name or "",
+        last_connection_test_at=camera.last_connection_test_at,
+        ignored_non_image_count=int(camera.ignored_non_image_count or 0),
+        rejected_corrupt_count=int(camera.rejected_corrupt_count or 0),
+        rejected_bad_token_count=int(camera.rejected_bad_token_count or 0),
         created_at=camera.created_at,
         updated_at=camera.updated_at,
         connection_info=(
@@ -204,7 +224,7 @@ def create_camera(db: Session, payload: CameraCreate) -> Camera:
     if existing_user is not None:
         raise ValueError(f"FTP username '{ftp_username}' already exists")
 
-    raw_pw = payload.ftp_password or secrets.token_urlsafe(12)
+    raw_pw = payload.ftp_password or generate_friendly_ftp_password(14)
     raw_tok = secrets.token_urlsafe(24)
 
     camera = Camera(
@@ -214,6 +234,7 @@ def create_camera(db: Session, payload: CameraCreate) -> Camera:
         group_name=payload.group_name.strip(),
         sort_order=payload.sort_order,
         alert_override_note=payload.alert_override_note.strip(),
+        connection_mode=payload.connection_mode or "ftp",
         ftp_username=ftp_username,
         ftp_password=encrypt_secret(raw_pw),
         ingest_token=encrypt_secret(raw_tok),
@@ -270,10 +291,19 @@ def update_camera(db: Session, camera: Camera, payload: CameraUpdate) -> Camera:
 
 
 def rotate_camera_credentials(
-    db: Session, camera: Camera, rotate_ftp: bool = True, rotate_token: bool = True
+    db: Session,
+    camera: Camera,
+    rotate_ftp: bool = True,
+    rotate_token: bool = True,
+    friendly_ftp: bool = True,
 ) -> Camera:
     if rotate_ftp:
-        camera.ftp_password = encrypt_secret(secrets.token_urlsafe(12))
+        new_pw = (
+            generate_friendly_ftp_password(14)
+            if friendly_ftp
+            else secrets.token_urlsafe(12)
+        )
+        camera.ftp_password = encrypt_secret(new_pw)
     if rotate_token:
         camera.ingest_token = encrypt_secret(secrets.token_urlsafe(24))
     db.add(camera)
@@ -372,6 +402,13 @@ def get_camera_diagnostics(db: Session, camera: Camera) -> CameraDiagnosticsResp
         camera_id=camera.id,
         camera_name=camera.name,
         last_seen_at=camera.last_seen_at,
+        last_ingest_status=camera.last_ingest_status or "never",
+        last_ingest_detail=camera.last_ingest_detail or "",
+        last_file_name=camera.last_file_name or "",
+        last_connection_test_at=camera.last_connection_test_at,
+        ignored_non_image_count=int(camera.ignored_non_image_count or 0),
+        rejected_corrupt_count=int(camera.rejected_corrupt_count or 0),
+        rejected_bad_token_count=int(camera.rejected_bad_token_count or 0),
         skipped_static_frames=int(camera.skipped_static_frames or 0),
         dropped_rate_limit_count=int(camera.dropped_rate_limit_count or 0),
         tamper_baseline_sharpness=camera.tamper_baseline_sharpness,

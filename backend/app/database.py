@@ -207,6 +207,14 @@ def _migrate_sqlite_columns(mig_engine: Engine) -> None:
             "camera_schedule_json": "TEXT NOT NULL DEFAULT '[]'",
             "package_state": "VARCHAR(24) NOT NULL DEFAULT 'none'",
             "package_since_at": "DATETIME",
+            "connection_mode": "VARCHAR(24) NOT NULL DEFAULT 'ftp'",
+            "last_ingest_status": "VARCHAR(32) NOT NULL DEFAULT 'never'",
+            "last_ingest_detail": "VARCHAR(256) NOT NULL DEFAULT ''",
+            "last_file_name": "VARCHAR(180) NOT NULL DEFAULT ''",
+            "last_connection_test_at": "DATETIME",
+            "ignored_non_image_count": "INTEGER NOT NULL DEFAULT 0",
+            "rejected_corrupt_count": "INTEGER NOT NULL DEFAULT 0",
+            "rejected_bad_token_count": "INTEGER NOT NULL DEFAULT 0",
         },
         "face_embeddings": {
             "quality_score": "FLOAT",
@@ -406,6 +414,20 @@ def _apply_postgres_migrations(mig_engine: Engine) -> None:
                     RAISE NOTICE 'Role grant update requires owner privileges; skipped.';
                 END $$;
                 """,
+            ],
+        ),
+        (
+            "009_phase7_camera_compat",
+            "Add universal camera compatibility and ingest diagnostic telemetry columns",
+            [
+                "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS connection_mode VARCHAR(24) NOT NULL DEFAULT 'ftp'",
+                "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS last_ingest_status VARCHAR(32) NOT NULL DEFAULT 'never'",
+                "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS last_ingest_detail VARCHAR(256) NOT NULL DEFAULT ''",
+                "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS last_file_name VARCHAR(180) NOT NULL DEFAULT ''",
+                "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS last_connection_test_at TIMESTAMPTZ",
+                "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS ignored_non_image_count BIGINT NOT NULL DEFAULT 0",
+                "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS rejected_corrupt_count BIGINT NOT NULL DEFAULT 0",
+                "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS rejected_bad_token_count BIGINT NOT NULL DEFAULT 0",
             ],
         ),
     ]

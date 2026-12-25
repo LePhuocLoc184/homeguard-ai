@@ -57,6 +57,17 @@ class HotCache:
         self._heatmap_cache: Dict[Tuple[str, int], Tuple[float, Dict[str, Any]]] = {}
         self._micro_cache: Dict[str, Tuple[float, str, Dict[str, Any]]] = {}
         self._global_ai_latencies: Deque[float] = deque(maxlen=200)
+        self._auth_fail_db_last: Dict[str, float] = {}
+
+    def should_record_auth_failure(self, key: str, min_interval_s: float = 5.0) -> bool:
+        """Rate-limit DB telemetry updates on repeated bad tokens or brute-force FTP attempts."""
+        now = time.monotonic()
+        with self._lock:
+            last = self._auth_fail_db_last.get(key, 0.0)
+            if (now - last) < min_interval_s:
+                return False
+            self._auth_fail_db_last[key] = now
+            return True
 
     def record_ai_latency(self, ms: float) -> None:
         with self._lock:

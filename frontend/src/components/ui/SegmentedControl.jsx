@@ -9,8 +9,48 @@ export default function SegmentedControl({
   onChange,
   disabled = false,
   compactLabels = false,
+  scrollable = false,
   className = '',
 }) {
+  if (scrollable) {
+    return (
+      <div
+        role="tablist"
+        className={`flex items-center gap-1 overflow-x-auto rounded-[10px] border border-line bg-subtle p-1 ${className}`}
+      >
+        {options.map((opt) => {
+          const Icon = opt.icon;
+          const active = opt.id === value;
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              disabled={disabled || active}
+              onClick={() => onChange(opt.id)}
+              title={opt.label}
+              className={`flex min-h-[30px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-[8px] border px-2.5 py-1 text-xs font-medium transition-colors duration-150 ${
+                active
+                  ? 'border-line bg-surface font-semibold text-ink shadow-sm'
+                  : 'border-transparent text-muted hover:text-ink'
+              }`}
+            >
+              {opt.dotColor && (
+                <span
+                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: opt.dotColor }}
+                />
+              )}
+              {Icon && <Icon className="h-3.5 w-3.5 shrink-0" />}
+              <span>{opt.label}</span>
+            </button>
+          );
+        })}
+      </div>
+    );
+  }
+
   const activeIdx = Math.max(
     0,
     options.findIndex((o) => o.id === value)

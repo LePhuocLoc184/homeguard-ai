@@ -212,9 +212,14 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
-  rotateCameraCredentials: (cameraId, rotateFtp = true, rotateToken = true) =>
+  rotateCameraCredentials: (
+    cameraId,
+    rotateFtp = true,
+    rotateToken = true,
+    friendlyFtp = true
+  ) =>
     request(
-      `/api/cameras/${encodeURIComponent(cameraId)}/rotate-credentials?rotate_ftp=${rotateFtp}&rotate_token=${rotateToken}`,
+      `/api/cameras/${encodeURIComponent(cameraId)}/rotate-credentials?rotate_ftp=${rotateFtp}&rotate_token=${rotateToken}&friendly_ftp=${friendlyFtp}`,
       { method: 'POST' }
     ),
   updateCameraRoi: (cameraId, polygons) =>

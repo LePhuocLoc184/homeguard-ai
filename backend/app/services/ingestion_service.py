@@ -18,7 +18,7 @@ from typing import Optional, Tuple
 from zoneinfo import ZoneInfo
 
 import cv2
-from PIL import Image
+from PIL import Image, ImageOps
 from sqlalchemy.orm import Session
 
 from app.ai_pipeline import get_ai_pipeline
@@ -49,8 +49,67 @@ from app.services.telegram_bot import get_telegram_service
 
 logger = logging.getLogger(__name__)
 
-ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
+ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".jfif"}
 LEVEL_PRIORITY = {"GREEN": 1, "YELLOW": 2, "RED": 3}
+
+
+class CorruptImageError(ValueError):
+    """Raised when an uploaded image fails signature or pixel decoding."""
+
+
+def record_camera_connection_event(
+    db: Session,
+    camera_id: str,
+    *,
+    status: str,
+    detail: str = "",
+    file_name: str = "",
+    source: str = "http",
+    increment_field: Optional[str] = None,
+    emit_sse: bool = True,
+) -> None:
+    """Persist connection/ingest telemetry and broadcast SSE update to Connection Wizard."""
+    camera = db.query(Camera).filter(Camera.id == camera_id).first()
+    if camera is None:
+        return
+    now = datetime.now(timezone.utc)
+    camera.last_ingest_status = (status or "unknown")[:32]
+    camera.last_ingest_detail = (detail or "")[:256]
+    if file_name:
+        clean_display = Path(str(file_name).replace("\x00", "")).name[:180]
+        camera.last_file_name = clean_display
+    camera.last_connection_test_at = now
+    if status in {"ok", "ftp_test_ok", "non_image_ignored"}:
+        camera.last_seen_at = now
+        camera.is_offline = False
+        camera.offline_alerted_at = None
+    if increment_field in {
+        "ignored_non_image_count",
+        "rejected_corrupt_count",
+        "rejected_bad_token_count",
+    }:
+        current_val = int(getattr(camera, increment_field) or 0)
+        setattr(camera, increment_field, current_val + 1)
+    db.add(camera)
+    db.commit()
+    db.refresh(camera)
+    get_hot_cache().invalidate("cameras")
+    if emit_sse:
+        get_sse_hub().publish_threadsafe(
+            "camera_connection_event",
+            {
+                "camera_id": camera.id,
+                "camera_name": camera.name,
+                "status": camera.last_ingest_status,
+                "detail": camera.last_ingest_detail,
+                "file_name": camera.last_file_name,
+                "source": source,
+                "timestamp": now.isoformat(),
+                "ignored_non_image_count": int(camera.ignored_non_image_count or 0),
+                "rejected_corrupt_count": int(camera.rejected_corrupt_count or 0),
+                "rejected_bad_token_count": int(camera.rejected_bad_token_count or 0),
+            },
+        )
 
 
 def _sanitize_filename(filename: str) -> str:
@@ -71,11 +130,11 @@ def _validate_extension(filename: str) -> str:
 
 def _validate_image_bytes_and_exif(
     image_bytes: bytes, now_utc: datetime
-) -> Tuple[str, Optional[int]]:
-    """Verify magic bytes, upload size, pixel limit, and extract EXIF clock drift seconds."""
+) -> Tuple[bytes, str, Optional[int]]:
+    """Verify magic bytes, pixel integrity, EXIF orientation & clock drift, and normalize BMP->JPEG."""
     settings = get_settings()
     if not image_bytes:
-        raise ValueError("Uploaded image file is empty")
+        raise CorruptImageError("Uploaded image file is empty")
 
     max_bytes = max(settings.max_upload_mb, 1) * 1024 * 1024
     if len(image_bytes) > max_bytes:
@@ -88,36 +147,62 @@ def _validate_image_bytes_and_exif(
         and image_bytes[:4] == b"RIFF"
         and image_bytes[8:12] == b"WEBP"
     )
-    if not (is_jpeg or is_png or is_webp):
-        raise ValueError("Invalid image signature (only genuine JPEG, PNG, WEBP allowed)")
+    is_bmp = image_bytes.startswith(b"BM")
+    if not (is_jpeg or is_png or is_webp or is_bmp):
+        raise CorruptImageError(
+            "Invalid image signature (only genuine JPEG, PNG, WEBP, BMP allowed)"
+        )
 
     drift_seconds: Optional[int] = None
+    out_bytes = image_bytes
+    ext = ".png" if is_png else (".webp" if is_webp else ".jpg")
     Image.MAX_IMAGE_PIXELS = settings.max_image_pixels
     try:
         with Image.open(io.BytesIO(image_bytes)) as img:
             w, h = img.size
             if (w * h) > settings.max_image_pixels:
                 raise ValueError("Image pixel dimensions exceed safety limit")
+            exif_orientation = 1
             if is_jpeg:
                 try:
                     exif = img.getexif()
+                    exif_orientation = int(exif.get(274) or 1)
                     # Tag 36867 = DateTimeOriginal, 306 = DateTime
                     dt_str = exif.get(36867) or exif.get(306)
                     if dt_str and isinstance(dt_str, str):
                         cam_local = datetime.strptime(
                             dt_str.strip()[:19], "%Y:%m:%d %H:%M:%S"
                         ).replace(tzinfo=ZoneInfo(settings.timezone))
-                        drift_seconds = int((cam_local.astimezone(timezone.utc) - now_utc).total_seconds())
+                        drift_seconds = int(
+                            (cam_local.astimezone(timezone.utc) - now_utc).total_seconds()
+                        )
                 except Exception as exc:
-                    logger.debug("Skipped malformed EXIF timestamp: %s", exc)
-            img.verify()
+                    logger.debug("Skipped malformed EXIF metadata: %s", exc)
+
+            # Force full pixel decode so truncated JPEGs/PNGs are caught safely
+            img.load()
+
+            if is_bmp or exif_orientation not in (1, 0):
+                normalized = ImageOps.exif_transpose(img)
+                buf = io.BytesIO()
+                if is_bmp or is_jpeg:
+                    if normalized.mode not in ("RGB", "L"):
+                        normalized = normalized.convert("RGB")
+                    normalized.save(buf, format="JPEG", quality=92)
+                    ext = ".jpg"
+                elif is_png:
+                    normalized.save(buf, format="PNG")
+                    ext = ".png"
+                else:
+                    normalized.save(buf, format="WEBP", quality=90)
+                    ext = ".webp"
+                out_bytes = buf.getvalue()
     except ValueError:
         raise
     except Exception as exc:
-        raise ValueError(f"Corrupted or unsafe image file: {exc}") from exc
+        raise CorruptImageError(f"Corrupted or truncated image file: {exc}") from exc
 
-    ext = ".png" if is_png else (".webp" if is_webp else ".jpg")
-    return ext, drift_seconds
+    return out_bytes, ext, drift_seconds
 
 
 def _ensure_utc(dt: datetime) -> datetime:
@@ -161,9 +246,21 @@ def process_snapshot_bytes(
     force_analyze: bool = False,
 ) -> Tuple[str, str, Optional[Event]]:
     safe_name = _sanitize_filename(original_filename)
-    _validate_extension(safe_name)
     now = datetime.now(timezone.utc)
-    ext, drift_sec = _validate_image_bytes_and_exif(image_bytes, now)
+    try:
+        _validate_extension(safe_name)
+        clean_bytes, ext, drift_sec = _validate_image_bytes_and_exif(image_bytes, now)
+    except CorruptImageError as exc:
+        record_camera_connection_event(
+            db,
+            camera_id,
+            status="corrupt_image",
+            detail=str(exc),
+            file_name=original_filename or safe_name,
+            source=source,
+            increment_field="rejected_corrupt_count",
+        )
+        raise
 
     settings = get_settings()
     stamp = now.strftime("%Y%m%d_%H%M%S")
@@ -172,7 +269,7 @@ def process_snapshot_bytes(
     raw_dir = settings.snapshots_dir / camera_id / "raw"
     raw_dir.mkdir(parents=True, exist_ok=True)
     raw_path = raw_dir / f"{stamp}_{token}{ext}"
-    raw_path.write_bytes(image_bytes)
+    raw_path.write_bytes(clean_bytes)
 
     return _execute_pipeline(
         db=db,
@@ -182,6 +279,7 @@ def process_snapshot_bytes(
         now=now,
         drift_seconds=drift_sec,
         force_analyze=force_analyze,
+        original_file_name=original_filename or safe_name,
     )
 
 
@@ -191,12 +289,25 @@ def process_snapshot_file(
     source: str = "ftp",
 ) -> Tuple[str, str, Optional[int]]:
     safe_name = _sanitize_filename(ftp_file_path.name)
-    _validate_extension(safe_name)
     now = datetime.now(timezone.utc)
 
     try:
+        _validate_extension(safe_name)
         raw_bytes = ftp_file_path.read_bytes()
-        ext, drift_sec = _validate_image_bytes_and_exif(raw_bytes, now)
+        clean_bytes, ext, drift_sec = _validate_image_bytes_and_exif(raw_bytes, now)
+    except CorruptImageError as exc:
+        ftp_file_path.unlink(missing_ok=True)
+        with db_session() as err_db:
+            record_camera_connection_event(
+                err_db,
+                camera_id,
+                status="corrupt_image",
+                detail=str(exc),
+                file_name=ftp_file_path.name,
+                source=source,
+                increment_field="rejected_corrupt_count",
+            )
+        raise
     except Exception:
         ftp_file_path.unlink(missing_ok=True)
         raise
@@ -209,7 +320,8 @@ def process_snapshot_file(
     raw_dir.mkdir(parents=True, exist_ok=True)
     raw_path = raw_dir / f"{stamp}_{token}{ext}"
 
-    shutil.move(str(ftp_file_path), str(raw_path))
+    raw_path.write_bytes(clean_bytes)
+    ftp_file_path.unlink(missing_ok=True)
 
     with db_session() as db:
         status, message, event = _execute_pipeline(
@@ -219,6 +331,7 @@ def process_snapshot_file(
             source=source,
             now=now,
             drift_seconds=drift_sec,
+            original_file_name=ftp_file_path.name,
         )
         return status, message, (event.id if event else None)
 
@@ -231,16 +344,22 @@ def _execute_pipeline(
     now: datetime,
     drift_seconds: Optional[int] = None,
     force_analyze: bool = False,
+    original_file_name: Optional[str] = None,
 ) -> Tuple[str, str, Optional[Event]]:
     camera = db.query(Camera).filter(Camera.id == camera_id).first()
     if camera is None:
         raw_path.unlink(missing_ok=True)
         raise LookupError(f"Camera '{camera_id}' not found")
 
+    display_file = Path(str(original_file_name or raw_path.name)).name[:180]
     was_offline = camera.is_offline
     camera.last_seen_at = now
     camera.is_offline = False
     camera.offline_alerted_at = None
+    camera.last_ingest_status = "ok"
+    camera.last_ingest_detail = f"Nhận ảnh {display_file} qua {source.upper()}"[:256]
+    camera.last_file_name = display_file
+    camera.last_connection_test_at = now
     if drift_seconds is not None:
         camera.clock_drift_seconds = drift_seconds
 
@@ -249,9 +368,26 @@ def _execute_pipeline(
             f"[ONLINE] Camera '{camera.name}' ({camera.id}) đã kết nối lại."
         )
 
+    get_sse_hub().publish_threadsafe(
+        "camera_connection_event",
+        {
+            "camera_id": camera.id,
+            "camera_name": camera.name,
+            "status": "ok",
+            "detail": camera.last_ingest_detail,
+            "file_name": camera.last_file_name,
+            "source": source,
+            "timestamp": now.isoformat(),
+            "ignored_non_image_count": int(camera.ignored_non_image_count or 0),
+            "rejected_corrupt_count": int(camera.rejected_corrupt_count or 0),
+            "rejected_bad_token_count": int(camera.rejected_bad_token_count or 0),
+        },
+    )
+
     if not camera.is_active:
         db.add(camera)
         db.commit()
+        get_hot_cache().invalidate("cameras")
         raw_path.unlink(missing_ok=True)
         get_sse_hub().publish_threadsafe(
             "camera_updated", {"camera_id": camera.id, "is_offline": False}
@@ -302,7 +438,16 @@ def _execute_pipeline(
     img_bgr = cv2.imread(str(raw_path))
     if img_bgr is None or img_bgr.size == 0:
         raw_path.unlink(missing_ok=True)
-        raise ValueError(f"Unable to decode snapshot image: {raw_path.name}")
+        record_camera_connection_event(
+            db,
+            camera_id,
+            status="corrupt_image",
+            detail=f"OpenCV không giải mã được ảnh {display_file}",
+            file_name=display_file,
+            source=source,
+            increment_field="rejected_corrupt_count",
+        )
+        raise CorruptImageError(f"Unable to decode snapshot image: {raw_path.name}")
 
     gray_small = compute_tiny_gray(img_bgr)
 
