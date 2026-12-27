@@ -16,7 +16,7 @@ export default function SegmentedControl({
     return (
       <div
         role="tablist"
-        className={`flex items-center gap-1 overflow-x-auto rounded-[10px] border border-line bg-subtle p-1 ${className}`}
+        className={`touch-scroll-x flex items-center gap-1 overflow-x-auto rounded-[10px] border border-line bg-subtle p-1 ${className}`}
       >
         {options.map((opt) => {
           const Icon = opt.icon;
@@ -30,7 +30,7 @@ export default function SegmentedControl({
               disabled={disabled || active}
               onClick={() => onChange(opt.id)}
               title={opt.label}
-              className={`flex min-h-[30px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-[8px] border px-2.5 py-1 text-xs font-medium transition-colors duration-150 ${
+              className={`flex min-h-[38px] sm:min-h-[30px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-[8px] border px-3 sm:px-2.5 py-1 text-xs font-medium transition-colors duration-150 ${
                 active
                   ? 'border-line bg-surface font-semibold text-ink shadow-sm'
                   : 'border-transparent text-muted hover:text-ink'
@@ -85,7 +85,7 @@ export default function SegmentedControl({
             disabled={disabled || active}
             onClick={() => onChange(opt.id)}
             title={opt.label}
-            className={`relative z-10 flex min-h-[30px] items-center justify-center gap-1.5 rounded-[8px] px-2 py-1 text-xs font-medium transition-colors duration-150 ${
+            className={`relative z-10 flex min-h-[38px] sm:min-h-[30px] items-center justify-center gap-1.5 rounded-[8px] px-2 py-1 text-xs font-medium transition-colors duration-150 ${
               active ? 'font-semibold text-ink' : 'text-muted hover:text-ink'
             }`}
           >

@@ -414,26 +414,26 @@ export default function EventTimeline({
       {/* Search & Filter Toolbar */}
       <Card className="no-print space-y-3">
         <div className="flex flex-wrap items-end justify-between gap-2.5">
-          <div className="flex flex-1 flex-wrap items-end gap-2.5">
-            <div className="min-w-[190px] flex-1 max-w-sm">
+          <div className="flex min-w-0 flex-1 flex-wrap items-end gap-2.5">
+            <div className="min-w-0 w-full sm:min-w-[200px] sm:flex-1 sm:max-w-sm">
               <label className="mb-1 block text-[11px] text-muted">
                 Tìm toàn văn (mô tả AI, camera, tên người, biển số)
               </label>
               <div className="relative">
-                <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted" />
+                <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
                 <input
                   type="text"
                   placeholder="VD: shipper, Cổng trước, 59A..."
                   value={searchInput}
                   onChange={(e) => setSearchInput(e.target.value)}
-                  className="min-h-[36px] w-full rounded-xl border border-line bg-elevated pl-8 pr-8 py-1.5 text-xs text-ink"
+                  className="min-h-[42px] sm:min-h-[36px] w-full rounded-xl border border-line bg-elevated pl-9 pr-9 py-1.5 text-xs text-ink"
                 />
                 {searchInput && (
                   <button
                     type="button"
                     onClick={() => setSearchInput('')}
                     aria-label="Xóa từ khóa"
-                    className="absolute right-2.5 top-2.5 text-muted hover:text-ink"
+                    className="absolute right-1 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center text-muted hover:text-ink"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
@@ -526,7 +526,7 @@ export default function EventTimeline({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+        <div className="touch-scroll-x flex items-center gap-1.5 overflow-x-auto pt-1 sm:flex-wrap">
           {[
             ['', 'Tất cả'],
             ['unack', 'Chưa xử lý'],
@@ -539,7 +539,7 @@ export default function EventTimeline({
               key={val}
               type="button"
               onClick={() => setQuickFilter(val)}
-              className={`min-h-[30px] rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+              className={`min-h-[36px] sm:min-h-[30px] shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-xs font-medium transition-colors ${
                 quickFilter === val
                   ? val === 'trash'
                     ? 'border border-[#E95D3A]/50 bg-[#FEF2F2] text-[#991B1B] dark:bg-[#E95D3A]/20 dark:text-[#FCA5A5]'
@@ -555,7 +555,7 @@ export default function EventTimeline({
             <button
               type="button"
               onClick={() => setHourFilter(null)}
-              className="inline-flex min-h-[30px] items-center gap-1 rounded-full border border-strong bg-elevated px-3 py-1 text-xs font-medium text-ink"
+              className="inline-flex min-h-[36px] sm:min-h-[30px] shrink-0 whitespace-nowrap items-center gap-1 rounded-full border border-strong bg-elevated px-3 py-1 text-xs font-medium text-ink"
             >
               <span>Khung {hourFilter}:00–{hourFilter}:59 hôm nay</span>
               <X className="h-3 w-3" />
@@ -568,7 +568,8 @@ export default function EventTimeline({
             options={VIEW_TABS}
             value={viewMode}
             onChange={setViewMode}
-            className="w-full max-w-sm"
+            scrollable
+            className="w-full sm:w-auto sm:max-w-sm"
           />
           {viewMode === 'incidents' && (
             <Button variant="secondary" size="xs" onClick={loadIncidents} disabled={loadingIncidents}>
@@ -609,8 +610,8 @@ export default function EventTimeline({
                             .join(' → ')}
                         </span>
                       </div>
-                      <div className="text-xs text-muted tabular-nums">
-                        Mã: <code>{inc.incident_id}</code> • {inc.event_count} ảnh •{' '}
+                      <div className="text-xs text-muted tabular-nums break-words">
+                        Mã: <code className="break-all">{inc.incident_id}</code> • {inc.event_count} ảnh •{' '}
                         {formatDateTimeVN(inc.started_at)} → {formatTimeVN(inc.ended_at)}
                         {inc.acknowledged_all && ' • Đã xác nhận hết'}
                       </div>
@@ -734,7 +735,7 @@ export default function EventTimeline({
         <div className="space-y-6">
           {groupedEvents.map((group) => (
             <div key={group.label} className="space-y-3">
-              <div className="sticky top-14 z-10 -mx-1 bg-canvas/90 px-2 py-1.5 backdrop-blur">
+              <div className="sticky top-[calc(3.5rem+env(safe-area-inset-top))] sm:top-[60px] z-10 -mx-1 bg-canvas/90 px-2 py-1.5 backdrop-blur">
                 <span className="text-xs font-bold uppercase tracking-wider text-muted">
                   {group.label} ({group.items.length})
                 </span>
@@ -1057,7 +1058,7 @@ export default function EventTimeline({
 
       {/* Floating Bulk Action Bar */}
       <div
-        className={`no-print glass-chrome fixed inset-x-3 bottom-20 z-30 mx-auto flex max-w-2xl flex-wrap items-center justify-between gap-2 rounded-2xl border border-line px-3.5 py-2.5 shadow-elevated transition-all duration-250 ease-out-expo md:bottom-5 ${
+        className={`no-print glass-chrome fixed inset-x-3 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-30 mx-auto flex max-w-2xl flex-wrap items-center justify-between gap-2 rounded-2xl border border-line px-3.5 py-2.5 shadow-elevated transition-all duration-250 ease-out-expo md:bottom-5 ${
           selectedIds.length > 0
             ? 'translate-y-0 opacity-100'
             : 'pointer-events-none translate-y-24 opacity-0'

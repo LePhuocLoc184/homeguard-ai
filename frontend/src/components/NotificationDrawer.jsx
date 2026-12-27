@@ -277,15 +277,17 @@ export default function NotificationDrawer({
       />
 
       {/* Desktop Right Slide-Over (~420px) / Mobile Full-Height Bottom Sheet */}
-      <aside className="animate-fade-slide-up relative z-10 mt-10 flex h-[calc(100dvh-2.5rem)] w-full flex-col rounded-t-2xl border-t border-line bg-surface shadow-elevated sm:mt-0 sm:h-full sm:w-[420px] sm:rounded-none sm:border-l sm:border-t-0">
+      <aside className="animate-sheet-up sm:animate-fade-slide-up relative z-10 mt-[max(1.5rem,env(safe-area-inset-top))] flex h-[calc(100dvh-max(1.5rem,env(safe-area-inset-top)))] w-full flex-col rounded-t-[20px] border-t border-line bg-surface shadow-elevated sm:mt-0 sm:h-full sm:w-[420px] sm:rounded-none sm:border-l sm:border-t-0">
+        <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-strong sm:hidden" />
         {/* Header */}
-        <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3.5">
+        <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3 sm:py-3.5">
           <div className="flex items-center gap-2 min-w-0">
             {panelView === 'settings' ? (
               <button
                 type="button"
                 onClick={() => setPanelView('list')}
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-line bg-subtle text-ink hover:border-strong"
+                aria-label="Quay lại danh sách"
+                className="flex h-10 w-10 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg border border-line bg-subtle text-ink hover:border-strong"
               >
                 <ArrowLeft className="h-4 w-4" />
               </button>
@@ -307,7 +309,7 @@ export default function NotificationDrawer({
               <button
                 type="button"
                 onClick={handleMarkAllRead}
-                className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-line bg-subtle px-2 text-[11px] font-medium text-ink hover:border-strong"
+                className="inline-flex min-h-[38px] sm:min-h-[30px] items-center gap-1 rounded-lg border border-line bg-subtle px-2.5 text-[11px] font-medium text-ink hover:border-strong"
                 title="Đánh dấu tất cả đã đọc"
               >
                 <CheckCheck className="h-3.5 w-3.5" />
@@ -319,7 +321,7 @@ export default function NotificationDrawer({
               onClick={() => setPanelView((v) => (v === 'list' ? 'settings' : 'list'))}
               aria-label="Cài đặt thông báo đẩy"
               title="Cài đặt đẩy (iPhone)"
-              className={`flex h-8 w-8 items-center justify-center rounded-lg border ${
+              className={`flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-lg border ${
                 panelView === 'settings'
                   ? 'border-strong bg-elevated text-ink'
                   : 'border-line bg-surface text-muted hover:text-ink'
@@ -331,7 +333,7 @@ export default function NotificationDrawer({
               type="button"
               onClick={onClose}
               aria-label="Đóng"
-              className="flex h-8 w-8 items-center justify-center rounded-lg border border-line bg-surface text-muted hover:text-ink"
+              className="flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-lg border border-line bg-surface text-muted hover:text-ink"
             >
               <X className="h-4 w-4" />
             </button>
@@ -341,16 +343,17 @@ export default function NotificationDrawer({
         {/* LIST VIEW */}
         {panelView === 'list' && (
           <>
-            <div className="border-b border-line px-4 py-2.5">
+            <div className="border-b border-line px-3 sm:px-4 py-2.5">
               <SegmentedControl
                 options={FILTER_TABS}
                 value={tab}
                 onChange={setTab}
-                fullWidth
+                scrollable
+                className="w-full"
               />
             </div>
 
-            <div className="flex-1 overflow-y-auto px-3 py-3 space-y-2.5 pb-safe">
+            <div className="flex-1 overflow-y-auto overscroll-contain px-3 py-3 space-y-2.5 pb-safe">
               {loading ? (
                 <div className="py-12 text-center text-xs text-muted">
                   Đang tải thông báo...
@@ -616,11 +619,11 @@ export default function NotificationDrawer({
                             : 'Chưa gửi push nào'}
                         </div>
                       </div>
-                      <div className="flex shrink-0 items-center gap-1">
+                      <div className="flex shrink-0 items-center gap-1.5">
                         <button
                           type="button"
                           onClick={() => handleTestPush(dev.id)}
-                          className="rounded-lg border border-line bg-subtle px-2 py-1 text-[10px] font-medium text-ink hover:border-strong"
+                          className="min-h-[36px] sm:min-h-0 rounded-lg border border-line bg-subtle px-2.5 py-1 text-[11px] font-medium text-ink hover:border-strong"
                         >
                           Gửi thử
                         </button>
@@ -628,7 +631,7 @@ export default function NotificationDrawer({
                           type="button"
                           onClick={() => handleDeleteDevice(dev.id)}
                           aria-label="Xóa thiết bị"
-                          className="rounded-lg border border-line p-1 text-muted hover:border-[#D94E2D] hover:text-[#D94E2D]"
+                          className="flex h-9 w-9 sm:h-7 sm:w-7 items-center justify-center rounded-lg border border-line text-muted hover:border-[#D94E2D] hover:text-[#D94E2D]"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>

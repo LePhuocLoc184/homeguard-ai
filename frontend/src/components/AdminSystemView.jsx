@@ -388,7 +388,7 @@ export default function AdminSystemView({
             ]}
             value={themePref}
             onChange={onChangeThemePref}
-            className="w-64"
+            className="w-full sm:w-64"
           />
         </Card>
       )}
@@ -438,7 +438,7 @@ export default function AdminSystemView({
 
           {totpSetup && (
             <div className="flex flex-col gap-3 sm:flex-row">
-              <div className="h-44 w-44 shrink-0 rounded-xl border border-line bg-white p-2">
+              <div className="mx-auto sm:mx-0 h-44 w-44 shrink-0 rounded-xl border border-line bg-white p-2">
                 <QrMatrixSvg matrix={totpSetup.qr_matrix} />
               </div>
               <form onSubmit={confirm2fa} className="min-w-0 flex-1 space-y-2">
@@ -450,7 +450,7 @@ export default function AdminSystemView({
                   <button
                     type="button"
                     onClick={() => copy('secret', totpSetup.secret)}
-                    className="rounded p-1 text-muted hover:text-ink"
+                    className="flex h-9 w-9 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-md text-muted hover:bg-subtle hover:text-ink"
                   >
                     {copied === 'secret' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
                   </button>
@@ -1127,7 +1127,8 @@ export default function AdminSystemView({
                   <button
                     type="button"
                     onClick={() => copy('curl', curlSample)}
-                    className="absolute right-2 top-2 rounded p-1 text-muted hover:text-ink"
+                    aria-label="Copy curl"
+                    className="absolute right-2 top-2 flex h-9 w-9 sm:h-7 sm:w-7 items-center justify-center rounded-md text-muted hover:bg-subtle hover:text-ink"
                   >
                     {copied === 'curl' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
                   </button>

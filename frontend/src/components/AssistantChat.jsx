@@ -157,24 +157,24 @@ export default function AssistantChat({
   };
 
   return (
-    <Card className="flex h-[calc(100dvh-13.5rem)] min-h-[460px] flex-col gap-3 p-4 md:h-[660px] md:p-5">
+    <Card className="flex h-[calc(100dvh-11.75rem-env(safe-area-inset-bottom)-env(safe-area-inset-top))] min-h-[300px] flex-col gap-2.5 p-3 sm:gap-3 sm:p-4 md:h-[660px] md:min-h-[520px] md:p-5">
       <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
-        <div>
-          <h2 className="text-base font-semibold text-ink">
+        <div className="min-w-0">
+          <h2 className="text-sm sm:text-base font-semibold text-ink">
             Quản gia AI — Hub Điều khiển & Hỏi đáp
           </h2>
-          <p className="text-xs text-muted">
+          <p className="hidden sm:block text-xs text-muted">
             {telegramHidden
               ? 'Hybrid Tool-Calling chỉ-đọc an toàn + bộ nhớ hội thoại 6 lượt, thao tác nhanh ngay trên Web & iPhone PWA.'
               : 'Hybrid Tool-Calling chỉ-đọc an toàn + bộ nhớ hội thoại ngắn hạn (6 lượt / 30 phút), dùng chung lõi với Telegram Bot.'}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex w-full sm:w-auto flex-wrap items-center gap-2">
           <select
             value={cameraId}
             onChange={(e) => setCameraId(e.target.value)}
-            className="min-h-[36px] rounded-[10px] border border-strong bg-surface px-3 py-1.5 text-xs text-ink"
+            className="min-h-[40px] sm:min-h-[36px] min-w-0 flex-1 sm:flex-none rounded-[10px] border border-strong bg-surface px-3 py-1.5 text-xs text-ink"
           >
             <option value="">Tự nhận diện camera trong câu hỏi</option>
             {cameras.map((c) => (
@@ -199,7 +199,7 @@ export default function AssistantChat({
       {/* Chat Messages Area */}
       <div
         ref={scrollRef}
-        className="flex-1 space-y-3 overflow-y-auto rounded-xl border border-line bg-subtle/60 p-3.5 md:p-4"
+        className="flex-1 space-y-3 overflow-y-auto overscroll-contain rounded-xl border border-line bg-subtle/60 p-3 md:p-4"
       >
         {messages.map((m, idx) => (
           <div
@@ -212,7 +212,7 @@ export default function AssistantChat({
               </div>
             )}
             <div
-              className={`max-w-[88%] sm:max-w-[80%] space-y-2.5 rounded-2xl px-3.5 py-2.5 text-sm whitespace-pre-line ${
+              className={`min-w-0 max-w-[88%] sm:max-w-[80%] space-y-2.5 rounded-2xl px-3.5 py-2.5 text-sm break-words whitespace-pre-line ${
                 m.role === 'user'
                   ? 'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)]'
                   : 'border border-line bg-surface text-ink'
@@ -285,7 +285,7 @@ export default function AssistantChat({
                       return (
                         <div
                           key={`cam-${card.camera_id}-${cIdx}`}
-                          className="flex items-center justify-between gap-2.5 rounded-xl border border-line bg-subtle p-2.5 text-xs"
+                          className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-line bg-subtle p-2.5 text-xs"
                         >
                           <div className="flex min-w-0 items-center gap-2.5">
                             {card.thumbnail_url ? (
@@ -354,7 +354,7 @@ export default function AssistantChat({
                       return (
                         <div
                           key={`ev-${card.event_id}-${cIdx}`}
-                          className="flex items-start justify-between gap-2.5 rounded-xl border border-line bg-subtle p-2.5 text-xs"
+                          className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 rounded-xl border border-line bg-subtle p-2.5 text-xs"
                         >
                           <div className="flex min-w-0 items-start gap-2.5">
                             {card.thumbnail_url && (
@@ -490,14 +490,14 @@ export default function AssistantChat({
       </div>
 
       {/* Horizontal Quick Command Chips (replaces /home ../digest bot commands) */}
-      <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+      <div className="touch-scroll-x flex shrink-0 items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
         {QUICK_CHIPS.map((chip) => (
           <button
             key={chip.label}
             type="button"
             disabled={loading}
             onClick={() => sendQuestion(chip.cmd)}
-            className="min-h-[34px] shrink-0 whitespace-nowrap rounded-full border border-line bg-subtle px-3 py-1 text-xs font-medium text-ink transition-colors hover:border-strong hover:bg-elevated disabled:opacity-50"
+            className="min-h-[38px] sm:min-h-[34px] shrink-0 whitespace-nowrap rounded-full border border-line bg-subtle px-3 py-1 text-xs font-medium text-ink transition-colors hover:border-strong hover:bg-elevated disabled:opacity-50"
           >
             {chip.label}
           </button>
@@ -509,16 +509,23 @@ export default function AssistantChat({
           e.preventDefault();
           sendQuestion();
         }}
-        className="flex shrink-0 gap-2 pb-safe"
+        className="flex shrink-0 gap-2"
       >
         <input
           type="text"
           value={question}
           onChange={(e) => setQuestion(e.target.value)}
+          onFocus={() => {
+            setTimeout(() => {
+              if (scrollRef.current) {
+                scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+              }
+            }, 250);
+          }}
           placeholder="Hỏi tình trạng nhà, kiểm tra cam hoặc đổi chế độ..."
-          className="min-h-[42px] flex-1 rounded-[10px] border border-strong bg-surface px-3.5 py-2 text-sm text-ink placeholder:text-caption focus:border-ink focus:outline-none"
+          className="min-h-[44px] min-w-0 flex-1 rounded-[10px] border border-strong bg-surface px-3.5 py-2 text-sm text-ink placeholder:text-caption focus:border-ink focus:outline-none"
         />
-        <Button type="submit" className="min-h-[42px]" disabled={loading || !question.trim()}>
+        <Button type="submit" className="min-h-[44px] min-w-[44px] shrink-0" disabled={loading || !question.trim()}>
           <Send className="h-4 w-4" />
           <span className="hidden sm:inline">Gửi</span>
         </Button>

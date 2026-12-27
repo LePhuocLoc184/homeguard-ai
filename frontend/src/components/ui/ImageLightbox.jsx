@@ -142,7 +142,7 @@ export default function ImageLightbox({
       onClick={onClose}
     >
       <div
-        className="animate-sheet-up max-h-[95vh] w-full max-w-4xl overflow-y-auto rounded-t-[20px] border border-line bg-surface p-4 pb-safe shadow-elevated space-y-3.5 sm:rounded-[20px] sm:p-5"
+        className="animate-sheet-up max-h-[95dvh] w-full max-w-4xl overflow-y-auto overscroll-contain rounded-t-[20px] border border-line bg-surface p-4 pb-safe shadow-elevated space-y-3.5 sm:rounded-[20px] sm:p-5"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mx-auto mb-1 h-1 w-10 rounded-full bg-strong sm:hidden" />
@@ -193,7 +193,7 @@ export default function ImageLightbox({
               type="button"
               onClick={onClose}
               aria-label="Đóng"
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-muted hover:bg-subtle hover:text-ink"
+              className="flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-lg text-muted hover:bg-subtle hover:text-ink"
             >
               <X className="h-5 w-5" />
             </button>
@@ -282,7 +282,7 @@ export default function ImageLightbox({
         )}
 
         {event.vehicle_crop_url && (
-          <div className="flex items-center gap-3 rounded-xl border border-line bg-subtle p-3 text-xs">
+          <div className="flex flex-wrap items-center gap-3 rounded-xl border border-line bg-subtle p-3 text-xs">
             <img
               src={event.vehicle_crop_url}
               alt="Vehicle crop"

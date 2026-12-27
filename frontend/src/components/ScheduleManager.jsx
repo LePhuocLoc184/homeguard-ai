@@ -205,6 +205,7 @@ export default function ScheduleManager({ status, onStatusRefresh, isAdmin = tru
         options={SUB_TABS}
         value={subTab}
         onChange={setSubTab}
+        scrollable
         className="w-full max-w-2xl"
       />
 
@@ -361,7 +362,7 @@ export default function ScheduleManager({ status, onStatusRefresh, isAdmin = tru
                           key={d.id}
                           type="button"
                           onClick={() => toggleDay(d.id)}
-                          className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+                          className={`min-h-[36px] min-w-[36px] sm:min-h-0 sm:min-w-0 rounded-md px-2.5 py-1 text-xs font-medium ${
                             days.includes(d.id)
                               ? 'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)]'
                               : 'border border-line bg-subtle text-muted'
@@ -450,7 +451,10 @@ export default function ScheduleManager({ status, onStatusRefresh, isAdmin = tru
             )}
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="border-b border-line bg-subtle/40 px-4 py-1.5 text-[11px] text-muted md:hidden">
+            ← Vuốt ngang bảng để xem & chỉnh đủ các cột thông số →
+          </div>
+          <div className="overflow-x-auto touch-scroll-x">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-line bg-subtle/60 text-[11px] font-semibold uppercase tracking-[0.05em] text-caption">
                 <tr>

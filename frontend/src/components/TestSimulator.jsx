@@ -229,13 +229,13 @@ export default function TestSimulator({ cameras, onEventCreated, initialCameraId
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
       <div className="lg:col-span-5 rounded-2xl border border-line bg-surface p-4 space-y-4">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-semibold text-ink">Test Simulator</h2>
           <div className="flex rounded-[10px] border border-line bg-subtle p-0.5 text-xs">
             <button
               type="button"
               onClick={() => setModeTab('webcam')}
-              className={`rounded-[8px] px-2.5 py-1 font-medium ${
+              className={`min-h-[38px] sm:min-h-[30px] rounded-[8px] px-2.5 py-1 font-medium ${
                 modeTab === 'webcam'
                   ? 'bg-surface text-ink shadow-sm border border-line font-semibold'
                   : 'text-muted hover:text-ink'
@@ -249,7 +249,7 @@ export default function TestSimulator({ cameras, onEventCreated, initialCameraId
                 stopWebcam();
                 setModeTab('upload');
               }}
-              className={`rounded-[8px] px-2.5 py-1 font-medium ${
+              className={`min-h-[38px] sm:min-h-[30px] rounded-[8px] px-2.5 py-1 font-medium ${
                 modeTab === 'upload'
                   ? 'bg-surface text-ink shadow-sm border border-line font-semibold'
                   : 'text-muted hover:text-ink'
@@ -428,7 +428,7 @@ export default function TestSimulator({ cameras, onEventCreated, initialCameraId
               type="button"
               disabled={loading || !effectiveCameraId || !file}
               onClick={handleRunUploadTest}
-              className="flex w-full items-center justify-center gap-2 rounded-[10px] bg-[var(--btn-primary-bg)] px-4 py-2.5 text-sm font-semibold text-[var(--btn-primary-fg)] hover:opacity-90 disabled:opacity-50"
+              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-[10px] bg-[var(--btn-primary-bg)] px-4 py-2.5 text-sm font-semibold text-[var(--btn-primary-fg)] hover:opacity-90 disabled:opacity-50"
             >
               <Send className="h-4 w-4" />
               <span>{loading ? 'Đang chạy YOLO + Face + Vision...' : 'Gửi ảnh giả lập'}</span>

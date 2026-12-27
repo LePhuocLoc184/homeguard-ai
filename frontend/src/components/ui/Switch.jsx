@@ -3,7 +3,7 @@ import React from 'react';
 export default function Switch({ checked, onChange, label, disabled = false }) {
   return (
     <label
-      className={`inline-flex min-h-[36px] items-center gap-2.5 select-none ${
+      className={`inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-2.5 select-none ${
         disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
       }`}
     >

@@ -18,7 +18,7 @@ export default function Modal({ title, subtitle, onClose, maxWidth = 'max-w-3xl'
       <div
         role="dialog"
         aria-modal="true"
-        className={`animate-sheet-up max-h-[92vh] w-full ${maxWidth} overflow-y-auto rounded-t-[20px] border border-line bg-surface p-4 pb-safe shadow-elevated space-y-4 sm:rounded-[20px] sm:p-5`}
+        className={`animate-sheet-up max-h-[92dvh] w-full ${maxWidth} overflow-y-auto overscroll-contain rounded-t-[20px] border border-line bg-surface p-4 pb-safe shadow-elevated space-y-4 sm:rounded-[20px] sm:p-5`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mx-auto mb-1 h-1 w-10 rounded-full bg-strong sm:hidden" />
@@ -31,7 +31,7 @@ export default function Modal({ title, subtitle, onClose, maxWidth = 'max-w-3xl'
             type="button"
             onClick={onClose}
             aria-label="Đóng"
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] text-muted hover:bg-subtle hover:text-ink"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[10px] text-muted hover:bg-subtle hover:text-ink sm:h-9 sm:w-9"
           >
             <X className="h-5 w-5" />
           </button>

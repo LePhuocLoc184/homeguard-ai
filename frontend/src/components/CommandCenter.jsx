@@ -279,18 +279,18 @@ export default function CommandCenter({
   return (
     <div className="space-y-6">
       {/* 1. Welcome Header Row */}
-      <div className="flex flex-wrap items-start justify-between gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-3 sm:gap-4">
         <div className="min-w-0">
-          <h1 className="text-[24px] sm:text-[28px] font-semibold tracking-[-0.02em] text-ink leading-tight">
+          <h1 className="text-[22px] sm:text-[28px] font-semibold tracking-[-0.02em] text-ink leading-tight">
             Chào mừng trở lại, {user?.username || 'Admin'}
           </h1>
-          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
+          <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted">
             <span className="capitalize">{formatFullDateVN(new Date())}</span>
-            <span className="text-caption">•</span>
-            <span className="tabular-nums">
+            <span className="text-caption hidden sm:inline">•</span>
+            <span className="tabular-nums text-[11px] sm:text-xs">
               {(status?.db_backend || 'sqlite').toUpperCase()} ({status?.avg_query_ms ?? 0}ms) • Queue{' '}
               {status?.ai_queue_active ?? 0}/{status?.ai_queue_max ?? 30} • RAM{' '}
-              {status?.ram_used_mb ?? 0}/{status?.ram_total_mb ?? 0} MB • Đĩa trống{' '}
+              {status?.ram_used_mb ?? 0}/{status?.ram_total_mb ?? 0} MB • Đĩa{' '}
               {status?.disk_free_percent ?? 100}%
             </span>
           </div>
@@ -302,7 +302,7 @@ export default function CommandCenter({
             onClick={() => onRefresh && onRefresh()}
             title="Làm mới dữ liệu"
             aria-label="Làm mới dữ liệu"
-            className="flex h-9 w-9 items-center justify-center rounded-[10px] border border-strong bg-surface text-ink hover:bg-subtle"
+            className="flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-[10px] border border-strong bg-surface text-ink hover:bg-subtle"
           >
             <RefreshCw className="h-4 w-4" strokeWidth={1.75} />
           </button>
@@ -312,7 +312,7 @@ export default function CommandCenter({
             onClick={() => onOpenWallboard && onOpenWallboard()}
             title="Mở Wallboard TV"
             aria-label="Mở Wallboard TV"
-            className="flex h-9 w-9 items-center justify-center rounded-[10px] border border-strong bg-surface text-ink hover:bg-subtle"
+            className="flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-[10px] border border-strong bg-surface text-ink hover:bg-subtle"
           >
             <Maximize2 className="h-4 w-4" strokeWidth={1.75} />
           </button>
@@ -331,7 +331,7 @@ export default function CommandCenter({
               type="button"
               onClick={() => setMaintOpen((o) => !o)}
               title="Bảo trì toàn nhà"
-              className={`inline-flex h-9 items-center gap-1.5 rounded-[10px] border px-3 text-xs font-medium transition-colors ${
+              className={`inline-flex h-10 sm:h-9 items-center gap-1.5 rounded-[10px] border px-3 text-xs font-medium transition-colors ${
                 maintOpen
                   ? 'border-ink bg-elevated text-ink'
                   : 'border-strong bg-surface text-ink hover:bg-subtle'
@@ -398,13 +398,13 @@ export default function CommandCenter({
               <span className="font-medium text-secondary">
                 Tạm ngưng cảnh báo {(status?.telegram_ui_hidden ?? true) ? 'thông báo' : 'Telegram'} toàn nhà trong lúc dọn dẹp / có thợ:
               </span>
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex w-full sm:w-auto flex-wrap items-center gap-1.5">
                 <input
                   type="text"
                   placeholder="Ghi chú (vd: Thợ điện)"
                   value={maintNote}
                   onChange={(e) => setMaintNote(e.target.value)}
-                  className="min-h-[32px] w-44 rounded-[8px] border border-strong bg-surface px-2.5 text-xs text-ink"
+                  className="min-h-[40px] sm:min-h-[32px] w-full sm:w-44 rounded-[8px] border border-strong bg-surface px-2.5 text-xs text-ink"
                 />
                 {[30, 60, 120].map((m) => (
                   <Button
@@ -427,22 +427,22 @@ export default function CommandCenter({
       )}
 
       {/* 2. KPI Row — 4 Spacious Monochrome Cards */}
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
         <Card
           interactive
           style={{ '--stagger-delay': '0ms' }}
-          className="animate-stagger-item flex flex-col justify-between p-5"
+          className="animate-stagger-item flex flex-col justify-between p-4 sm:p-5"
         >
           <div className="flex items-start justify-between gap-2">
-            <div className="text-[30px] sm:text-[34px] font-semibold leading-none tracking-[-0.02em] text-ink tabular-nums">
+            <div className="text-[26px] sm:text-[34px] font-semibold leading-none tracking-[-0.02em] text-ink tabular-nums">
               <AnimatedNumber value={onlineCams} />/{activeCams}
             </div>
             <Camera className="h-[18px] w-[18px] shrink-0 text-muted" strokeWidth={1.65} />
           </div>
-          <div className="mt-6">
+          <div className="mt-4 sm:mt-6">
             <div className="text-xs font-medium text-muted">Camera hoạt động</div>
-            <div className="mt-0.5 text-[11px] text-caption tabular-nums">
-              {cameras.length} thiết bị • Đĩa trống {status?.disk_free_gb ?? 0} GB
+            <div className="mt-0.5 truncate text-[11px] text-caption tabular-nums">
+              {cameras.length} thiết bị • Đĩa {status?.disk_free_gb ?? 0} GB
             </div>
           </div>
         </Card>
@@ -450,17 +450,17 @@ export default function CommandCenter({
         <Card
           interactive
           style={{ '--stagger-delay': '30ms' }}
-          className="animate-stagger-item flex flex-col justify-between p-5"
+          className="animate-stagger-item flex flex-col justify-between p-4 sm:p-5"
         >
           <div className="flex items-start justify-between gap-2">
-            <div className="text-[30px] sm:text-[34px] font-semibold leading-none tracking-[-0.02em] text-ink tabular-nums">
+            <div className="text-[26px] sm:text-[34px] font-semibold leading-none tracking-[-0.02em] text-ink tabular-nums">
               <AnimatedNumber value={redToday} />
             </div>
             <ShieldAlert className="h-[18px] w-[18px] shrink-0 text-muted" strokeWidth={1.65} />
           </div>
-          <div className="mt-6">
+          <div className="mt-4 sm:mt-6">
             <div className="text-xs font-medium text-muted">Cảnh báo đỏ hôm nay</div>
-            <div className="mt-0.5 text-[11px] text-caption tabular-nums">
+            <div className="mt-0.5 truncate text-[11px] text-caption tabular-nums">
               {fallToday} nghi vấn té ngã (F10)
             </div>
           </div>
@@ -469,17 +469,17 @@ export default function CommandCenter({
         <Card
           interactive
           style={{ '--stagger-delay': '60ms' }}
-          className="animate-stagger-item flex flex-col justify-between p-5"
+          className="animate-stagger-item flex flex-col justify-between p-4 sm:p-5"
         >
           <div className="flex items-start justify-between gap-2">
-            <div className="text-[30px] sm:text-[34px] font-semibold leading-none tracking-[-0.02em] text-ink tabular-nums">
+            <div className="text-[26px] sm:text-[34px] font-semibold leading-none tracking-[-0.02em] text-ink tabular-nums">
               <AnimatedNumber value={attentionEvents.length} />
             </div>
             <Clock className="h-[18px] w-[18px] shrink-0 text-muted" strokeWidth={1.65} />
           </div>
-          <div className="mt-6">
+          <div className="mt-4 sm:mt-6">
             <div className="text-xs font-medium text-muted">Cần xử lý ngay</div>
-            <div className="mt-0.5 text-[11px] text-caption tabular-nums">
+            <div className="mt-0.5 truncate text-[11px] text-caption tabular-nums">
               {todayEvents.length} sự kiện hôm nay
             </div>
           </div>
@@ -488,15 +488,15 @@ export default function CommandCenter({
         <Card
           interactive
           style={{ '--stagger-delay': '90ms' }}
-          className="animate-stagger-item flex flex-col justify-between p-5"
+          className="animate-stagger-item flex flex-col justify-between p-4 sm:p-5"
         >
           <div className="flex items-start justify-between gap-2">
-            <div className="text-[30px] sm:text-[34px] font-semibold leading-none tracking-[-0.02em] text-ink tabular-nums">
+            <div className="text-[26px] sm:text-[34px] font-semibold leading-none tracking-[-0.02em] text-ink tabular-nums">
               <AnimatedNumber value={status?.vision_daily_calls ?? 0} />
             </div>
             <Sparkles className="h-[18px] w-[18px] shrink-0 text-muted" strokeWidth={1.65} />
           </div>
-          <div className="mt-6">
+          <div className="mt-4 sm:mt-6">
             <div className="text-xs font-medium text-muted">Lượt Quản gia AI</div>
             <div className="mt-0.5 truncate text-[11px] text-caption tabular-nums">
               Hạn mức /{status?.vision_max_daily_calls ?? 200} • {status?.vision_provider || 'mock'}
@@ -529,12 +529,23 @@ export default function CommandCenter({
             </button>
           </div>
 
-          <SegmentedControl
-            options={CHART_TABS}
-            value={chartTab}
-            onChange={setChartTab}
-            className="w-full"
-          />
+          <div className="sm:hidden">
+            <SegmentedControl
+              options={CHART_TABS}
+              value={chartTab}
+              onChange={setChartTab}
+              scrollable
+              className="w-full"
+            />
+          </div>
+          <div className="hidden sm:block">
+            <SegmentedControl
+              options={CHART_TABS}
+              value={chartTab}
+              onChange={setChartTab}
+              className="w-full"
+            />
+          </div>
 
           <div className="relative">
             <svg
@@ -695,9 +706,9 @@ export default function CommandCenter({
             {/* Floating Tooltip */}
             {activePoint && (
               <div
-                className="pointer-events-none absolute top-1 z-10 -translate-x-1/2 rounded-lg border px-2.5 py-1 text-[11px] shadow-elevated tabular-nums"
+                className="pointer-events-none absolute top-1 z-10 -translate-x-1/2 rounded-lg border px-2.5 py-1 text-[11px] shadow-elevated tabular-nums whitespace-nowrap"
                 style={{
-                  left: `${(activePoint.x / svgW) * 100}%`,
+                  left: `${Math.min(82, Math.max(18, (activePoint.x / svgW) * 100))}%`,
                   backgroundColor: 'var(--chart-tooltip-bg)',
                   borderColor: 'var(--chart-tooltip-border)',
                 }}
@@ -738,11 +749,11 @@ export default function CommandCenter({
 
           <div className="space-y-2.5">
             {matrixRows.map((row) => (
-              <div key={row.key} className="grid grid-cols-12 items-center gap-2">
-                <div className="col-span-3 truncate text-xs font-medium text-muted">
+              <div key={row.key} className="grid grid-cols-12 items-center gap-1.5 sm:gap-2">
+                <div className="col-span-4 sm:col-span-3 truncate text-xs font-medium text-muted">
                   {row.label}
                 </div>
-                <div className="col-span-9 grid grid-cols-4 gap-2">
+                <div className="col-span-8 sm:col-span-9 grid grid-cols-4 gap-1.5 sm:gap-2">
                   {row.cells.map((count, colIdx) => (
                     <button
                       key={colIdx}
@@ -751,7 +762,7 @@ export default function CommandCenter({
                       onClick={() => count > 0 && onNavigate('timeline')}
                       style={getMatrixCellStyle(row.key, count)}
                       title={`${row.label} (${BUCKETS[colIdx].label}): ${count} sự kiện`}
-                      className={`flex h-12 items-center justify-center rounded-xl border text-sm font-semibold tabular-nums transition-transform duration-150 ${
+                      className={`flex h-11 sm:h-12 items-center justify-center rounded-xl border text-sm font-semibold tabular-nums transition-transform duration-150 ${
                         count > 0 ? 'cursor-pointer hover:scale-[1.03]' : 'cursor-default'
                       }`}
                     >
@@ -763,9 +774,9 @@ export default function CommandCenter({
             ))}
 
             {/* X-axis Bucket Headers */}
-            <div className="grid grid-cols-12 items-center gap-2 pt-1">
-              <div className="col-span-3" />
-              <div className="col-span-9 grid grid-cols-4 gap-2 text-center text-[11px] text-caption tabular-nums">
+            <div className="grid grid-cols-12 items-center gap-1.5 sm:gap-2 pt-1">
+              <div className="col-span-4 sm:col-span-3" />
+              <div className="col-span-8 sm:col-span-9 grid grid-cols-4 gap-1.5 sm:gap-2 text-center text-[10px] sm:text-[11px] text-caption tabular-nums">
                 {BUCKETS.map((b) => (
                   <span key={b.id}>{b.label}</span>
                 ))}
@@ -975,76 +986,133 @@ export default function CommandCenter({
             </div>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-line bg-subtle/60 text-[11px] font-semibold uppercase tracking-[0.05em] text-caption">
-                <tr>
-                  <th className="py-3 pl-5 pr-3">Sự kiện & Mô tả</th>
-                  <th className="py-3 px-3">Camera</th>
-                  <th className="py-3 px-3">Giờ (VN)</th>
-                  <th className="py-3 px-3">Mức độ</th>
-                  <th className="py-3 pl-3 pr-5 text-right">Thao tác</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line">
-                {attentionEvents.slice(0, 8).map((ev) => (
-                  <tr key={ev.id} className="hover:bg-subtle/60 transition-colors">
-                    <td className="py-3 pl-5 pr-3">
-                      <div
-                        onClick={() => onNavigate('timeline', { cameraId: ev.camera_id })}
-                        className="flex cursor-pointer items-center gap-3"
-                      >
-                        <img
-                          src={ev.thumbnail_url || ev.annotated_image_url}
-                          alt={`Event ${ev.id}`}
-                          loading="lazy"
-                          decoding="async"
-                          className="h-11 w-16 shrink-0 rounded-lg border border-line object-cover bg-[#0B0B0D]"
-                        />
-                        <div className="min-w-0 max-w-md">
-                          <div className="line-clamp-2 font-medium text-ink">
-                            {ev.ai_description || ev.notes}
-                          </div>
-                          <div className="text-[11px] text-caption tabular-nums">#{ev.id}</div>
-                        </div>
+          <>
+            {/* Mobile Compact Cards (no horizontal table scrolling) */}
+            <div className="divide-y divide-line md:hidden">
+              {attentionEvents.slice(0, 8).map((ev) => (
+                <div key={`m-${ev.id}`} className="p-3.5 space-y-2.5 text-xs">
+                  <div
+                    onClick={() => onNavigate('timeline', { cameraId: ev.camera_id })}
+                    className="flex cursor-pointer items-start gap-3"
+                  >
+                    <img
+                      src={ev.thumbnail_url || ev.annotated_image_url}
+                      alt={`Event ${ev.id}`}
+                      loading="lazy"
+                      decoding="async"
+                      className="h-14 w-20 shrink-0 rounded-lg border border-line object-cover bg-[#0B0B0D]"
+                    />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <span className="truncate font-semibold text-ink">{ev.camera_name}</span>
+                        <Badge tone={ev.alert_level === 'RED' || ev.fall_detected ? 'red' : 'yellow'}>
+                          {ev.fall_detected ? 'TÉ NGÃ' : ev.alert_level}
+                        </Badge>
                       </div>
-                    </td>
-                    <td className="whitespace-nowrap px-3 font-medium text-secondary">
-                      {ev.camera_name}
-                    </td>
-                    <td className="whitespace-nowrap px-3 text-muted tabular-nums">
-                      {formatTimeVN(ev.created_at)}
-                    </td>
-                    <td className="whitespace-nowrap px-3">
-                      <Badge tone={ev.alert_level === 'RED' || ev.fall_detected ? 'red' : 'yellow'}>
-                        {ev.fall_detected ? 'TÉ NGÃ' : ev.alert_level}
-                      </Badge>
-                    </td>
-                    <td className="whitespace-nowrap py-3 pl-3 pr-5 text-right">
-                      <div className="inline-flex items-center gap-1.5">
-                        <Button
-                          size="xs"
-                          variant="success"
-                          onClick={() => onQuickActionEvent(ev.id, 'ack')}
-                        >
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          <span>An toàn</span>
-                        </Button>
-                        <Button
-                          size="xs"
-                          variant="secondary"
-                          onClick={() => onQuickActionEvent(ev.id, 'false_positive')}
-                        >
-                          <AlertOctagon className="h-3.5 w-3.5" />
-                          <span>Báo nhầm</span>
-                        </Button>
+                      <div className="line-clamp-2 text-secondary leading-snug">
+                        {ev.ai_description || ev.notes}
                       </div>
-                    </td>
+                      <div className="text-[11px] text-caption tabular-nums">
+                        #{ev.id} • {formatTimeVN(ev.created_at)} (VN)
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      size="xs"
+                      variant="success"
+                      className="flex-1"
+                      onClick={() => onQuickActionEvent(ev.id, 'ack')}
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      <span>An toàn</span>
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      className="flex-1"
+                      onClick={() => onQuickActionEvent(ev.id, 'false_positive')}
+                    >
+                      <AlertOctagon className="h-3.5 w-3.5" />
+                      <span>Báo nhầm</span>
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Desktop Table */}
+            <div className="hidden overflow-x-auto md:block">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-line bg-subtle/60 text-[11px] font-semibold uppercase tracking-[0.05em] text-caption">
+                  <tr>
+                    <th className="py-3 pl-5 pr-3">Sự kiện & Mô tả</th>
+                    <th className="py-3 px-3">Camera</th>
+                    <th className="py-3 px-3">Giờ (VN)</th>
+                    <th className="py-3 px-3">Mức độ</th>
+                    <th className="py-3 pl-3 pr-5 text-right">Thao tác</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-line">
+                  {attentionEvents.slice(0, 8).map((ev) => (
+                    <tr key={ev.id} className="hover:bg-subtle/60 transition-colors">
+                      <td className="py-3 pl-5 pr-3">
+                        <div
+                          onClick={() => onNavigate('timeline', { cameraId: ev.camera_id })}
+                          className="flex cursor-pointer items-center gap-3"
+                        >
+                          <img
+                            src={ev.thumbnail_url || ev.annotated_image_url}
+                            alt={`Event ${ev.id}`}
+                            loading="lazy"
+                            decoding="async"
+                            className="h-11 w-16 shrink-0 rounded-lg border border-line object-cover bg-[#0B0B0D]"
+                          />
+                          <div className="min-w-0 max-w-md">
+                            <div className="line-clamp-2 font-medium text-ink">
+                              {ev.ai_description || ev.notes}
+                            </div>
+                            <div className="text-[11px] text-caption tabular-nums">#{ev.id}</div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="whitespace-nowrap px-3 font-medium text-secondary">
+                        {ev.camera_name}
+                      </td>
+                      <td className="whitespace-nowrap px-3 text-muted tabular-nums">
+                        {formatTimeVN(ev.created_at)}
+                      </td>
+                      <td className="whitespace-nowrap px-3">
+                        <Badge tone={ev.alert_level === 'RED' || ev.fall_detected ? 'red' : 'yellow'}>
+                          {ev.fall_detected ? 'TÉ NGÃ' : ev.alert_level}
+                        </Badge>
+                      </td>
+                      <td className="whitespace-nowrap py-3 pl-3 pr-5 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          <Button
+                            size="xs"
+                            variant="success"
+                            onClick={() => onQuickActionEvent(ev.id, 'ack')}
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            <span>An toàn</span>
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="secondary"
+                            onClick={() => onQuickActionEvent(ev.id, 'false_positive')}
+                          >
+                            <AlertOctagon className="h-3.5 w-3.5" />
+                            <span>Báo nhầm</span>
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </Card>
     </div>

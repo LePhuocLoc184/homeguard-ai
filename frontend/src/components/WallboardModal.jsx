@@ -55,7 +55,7 @@ export default function WallboardModal({
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-[#0B0B0D] text-[#F4F4F6]">
-      <header className="flex min-h-[56px] flex-wrap items-center justify-between gap-3 border-b border-white/10 bg-[#121214] px-4 py-2 sm:px-6">
+      <header className="pt-safe flex min-h-[56px] flex-wrap items-center justify-between gap-2.5 border-b border-white/10 bg-[#121214] px-3.5 py-2 sm:px-6">
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="flex h-8 w-8 items-center justify-center rounded-[8px] bg-[#F4F4F6] text-[#0B0B0D]">
             <Shield className="h-4 w-4" strokeWidth={1.8} />
@@ -83,7 +83,7 @@ export default function WallboardModal({
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-medium hover:bg-white/10"
+            className="inline-flex min-h-[42px] sm:min-h-[36px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-medium hover:bg-white/10"
           >
             <Minimize2 className="h-3.5 w-3.5" />
             <span>Thoát (ESC)</span>

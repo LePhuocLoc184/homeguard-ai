@@ -328,7 +328,15 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
     return [Number(nx.toFixed(4)), Number(ny.toFixed(4))];
   };
 
-  const handleMouseDown = (e) => {
+  const handlePointerDown = (e) => {
+    if (e.button && e.button !== 0) return;
+    if (e.currentTarget?.setPointerCapture) {
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore if unsupported
+      }
+    }
     const canvas = canvasRef.current;
     const rect = canvas.getBoundingClientRect();
     const mx = e.clientX - rect.left;
@@ -337,7 +345,7 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
     for (let pIdx = 0; pIdx < polygons.length; pIdx++) {
       for (let vIdx = 0; vIdx < polygons[pIdx].points.length; vIdx++) {
         const [nx, ny] = polygons[pIdx].points[vIdx];
-        if (Math.hypot(mx - nx * rect.width, my - ny * rect.height) <= 10) {
+        if (Math.hypot(mx - nx * rect.width, my - ny * rect.height) <= 14) {
           setDraggingIdx({ polyIdx: pIdx, ptIdx: vIdx });
           return;
         }
@@ -369,7 +377,7 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
     }
   };
 
-  const handleMouseMove = (e) => {
+  const handlePointerMove = (e) => {
     if (!draggingIdx) return;
     const [nx, ny] = getNormalizedCoords(e);
     setPolygons((prev) =>
@@ -428,30 +436,31 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/85 p-0 backdrop-blur-sm sm:items-center sm:p-6">
-      <div className="animate-sheet-up glass-chrome pb-safe flex max-h-[95vh] w-full max-w-6xl flex-col overflow-hidden rounded-t-2xl border border-line bg-surface shadow-elevated sm:rounded-2xl">
+      <div className="animate-sheet-up glass-chrome pb-safe flex max-h-[95dvh] w-full max-w-6xl flex-col overflow-hidden rounded-t-2xl border border-line bg-surface shadow-elevated sm:rounded-2xl">
         <div className="mx-auto mt-2 h-1 w-10 rounded-full bg-strong sm:hidden" />
-        <div className="flex items-center justify-between border-b border-line px-4 py-3 sm:px-5 sm:py-3.5">
-          <div>
-            <h3 className="text-base font-bold text-ink">
+        <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3 sm:px-5 sm:py-3.5">
+          <div className="min-w-0">
+            <h3 className="truncate text-base font-bold text-ink">
               Interactive Zone Studio — {camera.name}
             </h3>
             <p className="text-xs text-muted">
-              Click lên ảnh để chấm đỉnh đa giác, kéo đỉnh để tinh chỉnh. Để trống = giám sát toàn khung.
+              Chạm/click lên ảnh để chấm đỉnh đa giác, kéo đỉnh để tinh chỉnh. Để trống = giám sát toàn khung.
             </p>
           </div>
           <button
             type="button"
+            aria-label="Đóng Zone Studio"
             onClick={() => {
               stopWebcam();
               onClose();
             }}
-            className="rounded-lg p-1.5 text-muted hover:text-ink"
+            className="flex h-11 w-11 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-subtle hover:text-ink"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        <div className="grid flex-1 grid-cols-1 gap-5 overflow-y-auto p-5 lg:grid-cols-12">
+        <div className="grid flex-1 grid-cols-1 gap-5 overflow-y-auto overscroll-contain p-4 sm:p-5 lg:grid-cols-12">
           {/* Left Canvas */}
           <div className="lg:col-span-8 space-y-3">
             <div className="flex flex-wrap items-center gap-2">
@@ -550,10 +559,11 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
               ref={canvasRef}
               width={864}
               height={486}
-              onMouseDown={handleMouseDown}
-              onMouseMove={handleMouseMove}
-              onMouseUp={() => setDraggingIdx(null)}
-              className="aspect-video w-full cursor-crosshair rounded-xl border border-line bg-[#0B0B0D]"
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={() => setDraggingIdx(null)}
+              onPointerCancel={() => setDraggingIdx(null)}
+              className="touch-none aspect-video w-full cursor-crosshair rounded-xl border border-line bg-[#0B0B0D]"
             />
           </div>
 

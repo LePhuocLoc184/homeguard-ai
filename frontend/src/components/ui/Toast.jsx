@@ -22,7 +22,7 @@ const PROGRESS_COLORS = {
 export default function ToastContainer({ toasts, onDismiss }) {
   if (!toasts.length) return null;
   return (
-    <div className="no-print fixed bottom-20 right-3 z-50 flex w-80 max-w-[calc(100vw-1.5rem)] flex-col gap-2 md:bottom-5 md:right-4">
+    <div className="no-print fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] right-3 z-50 flex w-80 max-w-[calc(100vw-1.5rem)] flex-col gap-2 md:bottom-5 md:right-4">
       {toasts.map((t) => {
         const Icon = ICONS[t.type] || Info;
         const duration = t.durationMs || 4500;
@@ -56,7 +56,7 @@ export default function ToastContainer({ toasts, onDismiss }) {
                 type="button"
                 onClick={() => onDismiss(t.id)}
                 aria-label="Đóng thông báo"
-                className="rounded p-0.5 opacity-75 hover:opacity-100"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md opacity-75 hover:opacity-100"
               >
                 <X className="h-3.5 w-3.5" />
               </button>

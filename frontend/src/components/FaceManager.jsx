@@ -521,7 +521,7 @@ export default function FaceManager({ status, onStatusRefresh, isAdmin = true, o
 
                 {isAdmin && (
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-line bg-elevated px-2.5 py-1 text-xs font-medium text-ink hover:bg-slate-800/20">
+                    <label className="inline-flex min-h-[38px] sm:min-h-[30px] cursor-pointer items-center gap-1.5 rounded-[8px] border border-strong bg-surface px-2.5 py-1 text-xs font-medium text-ink hover:bg-subtle">
                       <Upload className="h-3.5 w-3.5" />
                       <span>Tải ảnh</span>
                       <input
@@ -583,11 +583,12 @@ export default function FaceManager({ status, onStatusRefresh, isAdmin = true, o
                           {isAdmin && (
                             <button
                               type="button"
+                              aria-label="Xóa ảnh mẫu"
                               onClick={async () => {
                                 await api.deleteFaceSample(face.id, s.id);
                                 await loadFaces();
                               }}
-                              className="absolute right-1 top-1 hidden rounded bg-black/75 px-1.5 text-xs text-rose-300 group-hover:block"
+                              className="absolute right-1.5 top-1.5 flex h-7 w-7 items-center justify-center rounded-md bg-black/75 text-sm font-bold text-rose-300 sm:hidden sm:group-hover:flex"
                             >
                               ×
                             </button>

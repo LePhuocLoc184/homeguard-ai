@@ -454,7 +454,7 @@ export default function CameraManager({
                     />
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div>
                       <label className="mb-1 block text-xs font-medium text-muted">Vị trí</label>
                       <input
@@ -477,7 +477,7 @@ export default function CameraManager({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     {!editingId ? (
                       <div>
                         <label className="mb-1 block text-xs font-medium text-muted">
@@ -620,7 +620,7 @@ export default function CameraManager({
 
                     <div>
                       <div className="mb-1.5 font-semibold text-ink">1. Chọn loại kết nối Camera</div>
-                      <div className="grid grid-cols-2 gap-1.5">
+                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                         {CONNECTION_MODE_OPTIONS.map((opt) => {
                           const active = wMode === opt.id;
                           return (
@@ -719,7 +719,7 @@ export default function CameraManager({
                                 onClick={() =>
                                   cVal === null ? unlockSecrets(wizardCam.id) : handleCopy(cKey, cVal)
                                 }
-                                className="shrink-0 rounded p-1 text-muted hover:text-ink"
+                                className="flex h-9 w-9 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-md text-muted hover:bg-subtle hover:text-ink"
                                 title="Copy"
                               >
                                 {copiedKey === cKey ? (
@@ -1095,7 +1095,7 @@ export default function CameraManager({
                             })}
                           </div>
 
-                          <div className="grid grid-cols-3 gap-2">
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                             <div>
                               <span className="text-[10px] text-muted">Conf ghi đè</span>
                               <input
@@ -1110,7 +1110,7 @@ export default function CameraManager({
                                     conf_override: e.target.value === '' ? null : e.target.value,
                                   })
                                 }
-                                className="mt-0.5 w-full rounded-lg border border-line bg-canvas px-2 py-1 text-xs text-ink tabular-nums"
+                                className="mt-0.5 min-h-[38px] sm:min-h-0 w-full rounded-lg border border-line bg-canvas px-2 py-1 text-xs text-ink tabular-nums"
                               />
                             </div>
                             <div>
@@ -1131,7 +1131,7 @@ export default function CameraManager({
                                         : e.target.value === 'true',
                                   })
                                 }
-                                className="mt-0.5 w-full rounded-lg border border-line bg-canvas px-1.5 py-1 text-xs text-ink"
+                                className="mt-0.5 min-h-[38px] sm:min-h-0 w-full rounded-lg border border-line bg-canvas px-1.5 py-1 text-xs text-ink"
                               >
                                 <option value="">Mặc định</option>
                                 <option value="true">Bật</option>
@@ -1145,7 +1145,7 @@ export default function CameraManager({
                                 onChange={(e) =>
                                   updateScheduleRule(idx, { notify_level_min: e.target.value })
                                 }
-                                className="mt-0.5 w-full rounded-lg border border-line bg-canvas px-1.5 py-1 text-xs text-ink"
+                                className="mt-0.5 min-h-[38px] sm:min-h-0 w-full rounded-lg border border-line bg-canvas px-1.5 py-1 text-xs text-ink"
                               >
                                 <option value="GREEN">GREEN</option>
                                 <option value="YELLOW">YELLOW</option>
@@ -1471,7 +1471,7 @@ export default function CameraManager({
                           onClick={() =>
                             copyVal === null ? unlockSecrets(cam.id) : handleCopy(copyId, copyVal)
                           }
-                          className="shrink-0 rounded p-1 text-muted hover:text-ink"
+                          className="flex h-9 w-9 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-md text-muted hover:bg-subtle hover:text-ink"
                           title="Copy"
                         >
                           {copiedKey === copyId ? (

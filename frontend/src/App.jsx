@@ -75,7 +75,12 @@ const PRIMARY_NAV = [
 
 const SYSTEM_NAV = [{ id: 'system', label: 'Quản trị & Cài đặt', icon: Settings }];
 const NAV_ITEMS = [...PRIMARY_NAV, ...SYSTEM_NAV];
-const MOBILE_PRIMARY_NAV = [PRIMARY_NAV[0], PRIMARY_NAV[1], PRIMARY_NAV[6], PRIMARY_NAV[2]];
+const MOBILE_PRIMARY_NAV = [
+  { ...PRIMARY_NAV[0], mobileLabel: 'Tổng quan' },
+  { ...PRIMARY_NAV[1], mobileLabel: 'Sự kiện' },
+  { ...PRIMARY_NAV[6], mobileLabel: 'Trợ lý AI' },
+  { ...PRIMARY_NAV[2], mobileLabel: 'Camera' },
+];
 
 const MODE_OPTIONS = [
   { id: 'home', label: 'Ở nhà', desc: 'Tắt báo động khu chung', icon: Home, dotColor: '#34D399' },
@@ -680,32 +685,40 @@ export default function App() {
       </aside>
 
       {/* Main Content Column */}
-      <div className="flex min-w-0 flex-1 flex-col pb-24 md:pb-8">
-        {/* Sticky Minimalist Topbar (60px) */}
-        <header className="glass-chrome sticky top-0 z-20 flex h-[60px] items-center justify-between gap-2 border-b border-line px-3 sm:px-5 lg:px-7">
-          <div className="flex min-w-0 flex-1 items-center gap-2.5">
-            {/* Mobile Brand Mark */}
-            <div className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[8px] bg-[var(--logo-bg)] text-[var(--logo-fg)] md:hidden">
+      <div className="flex min-w-0 flex-1 flex-col pb-[calc(5.75rem+env(safe-area-inset-bottom))] md:pb-8">
+        {/* Sticky Minimalist Topbar (safe-area aware) */}
+        <header className="glass-chrome pt-safe sticky top-0 z-20 flex min-h-[58px] items-center justify-between gap-1.5 border-b border-line px-3 sm:min-h-[60px] sm:gap-2 sm:px-5 lg:px-7">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            {/* Mobile Brand Mark + compact live indicator dot */}
+            <div className="relative flex h-[32px] w-[32px] shrink-0 items-center justify-center rounded-[8px] bg-[var(--logo-bg)] text-[var(--logo-fg)] md:hidden">
               <Shield className="h-4 w-4" strokeWidth={1.8} />
+              <span
+                aria-hidden="true"
+                title={sseConnected ? 'Real-time SSE đang kết nối' : 'Đang kết nối lại SSE...'}
+                className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-surface ${
+                  sseConnected ? 'bg-[#34D399]' : 'bg-[#FACC15]'
+                }`}
+              />
             </div>
 
             {/* Rounded Search Trigger -> CommandPalette (Ctrl+K) */}
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}
-              className="flex min-h-[36px] min-w-0 flex-1 max-w-[200px] xl:max-w-[250px] 2xl:max-w-[300px] items-center justify-between gap-2 rounded-[10px] border border-line bg-subtle px-3 text-xs text-muted hover:border-strong hover:text-ink"
+              aria-label="Tìm kiếm nhanh (Ctrl+K)"
+              className="hidden sm:flex min-h-[36px] min-w-0 flex-1 max-w-[200px] xl:max-w-[250px] 2xl:max-w-[300px] items-center justify-between gap-2 rounded-[10px] border border-line bg-subtle px-3 text-xs text-muted hover:border-strong hover:text-ink"
             >
               <span className="flex min-w-0 items-center gap-2 truncate">
                 <Search className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate">Tìm sự kiện, camera...</span>
               </span>
-              <kbd className="hidden sm:inline shrink-0 rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] font-medium text-caption">
+              <kbd className="hidden md:inline shrink-0 rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] font-medium text-caption">
                 Ctrl+K
               </kbd>
             </button>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          <div className="flex shrink-0 items-center gap-1 sm:gap-2">
             {/* Mode Popover Selector on < 2xl (<1536px): never clips labels */}
             <div ref={modeMenuRef} className="relative 2xl:hidden">
               <button
@@ -713,7 +726,7 @@ export default function App() {
                 disabled={updatingMode}
                 onClick={() => setModeMenuOpen((o) => !o)}
                 aria-expanded={modeMenuOpen}
-                className="inline-flex min-h-[34px] shrink-0 items-center gap-2 whitespace-nowrap rounded-[10px] border border-line bg-surface px-2.5 py-1.5 text-xs font-semibold text-ink hover:border-strong disabled:opacity-50"
+                className="inline-flex min-h-[40px] sm:min-h-[34px] shrink-0 items-center gap-1.5 sm:gap-2 whitespace-nowrap rounded-[10px] border border-line bg-surface px-2.5 py-1.5 text-xs font-semibold text-ink hover:border-strong disabled:opacity-50"
               >
                 <span
                   className="h-2 w-2 shrink-0 rounded-full"
@@ -724,7 +737,7 @@ export default function App() {
               </button>
 
               {modeMenuOpen && (
-                <div className="animate-fade-slide-up absolute right-0 mt-1.5 w-64 rounded-2xl border border-line bg-surface p-1.5 shadow-elevated z-30 space-y-1">
+                <div className="animate-fade-slide-up fixed inset-x-3 top-[calc(env(safe-area-inset-top)+3.85rem)] sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-1.5 sm:w-64 rounded-2xl border border-line bg-surface p-1.5 shadow-elevated z-30 space-y-1">
                   <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.06em] text-caption">
                     Chế độ giám sát
                   </div>
@@ -746,7 +759,7 @@ export default function App() {
                             setModeMenuOpen(false);
                             if (!active) handleModeChange(opt.id);
                           }}
-                          className="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left"
+                          className="flex min-h-[44px] sm:min-h-[38px] w-full items-center justify-between gap-2 px-2.5 py-2 text-left"
                         >
                           <div className="flex min-w-0 items-center gap-2">
                             <span
@@ -765,7 +778,7 @@ export default function App() {
                           )}
                         </button>
                         {supportsDelay && !active && (
-                          <div className="flex items-center gap-1 px-2.5 pb-2 text-[10px] text-muted">
+                          <div className="flex items-center gap-1.5 px-2.5 pb-2 text-[10px] text-muted">
                             <span>Trễ rời nhà:</span>
                             {[30, 60].map((sec) => (
                               <button
@@ -775,7 +788,7 @@ export default function App() {
                                   setModeMenuOpen(false);
                                   handleModeChange(opt.id, { delaySeconds: sec });
                                 }}
-                                className="rounded border border-line bg-surface px-1.5 py-0.5 font-medium text-ink hover:border-strong"
+                                className="min-h-[28px] sm:min-h-0 rounded border border-line bg-surface px-2 py-0.5 font-medium text-ink hover:border-strong"
                               >
                                 {sec}s
                               </button>
@@ -831,7 +844,7 @@ export default function App() {
               onClick={() => setNotifDrawerOpen(true)}
               aria-label="Mở Trung tâm Thông báo"
               title="Trung tâm Thông báo"
-              className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-line bg-surface text-ink transition-colors hover:border-strong hover:bg-subtle"
+              className="relative flex h-10 w-10 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-[10px] border border-line bg-surface text-ink transition-colors hover:border-strong hover:bg-subtle"
             >
               <Bell className="h-4 w-4" strokeWidth={1.75} />
               {unreadNotifs > 0 && (
@@ -841,9 +854,9 @@ export default function App() {
               )}
             </button>
 
-            {/* Minimal LIVE SSE dot */}
+            {/* Minimal LIVE SSE indicator (desktop/tablet explicit pill; mobile uses brand dot) */}
             <span
-              className="inline-flex min-h-[32px] shrink-0 items-center gap-1.5 rounded-[10px] border border-line bg-surface px-2.5 text-[11px] font-semibold tracking-wide text-ink"
+              className="hidden sm:inline-flex min-h-[32px] shrink-0 items-center gap-1.5 rounded-[10px] border border-line bg-surface px-2.5 text-[11px] font-semibold tracking-wide text-ink"
               title={sseConnected ? 'Real-time SSE đang kết nối' : 'Đang kết nối lại SSE...'}
             >
               <span
@@ -851,7 +864,7 @@ export default function App() {
                   sseConnected ? 'bg-[#34D399]' : 'bg-strong'
                 }`}
               />
-              <span className="hidden sm:inline">{sseConnected ? 'LIVE' : 'OFF'}</span>
+              <span>{sseConnected ? 'LIVE' : 'OFF'}</span>
             </span>
 
             {/* Camera Online Compact Link */}
@@ -908,7 +921,7 @@ export default function App() {
               type="button"
               onClick={toggleQuickTheme}
               aria-label="Đổi giao diện Sáng / Tối"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-line bg-surface text-muted transition-colors hover:border-strong hover:bg-subtle hover:text-ink"
+              className="flex h-10 w-10 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-[10px] border border-line bg-surface text-muted transition-colors hover:border-strong hover:bg-subtle hover:text-ink"
               title={
                 themePref === 'system'
                   ? `Đang theo hệ thống (${darkMode ? 'Tối' : 'Sáng'}) — Bấm để đổi`
@@ -929,7 +942,8 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setAccountMenuOpen((o) => !o)}
-                className="flex min-h-[36px] items-center gap-2 rounded-[10px] border border-line bg-surface px-2 py-1 text-left hover:border-strong"
+                aria-label="Tài khoản & Giao diện"
+                className="flex min-h-[40px] sm:min-h-[36px] items-center gap-2 rounded-[10px] border border-line bg-surface px-2 py-1 text-left hover:border-strong"
               >
                 <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--btn-primary-bg)] text-[11px] font-semibold text-[var(--btn-primary-fg)]">
                   {userInitial}
@@ -941,7 +955,7 @@ export default function App() {
               </button>
 
               {accountMenuOpen && (
-                <div className="animate-fade-slide-up absolute right-0 mt-1.5 w-60 rounded-2xl border border-line bg-surface p-2 shadow-elevated z-30 space-y-2">
+                <div className="animate-fade-slide-up absolute right-0 mt-1.5 w-60 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-line bg-surface p-2 shadow-elevated z-30 space-y-2">
                   <div className="border-b border-line px-2 py-1.5">
                     <div className="truncate text-xs font-semibold text-ink">
                       {authState.user?.username}
@@ -1006,16 +1020,16 @@ export default function App() {
           return (
             <>
               {panicActive && (
-                <div className="no-print animate-fade-slide-up flex flex-wrap items-center justify-between gap-3 border-b border-[#D94E2D] bg-[#FEF2F2] px-4 py-2 text-xs text-[#991B1B] dark:bg-[#D94E2D]/20 dark:text-[#FCA5A5]">
-                  <div className="flex items-center gap-2 font-semibold">
-                    <Siren className="h-4 w-4 shrink-0 text-[#D94E2D]" />
-                    <span>
+                <div className="no-print animate-fade-slide-up flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 border-b border-[#D94E2D] bg-[#FEF2F2] px-3.5 sm:px-4 py-2.5 text-xs text-[#991B1B] dark:bg-[#D94E2D]/20 dark:text-[#FCA5A5]">
+                  <div className="flex items-start sm:items-center gap-2 font-semibold min-w-0">
+                    <Siren className="mt-0.5 sm:mt-0 h-4 w-4 shrink-0 text-[#D94E2D]" />
+                    <span className="break-words">
                       KHẨN CẤP SOS ĐANG BẬT
                       {panicBanner?.triggered_by ? ` (${panicBanner.triggered_by})` : ''}
                       {panicBanner?.note ? ` — ${panicBanner.note}` : ''}
                     </span>
                   </div>
-                  <div className="flex shrink-0 items-center gap-2">
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
                     {(panicBanner?.snapshot_urls || []).slice(0, 3).map((u, i) => (
                       <img
                         key={i}
@@ -1027,7 +1041,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={handleClearPanic}
-                      className="shrink-0 rounded-lg border border-[#D94E2D] bg-[#D94E2D] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90"
+                      className="min-h-[40px] sm:min-h-0 flex-1 sm:flex-none shrink-0 rounded-lg border border-[#D94E2D] bg-[#D94E2D] px-3 py-1.5 text-xs sm:text-[11px] font-semibold text-white hover:opacity-90"
                     >
                       Tắt SOS (Đã an toàn)
                     </button>
@@ -1036,8 +1050,8 @@ export default function App() {
               )}
 
               {status?.pending_house_mode && pendSecs > 0 && (
-                <div className="no-print animate-fade-slide-up flex flex-wrap items-center justify-center gap-3 border-b border-[#FACC15]/50 bg-[#FEFCE8] px-4 py-2 text-xs text-[#854D0E] dark:bg-[#FACC15]/10 dark:text-[#FDE047]">
-                  <svg className="h-5 w-5 -rotate-90" viewBox="0 0 24 24">
+                <div className="no-print animate-fade-slide-up flex flex-wrap items-center justify-center gap-3 border-b border-[#FACC15]/50 bg-[#FEFCE8] px-3.5 sm:px-4 py-2 text-xs text-[#854D0E] dark:bg-[#FACC15]/10 dark:text-[#FDE047]">
+                  <svg className="h-5 w-5 -rotate-90 shrink-0" viewBox="0 0 24 24">
                     <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" strokeOpacity="0.25" strokeWidth="2.5" />
                     <circle
                       cx="12"
@@ -1051,13 +1065,13 @@ export default function App() {
                     />
                   </svg>
                   <span className="tabular-nums font-medium">
-                    Đang đếm ngược <strong>{pendSecs}s</strong> → tự động chuyển{' '}
+                    Đếm ngược <strong>{pendSecs}s</strong> →{' '}
                     <strong>{status.pending_house_mode.toUpperCase()}</strong>
                   </span>
                   <button
                     type="button"
                     onClick={handleCancelPending}
-                    className="rounded-lg border border-current px-2.5 py-0.5 text-[11px] font-semibold hover:opacity-80"
+                    className="min-h-[36px] sm:min-h-0 rounded-lg border border-current px-3 py-1 text-xs sm:text-[11px] font-semibold hover:opacity-80"
                   >
                     Hủy
                   </button>
@@ -1065,7 +1079,7 @@ export default function App() {
               )}
 
               {revMins > 0 && status?.revert_to_mode && (
-                <div className="no-print flex items-center justify-center gap-2 border-b border-line bg-subtle px-4 py-1 text-[11px] text-muted tabular-nums">
+                <div className="no-print flex items-center justify-center gap-2 border-b border-line bg-subtle px-3.5 sm:px-4 py-1 text-[11px] text-muted tabular-nums text-center">
                   <span>
                     Chế độ tạm thời: tự hoàn nguyên về{' '}
                     <strong className="text-ink">{status.revert_to_mode.toUpperCase()}</strong> lúc{' '}
@@ -1077,9 +1091,9 @@ export default function App() {
           );
         })()}
 
-        <main className="w-full min-w-0 flex-1 px-5 py-6 lg:px-7">
+        <main className="w-full min-w-0 flex-1 px-3.5 py-4 sm:px-5 sm:py-6 lg:px-7">
           {activeTab !== 'overview' && (
-            <h1 className="mb-5 text-2xl font-semibold tracking-[-0.02em] text-ink">
+            <h1 className="mb-4 sm:mb-5 text-xl sm:text-2xl font-semibold tracking-[-0.02em] text-ink">
               {NAV_ITEMS.find((n) => n.id === activeTab)?.label}
             </h1>
           )}
@@ -1258,7 +1272,7 @@ export default function App() {
               key={item.id}
               type="button"
               onClick={() => handleNavigate(item.id)}
-              className="flex min-h-[44px] min-w-[56px] flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[10px]"
+              className="flex min-h-[44px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px]"
             >
               <span
                 className={`flex h-6 w-10 items-center justify-center rounded-full transition-colors ${
@@ -1267,8 +1281,8 @@ export default function App() {
               >
                 <Icon className="h-4 w-4" strokeWidth={active ? 2.1 : 1.75} />
               </span>
-              <span className={active ? 'font-semibold text-ink' : 'text-muted'}>
-                {item.label}
+              <span className={`whitespace-nowrap ${active ? 'font-semibold text-ink' : 'text-muted'}`}>
+                {item.mobileLabel || item.label}
               </span>
             </button>
           );
@@ -1276,7 +1290,7 @@ export default function App() {
         <button
           type="button"
           onClick={() => setMobileMenuOpen(true)}
-          className="flex min-h-[44px] min-w-[56px] flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[10px]"
+          className="flex min-h-[44px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px]"
         >
           <span
             className={`flex h-6 w-10 items-center justify-center rounded-full transition-colors ${
@@ -1285,7 +1299,7 @@ export default function App() {
           >
             <LayoutGrid className="h-4 w-4" />
           </span>
-          <span className={secondaryActive ? 'font-semibold text-ink' : 'text-muted'}>
+          <span className={`whitespace-nowrap ${secondaryActive ? 'font-semibold text-ink' : 'text-muted'}`}>
             Thêm
           </span>
         </button>
@@ -1299,6 +1313,18 @@ export default function App() {
           onClose={() => setMobileMenuOpen(false)}
           maxWidth="max-w-md"
         >
+          <button
+            type="button"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              setPaletteOpen(true);
+            }}
+            className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl border border-line bg-subtle px-3.5 text-xs text-muted hover:border-strong hover:text-ink"
+          >
+            <Search className="h-4 w-4 shrink-0" />
+            <span>Tìm nhanh trang, camera, đổi chế độ...</span>
+          </button>
+
           <div className="grid grid-cols-2 gap-2">
             {NAV_ITEMS.filter((i) => !MOBILE_PRIMARY_NAV.some((p) => p.id === i.id)).map((item) => {
               const Icon = item.icon;
@@ -1313,22 +1339,22 @@ export default function App() {
                   }`}
                 >
                   <Icon className="h-4 w-4 shrink-0 text-muted" />
-                  <span>{item.label}</span>
+                  <span className="truncate">{item.label}</span>
                 </button>
               );
             })}
           </div>
 
-          <div className="flex flex-wrap gap-2 border-t border-line pt-3">
+          <div className="grid grid-cols-2 gap-2 border-t border-line pt-3">
             <button
               type="button"
               onClick={() => {
                 setMobileMenuOpen(false);
                 setNotifDrawerOpen(true);
               }}
-              className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-[10px] border border-strong bg-surface px-3 text-xs font-medium text-ink"
+              className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-[10px] border border-strong bg-surface px-3 text-xs font-medium text-ink"
             >
-              <Bell className="h-3.5 w-3.5" />
+              <Bell className="h-4 w-4 shrink-0" />
               <span>Thông báo {unreadNotifs > 0 ? `(${unreadNotifs})` : ''}</span>
             </button>
             <button
@@ -1337,9 +1363,9 @@ export default function App() {
                 setMobileMenuOpen(false);
                 setWallboardOpen(true);
               }}
-              className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-[10px] border border-strong bg-surface px-3 text-xs font-medium text-ink"
+              className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-[10px] border border-strong bg-surface px-3 text-xs font-medium text-ink"
             >
-              <Maximize2 className="h-3.5 w-3.5" />
+              <Maximize2 className="h-4 w-4 shrink-0" />
               <span>Wallboard</span>
             </button>
             {isAdmin && !sudoUntil && (
@@ -1349,10 +1375,10 @@ export default function App() {
                   setMobileMenuOpen(false);
                   requestSudo();
                 }}
-                className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-[10px] border border-strong bg-surface px-3 text-xs font-medium text-ink"
+                className="col-span-2 flex min-h-[44px] items-center justify-center gap-1.5 rounded-[10px] border border-strong bg-surface px-3 text-xs font-medium text-ink"
               >
-                <Lock className="h-3.5 w-3.5" />
-                <span>Mở Sudo</span>
+                <Lock className="h-4 w-4 shrink-0" />
+                <span>Mở khóa Sudo Mode (5 phút)</span>
               </button>
             )}
           </div>
