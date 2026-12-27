@@ -28,9 +28,11 @@ import {
   ChevronDown,
   Briefcase,
   Siren,
+  Bell,
 } from 'lucide-react';
 import { api, setUnauthorizedHandler, setSudoRequiredHandler } from './api/client';
 import { formatTimeVN, parseServerDate, remainingMinutesFromUtc } from './utils/datetime';
+import { playGentleAlertBeep, syncAppBadge } from './utils/webpush';
 import {
   applyThemePreference,
   getStoredThemePreference,
@@ -58,6 +60,7 @@ const TestSimulator = lazy(() => import('./components/TestSimulator'));
 const AdminSystemView = lazy(() => import('./components/AdminSystemView'));
 const RoiEditorModal = lazy(() => import('./components/RoiEditorModal'));
 const WallboardModal = lazy(() => import('./components/WallboardModal'));
+const NotificationDrawer = lazy(() => import('./components/NotificationDrawer'));
 
 const PRIMARY_NAV = [
   { id: 'overview', label: 'Tổng quan', icon: LayoutDashboard },
@@ -72,7 +75,7 @@ const PRIMARY_NAV = [
 
 const SYSTEM_NAV = [{ id: 'system', label: 'Quản trị & Cài đặt', icon: Settings }];
 const NAV_ITEMS = [...PRIMARY_NAV, ...SYSTEM_NAV];
-const MOBILE_PRIMARY_NAV = [PRIMARY_NAV[0], PRIMARY_NAV[1], PRIMARY_NAV[2], PRIMARY_NAV[5]];
+const MOBILE_PRIMARY_NAV = [PRIMARY_NAV[0], PRIMARY_NAV[1], PRIMARY_NAV[6], PRIMARY_NAV[2]];
 
 const MODE_OPTIONS = [
   { id: 'home', label: 'Ở nhà', desc: 'Tắt báo động khu chung', icon: Home, dotColor: '#34D399' },
@@ -107,6 +110,10 @@ export default function App() {
   const [activeTab, setActiveTab] = useState('overview');
   const [timelineCameraFilter, setTimelineCameraFilter] = useState('');
   const [timelineHourFilter, setTimelineHourFilter] = useState(null);
+  const [timelineEventIdFilter, setTimelineEventIdFilter] = useState(null);
+  const [notifDrawerOpen, setNotifDrawerOpen] = useState(false);
+  const [unreadNotifs, setUnreadNotifs] = useState(0);
+  const [notifRefreshToken, setNotifRefreshToken] = useState(0);
   const [todayHourly, setTodayHourly] = useState([]);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarPref);
   const [themePref, setThemePref] = useState(getStoredThemePreference);
@@ -275,6 +282,7 @@ export default function App() {
         api.getAnalytics(1).catch(() => null),
       ]);
       setStatus(sys);
+      setUnreadNotifs(sys?.unread_notifications || 0);
       setCameras(cams);
       setRecentEvents(evs.items || []);
       if (ana?.today_hourly) setTodayHourly(ana.today_hourly);
@@ -282,6 +290,53 @@ export default function App() {
       addToast('error', err.message);
     }
   }, [authState.authenticated, addToast]);
+
+  const applyDeepLink = useCallback((deepLinkStr, eventIdOverride = null) => {
+    try {
+      const url = new URL(deepLinkStr || '/', window.location.origin);
+      const tabParam = url.searchParams.get('tab');
+      const openParam = url.searchParams.get('open');
+      const evParam = eventIdOverride || url.searchParams.get('eventId');
+      if (openParam === 'notifications') {
+        setNotifDrawerOpen(true);
+      }
+      if (tabParam) {
+        const mappedTab = tabParam === 'events' ? 'timeline' : tabParam;
+        if (NAV_ITEMS.some((n) => n.id === mappedTab)) {
+          setActiveTab(mappedTab);
+          if (mappedTab === 'timeline' && evParam) {
+            setTimelineEventIdFilter(Number(evParam));
+          }
+          setNotifDrawerOpen(false);
+        }
+      } else if (evParam) {
+        setActiveTab('timeline');
+        setTimelineEventIdFilter(Number(evParam));
+        setNotifDrawerOpen(false);
+      }
+    } catch {
+      // ignore invalid deep links
+    }
+  }, []);
+
+  useEffect(() => {
+    syncAppBadge(unreadNotifs);
+  }, [unreadNotifs]);
+
+  useEffect(() => {
+    if (!authState.authenticated) return undefined;
+    if (window.location.search) {
+      applyDeepLink(window.location.href);
+    }
+    if (!('serviceWorker' in navigator)) return undefined;
+    const onSwMessage = (ev) => {
+      if (ev.data?.type === 'HG_OPEN_DEEP_LINK') {
+        applyDeepLink(ev.data.deep_link, ev.data.event_id);
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
+  }, [authState.authenticated, applyDeepLink]);
 
   useEffect(() => {
     loadAll();
@@ -308,17 +363,45 @@ export default function App() {
       es = new EventSource('/api/stream/events', { withCredentials: true });
       es.onopen = () => setSseConnected(true);
       es.addEventListener('connected', () => setSseConnected(true));
-      es.addEventListener('new_event', (e) => {
+      es.addEventListener('new_notification', (e) => {
         try {
           const payload = JSON.parse(e.data);
-          const lbl = payload.fall_detected ? 'TÉ NGÃ' : payload.alert_level;
-          addToast(
-            payload.alert_level === 'RED' || payload.fall_detected ? 'error' : 'info',
-            `[${lbl}] ${payload.camera_name}: ${payload.person_count} người`
-          );
+          if (payload.unread_count !== undefined) {
+            setUnreadNotifs(Number(payload.unread_count || 0));
+          }
+          const n = payload.notification;
+          if (n) {
+            playGentleAlertBeep(n.severity);
+            addToast(
+              n.severity === 'red' || n.severity === 'critical' ? 'error' : 'info',
+              `${n.title}${n.body ? ` — ${n.body.slice(0, 72)}` : ''}`,
+              {
+                durationMs: 5500,
+                actionLabel: 'Xem',
+                onAction: () => {
+                  if (n.event_id) applyDeepLink(n.deep_link, n.event_id);
+                  else setNotifDrawerOpen(true);
+                },
+              }
+            );
+          }
+          setNotifRefreshToken((x) => x + 1);
         } catch {
           // ignore
         }
+      });
+      es.addEventListener('notification_badge', (e) => {
+        try {
+          const payload = JSON.parse(e.data);
+          if (payload.unread_count !== undefined) {
+            setUnreadNotifs(Number(payload.unread_count || 0));
+          }
+          setNotifRefreshToken((x) => x + 1);
+        } catch {
+          // ignore
+        }
+      });
+      es.addEventListener('new_event', () => {
         setEventRefreshToken((n) => n + 1);
         loadAll();
       });
@@ -457,6 +540,8 @@ export default function App() {
     else if (tabId !== 'timeline') setTimelineCameraFilter('');
     if (opts.hour !== undefined) setTimelineHourFilter(opts.hour);
     else if (tabId !== 'timeline') setTimelineHourFilter(null);
+    if (opts.eventId !== undefined) setTimelineEventIdFilter(opts.eventId);
+    else if (tabId !== 'timeline') setTimelineEventIdFilter(null);
     setActiveTab(tabId);
     setMobileMenuOpen(false);
   };
@@ -608,7 +693,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}
-              className="flex min-h-[36px] min-w-0 flex-1 max-w-[260px] 2xl:max-w-[300px] items-center justify-between gap-2 rounded-[10px] border border-line bg-subtle px-3 text-xs text-muted hover:border-strong hover:text-ink"
+              className="flex min-h-[36px] min-w-0 flex-1 max-w-[200px] xl:max-w-[250px] 2xl:max-w-[300px] items-center justify-between gap-2 rounded-[10px] border border-line bg-subtle px-3 text-xs text-muted hover:border-strong hover:text-ink"
             >
               <span className="flex min-w-0 items-center gap-2 truncate">
                 <Search className="h-3.5 w-3.5 shrink-0" />
@@ -739,6 +824,22 @@ export default function App() {
             </div>
 
             <HoldSosButton compact onTrigger={() => handleTriggerPanic('Topbar SOS')} className="shrink-0" />
+
+            {/* Notification Center Bell */}
+            <button
+              type="button"
+              onClick={() => setNotifDrawerOpen(true)}
+              aria-label="Mở Trung tâm Thông báo"
+              title="Trung tâm Thông báo"
+              className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-line bg-surface text-ink transition-colors hover:border-strong hover:bg-subtle"
+            >
+              <Bell className="h-4 w-4" strokeWidth={1.75} />
+              {unreadNotifs > 0 && (
+                <span className="absolute -right-1 -top-1 flex min-w-[18px] items-center justify-center rounded-full bg-[#D94E2D] px-1 py-[1px] text-[10px] font-bold leading-tight text-white tabular-nums">
+                  {unreadNotifs > 99 ? '99+' : unreadNotifs}
+                </span>
+              )}
+            </button>
 
             {/* Minimal LIVE SSE dot */}
             <span
@@ -1067,6 +1168,7 @@ export default function App() {
                   refreshToken={eventRefreshToken}
                   initialCameraId={timelineCameraFilter}
                   initialHour={timelineHourFilter}
+                  initialEventId={timelineEventIdFilter}
                   isAdmin={isAdmin}
                   onToast={addToast}
                   onDataMutated={loadAll}
@@ -1076,7 +1178,13 @@ export default function App() {
               {activeTab === 'analytics' && <AnalyticsView />}
 
               {activeTab === 'assistant' && (
-                <AssistantChat cameras={cameras} onModeConfirmed={loadAll} />
+                <AssistantChat
+                  cameras={cameras}
+                  telegramHidden={status?.telegram_ui_hidden ?? true}
+                  onModeConfirmed={loadAll}
+                  onNavigate={handleNavigate}
+                  onToast={addToast}
+                />
               )}
 
               {activeTab === 'cameras' && (
@@ -1116,6 +1224,7 @@ export default function App() {
                 <TestSimulator
                   cameras={cameras}
                   initialCameraId={simulatorCameraId}
+                  telegramHidden={status?.telegram_ui_hidden ?? true}
                   onEventCreated={() => {
                     setEventRefreshToken((n) => n + 1);
                     loadAll();
@@ -1215,6 +1324,17 @@ export default function App() {
               type="button"
               onClick={() => {
                 setMobileMenuOpen(false);
+                setNotifDrawerOpen(true);
+              }}
+              className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-[10px] border border-strong bg-surface px-3 text-xs font-medium text-ink"
+            >
+              <Bell className="h-3.5 w-3.5" />
+              <span>Thông báo {unreadNotifs > 0 ? `(${unreadNotifs})` : ''}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
                 setWallboardOpen(true);
               }}
               className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-[10px] border border-strong bg-surface px-3 text-xs font-medium text-ink"
@@ -1260,6 +1380,16 @@ export default function App() {
             onClearPanic={handleClearPanic}
           />
         )}
+
+        <NotificationDrawer
+          open={notifDrawerOpen}
+          onClose={() => setNotifDrawerOpen(false)}
+          unreadCount={unreadNotifs}
+          onUnreadChange={setUnreadNotifs}
+          onNavigateDeepLink={(deepLink, eventId) => applyDeepLink(deepLink, eventId)}
+          onToast={addToast}
+          refreshToken={notifRefreshToken}
+        />
       </Suspense>
 
       <SudoModal

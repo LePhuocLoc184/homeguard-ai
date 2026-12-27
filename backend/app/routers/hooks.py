@@ -14,6 +14,7 @@ from app.services.auth_service import (
     verify_scoped_api_token,
 )
 from app.services.cache_service import get_hot_cache
+from app.services.notification_service import create_notification
 from app.services.sse_service import get_sse_hub
 from app.services.telegram_bot import get_telegram_service
 
@@ -62,6 +63,16 @@ def webhook_set_house_mode(
     if state.schedule_notify_telegram and old_mode != payload.house_mode.value:
         get_telegram_service().send_text_sync(
             f"📱 [TỰ ĐỘNG HÓA '{token_rec.name}'] Đã chuyển chế độ nhà sang {payload.house_mode.value.upper()}."
+        )
+    if state.schedule_notify_telegram and old_mode != payload.house_mode.value:
+        create_notification(
+            db,
+            category="mode",
+            severity="info",
+            title=f"Đổi chế độ → {payload.house_mode.value.upper()}",
+            body=f"Tự động hóa '{token_rec.name}' đã chuyển nhà từ {old_mode.upper()} sang {payload.house_mode.value.upper()}.",
+            deep_link="/?tab=overview",
+            actions=[],
         )
 
     return {
@@ -147,14 +158,23 @@ def webhook_update_member_presence(
         get_sse_hub().publish_threadsafe(
             "mode_changed", {"house_mode": new_mode, "updated_by": actor}
         )
+        reason_vi = (
+            f"{member.display_name} vừa về nhà"
+            if new_mode == "home"
+            else f"Tất cả {len(members)} thành viên đã rời nhà"
+        )
         if state.schedule_notify_telegram:
-            reason_vi = (
-                f"{member.display_name} vừa về nhà"
-                if new_mode == "home"
-                else f"Tất cả {len(members)} thành viên đã rời nhà"
-            )
             get_telegram_service().send_text_sync(
                 f"🏠 [HIỆN DIỆN GIA ĐÌNH] {reason_vi} → Chế độ tự chuyển sang {new_mode.upper()}."
+            )
+            create_notification(
+                db,
+                category="mode",
+                severity="info",
+                title=f"Hiện diện → {new_mode.upper()}",
+                body=f"{reason_vi}. Chế độ nhà tự chuyển sang {new_mode.upper()}.",
+                deep_link="/?tab=overview",
+                actions=[],
             )
 
     return {

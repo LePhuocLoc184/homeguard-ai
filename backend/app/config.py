@@ -98,10 +98,18 @@ class Settings(BaseSettings):
     face_ambiguity_margin: float = 0.05
     anti_spoof_enabled: bool = True
 
-    # Vision LLM ("Quan gia AI")
+    # Vision LLM ("Quan gia AI" & Phase 8 Smart LLM Cascade)
     vision_llm_provider: str = "mock"  # mock | gemini | openai_compatible
     vision_llm_api_key: str = ""
     vision_llm_model: str = "gemini-2.5-flash"
+    vision_llm_model_deep: str = ""
+    vision_llm_enable_deep_on_red: bool = False
+    vision_llm_gate_mode: str = "ambiguous_only"  # ambiguous_only | high_risk_only | all_alerts | off
+    vision_llm_min_risk_score: int = 50
+    vision_llm_reserve_red_calls: int = 25
+    vision_llm_context_events: int = 3
+    vision_llm_include_crop: bool = True
+    vision_llm_dedup_incident: bool = True
     vision_llm_base_url: str = "https://api.openai.com/v1"
     vision_max_image_side: int = 896
     vision_jpeg_quality: int = 78
@@ -154,9 +162,16 @@ class Settings(BaseSettings):
     ftp_tls_cert: str = ""
     ftp_tls_key: str = ""
 
-    # Telegram Bot
+    # Telegram Bot (Feature flag allows disabling/hiding without deleting code)
+    telegram_enabled: bool = False
+    telegram_ui_hidden: bool = True
     telegram_bot_token: str = ""
     allowed_chat_ids: str = Field(default="")
+
+    # Web Push (VAPID W3C Standard)
+    vapid_public_key: str = ""
+    vapid_private_key: str = ""
+    vapid_subject: str = "mailto:admin@homeguard.local"
 
     @field_validator(
         "storage_dir",
@@ -285,6 +300,16 @@ class Settings(BaseSettings):
     @property
     def sface_model_path(self) -> Path:
         return self.models_dir / "face_recognition_sface_2021dec.onnx"
+
+    @property
+    def pose_model_path(self) -> Path:
+        cand = self.models_dir / "yolo11n-pose.onnx"
+        if cand.is_file():
+            return cand
+        root_cand = PROJECT_ROOT / "yolo11n-pose.onnx"
+        if root_cand.is_file():
+            return root_cand
+        return cand
 
     def ensure_directories(self) -> None:
         (PROJECT_ROOT / "data").mkdir(parents=True, exist_ok=True)

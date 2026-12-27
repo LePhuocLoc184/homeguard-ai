@@ -287,7 +287,7 @@ def reset_persistent_lockout(
     db.commit()
 
 
-# --- Proactive Security Alert via Telegram ---
+# --- Proactive Security Alert (Web Notification Center + Optional Telegram) ---
 
 def notify_security_event(title: str, detail: str) -> None:
     try:
@@ -296,6 +296,22 @@ def notify_security_event(title: str, detail: str) -> None:
         get_telegram_service().send_text_sync(f"🔐 [CẢNH BÁO BẢO MẬT] {title}\n{detail}")
     except Exception as exc:
         logger.debug("Security alert Telegram notify skipped: %s", exc)
+    try:
+        from app.database import db_session
+        from app.services.notification_service import create_notification
+
+        with db_session() as ndb:
+            create_notification(
+                ndb,
+                category="system",
+                severity="red",
+                title=f"🔐 {title[:180]}",
+                body=detail[:500],
+                deep_link="/?tab=system",
+                actions=[],
+            )
+    except Exception as exc:
+        logger.debug("Security alert Web Notification skipped: %s", exc)
 
 
 # --- Hash-Chained Tamper-Evident Audit Logs ---

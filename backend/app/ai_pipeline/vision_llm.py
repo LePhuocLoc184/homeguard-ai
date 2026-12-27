@@ -1,11 +1,11 @@
-"""Phase 3-5: Lightweight Vision LLM client with Multi-Frame Burst stitching & Vehicle Plate Hint."""
+"""Phase 3-8: Scene-Aware Vision LLM with Smart Routing, Subject Crop, Risk Score (0-100) & Text Tool Helper."""
 
 import base64
 import json
 import logging
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.ai_pipeline.interfaces import DetectionBox, PipelineContext, PipelineStage
 from app.config import get_settings
-from app.models import Camera, SystemState
+from app.models import Camera, Event, SystemState
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +29,23 @@ ALLOWED_SUSPICIOUS_FLAGS = {
     "loitering_near_entry",
 }
 
+ALLOWED_BEHAVIOR_TAGS = {
+    "family_activity",
+    "passerby",
+    "loitering",
+    "fall_suspected",
+    "intrusion_forbidden",
+    "package_event",
+    "tamper_alert",
+    "possible_false_positive",
+    "general_alert",
+    "delivery",
+    "suspicious_concealed",
+    "vehicle_arrival",
+    "normal_activity",
+    "unknown",
+}
+
 
 @dataclass
 class VisionEventAnalysis:
@@ -36,6 +53,9 @@ class VisionEventAnalysis:
 
     summary_vi: str
     risk_hint: str = "medium"
+    risk_score: int = 50
+    behavior_tag: str = "unknown"
+    scene_reasoning_vi: str = ""
     suspicious_flags: List[str] = field(default_factory=list)
     fall_detected: bool = False
     fall_confidence: float = 0.0
@@ -45,6 +65,127 @@ class VisionEventAnalysis:
     provider: str = "mock"
     model: str = "mock"
     latency_ms: int = 0
+
+
+def build_scene_context(
+    db: Session,
+    camera: Camera,
+    house_mode: str,
+    now: datetime,
+    crossed_in: int = 0,
+    crossed_out: int = 0,
+    pose_fall_score: Optional[float] = None,
+    pose_label: Optional[str] = None,
+    offline_risk_score: Optional[int] = None,
+    offline_behavior_tag: Optional[str] = None,
+    max_events: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Assemble compact 10-minute camera history + false-positive memory in VN (+07:00) for Scene-Aware LLM."""
+    settings = get_settings()
+    tz = ZoneInfo(settings.timezone)
+    now_utc = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
+    limit_ev = max(0, min(6, int(max_events if max_events is not None else settings.vision_llm_context_events)))
+
+    recent_events_payload: List[Dict[str, Any]] = []
+    if limit_ev > 0:
+        cutoff_10m = now_utc - timedelta(minutes=10)
+        recent_rows = (
+            db.query(Event)
+            .filter(
+                Event.camera_id == camera.id,
+                Event.deleted_at.is_(None),
+                Event.created_at >= cutoff_10m,
+            )
+            .order_by(Event.created_at.desc(), Event.id.desc())
+            .limit(limit_ev)
+            .all()
+        )
+        for r in recent_rows:
+            r_dt = r.created_at if r.created_at.tzinfo else r.created_at.replace(tzinfo=timezone.utc)
+            recent_events_payload.append(
+                {
+                    "time_vn": r_dt.astimezone(tz).strftime("%H:%M:%S"),
+                    "alert_level": r.alert_level,
+                    "person_count": r.person_count,
+                    "behavior_tag": getattr(r, "behavior_tag", None) or "",
+                    "summary": (r.ai_description or r.notes or "")[:110],
+                }
+            )
+
+    fp_rows = (
+        db.query(Event)
+        .filter(
+            Event.camera_id == camera.id,
+            Event.deleted_at.is_(None),
+            Event.is_false_positive.is_(True),
+        )
+        .order_by(Event.created_at.desc(), Event.id.desc())
+        .limit(3)
+        .all()
+    )
+    fp_notes = [
+        (r.ai_description or r.notes or "Báo nhầm tĩnh")[:110]
+        for r in fp_rows
+        if (r.ai_description or r.notes)
+    ]
+
+    ctx: Dict[str, Any] = {
+        "camera_name": camera.name,
+        "camera_group": camera.group_name or "",
+        "location": camera.location or "",
+        "house_mode": house_mode,
+        "local_time_vn": now_utc.astimezone(tz).strftime("%H:%M:%S %d/%m/%Y"),
+        "tripwire": {"crossed_in": int(crossed_in), "crossed_out": int(crossed_out)},
+        "package_state": camera.package_state or "none",
+        "recent_10m_events": recent_events_payload,
+        "known_false_positives": fp_notes,
+    }
+    if pose_fall_score is not None:
+        ctx["pose_fall_score"] = round(float(pose_fall_score), 3)
+    if pose_label:
+        ctx["pose_label"] = pose_label
+    if offline_risk_score is not None:
+        ctx["offline_risk_score"] = int(offline_risk_score)
+    if offline_behavior_tag:
+        ctx["offline_behavior_tag"] = offline_behavior_tag
+    return ctx
+
+
+def extract_subject_crop(
+    image_bgr: np.ndarray,
+    detections: Sequence[DetectionBox],
+    margin: float = 0.15,
+    max_side: int = 512,
+) -> Optional[np.ndarray]:
+    """Crop highest-priority person/vehicle bbox expanded by ~15% margin for fine detail inspection."""
+    if image_bgr is None or image_bgr.size == 0 or not detections:
+        return None
+    persons = [d for d in detections if d.label == "person" and len(d.bbox) == 4]
+    targets = persons if persons else [d for d in detections if len(d.bbox) == 4]
+    if not targets:
+        return None
+
+    best = max(targets, key=lambda d: (d.bbox[2] - d.bbox[0]) * (d.bbox[3] - d.bbox[1]))
+    h, w = image_bgr.shape[:2]
+    x1, y1, x2, y2 = best.bbox
+    bw, bh = x2 - x1, y2 - y1
+    cx1 = max(0, int(round(x1 - margin * bw)))
+    cy1 = max(0, int(round(y1 - margin * bh)))
+    cx2 = min(w, int(round(x2 + margin * bw)))
+    cy2 = min(h, int(round(y2 + margin * bh)))
+    if (cx2 - cx1) < 24 or (cy2 - cy1) < 24:
+        return None
+
+    crop = image_bgr[cy1:cy2, cx1:cx2]
+    ch, cw = crop.shape[:2]
+    if max(ch, cw) > max_side:
+        scale = max_side / float(max(ch, cw))
+        crop = cv2.resize(
+            crop,
+            (max(1, int(round(cw * scale))), max(1, int(round(ch * scale)))),
+            interpolation=cv2.INTER_AREA,
+        )
+    return crop
 
 
 class VisionLLMStage(PipelineStage):
@@ -131,7 +272,10 @@ class VisionLLMService:
             raise ValueError(f"Cannot read image for Vision LLM: {image_path}")
         return self._encode_array_b64(img)
 
-    def _consume_daily_quota(self, db: Session, state: SystemState) -> bool:
+    def _consume_daily_quota(
+        self, db: Session, state: SystemState, is_high_priority: bool = False
+    ) -> bool:
+        """Consume 1 Vision LLM call respecting VISION_LLM_RESERVE_RED_CALLS for RED/fall/vacation/manual."""
         today_str = (
             datetime.now(timezone.utc)
             .astimezone(ZoneInfo(self._settings.timezone))
@@ -141,11 +285,17 @@ class VisionLLMService:
             state.vision_daily_date = today_str
             state.vision_daily_calls = 0
 
-        if state.vision_daily_calls >= self._settings.vision_llm_max_daily_calls:
+        max_calls = max(0, int(self._settings.vision_llm_max_daily_calls))
+        reserve = min(max_calls // 2, max(0, int(self._settings.vision_llm_reserve_red_calls)))
+        effective_cap = max_calls if is_high_priority else max(0, max_calls - reserve)
+
+        if state.vision_daily_calls >= effective_cap:
             logger.warning(
-                "Vision LLM daily quota reached (%d/%d). Skipping call.",
+                "Vision LLM quota guard (%d/%d, high_prio=%s, reserved=%d). Skipping call.",
                 state.vision_daily_calls,
-                self._settings.vision_llm_max_daily_calls,
+                max_calls,
+                is_high_priority,
+                reserve,
             )
             return False
 
@@ -153,14 +303,100 @@ class VisionLLMService:
         db.add(state)
         return True
 
+    def evaluate_cascade_gate(
+        self,
+        *,
+        state: Optional[SystemState],
+        alert_level: str,
+        offline_risk_score: int,
+        is_ambiguous: bool,
+        transient_single_frame: bool = False,
+        pose_fall_score: Optional[float] = None,
+        pose_fall_confirmed: bool = False,
+        fall_enabled: bool = False,
+        has_vehicle_plate_req: bool = False,
+        package_event: bool = False,
+    ) -> Tuple[bool, str]:
+        """Tier-2 Smart LLM Cascade Router: decide whether Tier-1 offline vision needs LLM verification."""
+        provider = (
+            (state.vision_provider if state and state.vision_provider else "")
+            or self._settings.vision_llm_provider
+        ).strip().lower()
+        gate_mode = (self._settings.vision_llm_gate_mode or "ambiguous_only").strip().lower()
+
+        if gate_mode == "off" or provider == "off":
+            return False, "skipped_gate_off"
+        if transient_single_frame:
+            return False, "skipped_offline_ai"
+
+        ambiguous_pose = bool(
+            fall_enabled and pose_fall_score is not None and 0.45 <= pose_fall_score < 0.78
+        )
+        if alert_level == "GREEN" and not ambiguous_pose:
+            return False, "skipped_offline_ai"
+
+        # Multi-frame high-confidence offline pose fall is already verified without spending LLM tokens
+        if pose_fall_confirmed and gate_mode != "all_alerts":
+            return False, "skipped_offline_ai"
+
+        if provider == "mock":
+            # In mock mode, still run mock simulation only on non-trivial alerts if gate approves, else skip
+            pass
+
+        special_trigger = bool(ambiguous_pose or has_vehicle_plate_req or package_event)
+        min_risk = max(0, int(self._settings.vision_llm_min_risk_score))
+        if offline_risk_score < min_risk and not special_trigger:
+            return False, "skipped_offline_ai"
+
+        if gate_mode == "high_risk_only":
+            if offline_risk_score >= 70 or ambiguous_pose:
+                return True, "called_ambiguous"
+            return False, "skipped_offline_ai"
+
+        if gate_mode == "ambiguous_only":
+            if is_ambiguous or special_trigger or offline_risk_score >= 75:
+                return True, "called_ambiguous"
+            return False, "skipped_offline_ai"
+
+        # all_alerts
+        if alert_level in {"YELLOW", "RED"} or special_trigger:
+            return True, "called_ambiguous"
+        return False, "skipped_offline_ai"
+
+    def select_vision_model(
+        self,
+        state: Optional[SystemState],
+        alert_level: str = "RED",
+        fall_enabled: bool = False,
+        pose_fall_score: Optional[float] = None,
+        risk_score: int = 50,
+        force_deep: bool = False,
+    ) -> str:
+        """Smart Routing: upgrade to VISION_LLM_MODEL_DEEP on manual deep check or RED risk>=80."""
+        base_model = (
+            (state.vision_model if state and state.vision_model else "")
+            or self._settings.vision_llm_model
+        ).strip()
+        deep_model = self._settings.vision_llm_model_deep.strip()
+        if not deep_model:
+            return base_model
+        if force_deep or (alert_level == "RED" and risk_score >= 80):
+            return deep_model
+        if self._settings.vision_llm_enable_deep_on_red and (
+            alert_level == "RED" or (fall_enabled and (pose_fall_score or 0.0) >= 0.45)
+        ):
+            return deep_model
+        return base_model
+
     def _call_provider(
         self,
         api_key: str,
         provider: str,
         model: str,
         prompt: str,
-        img_b64: str,
+        img_b64: Optional[str] = None,
         json_mode: bool = True,
+        extra_img_b64: Optional[str] = None,
     ) -> str:
         if not api_key:
             raise RuntimeError("VISION_LLM_API_KEY is not configured")
@@ -172,15 +408,14 @@ class VisionLLMService:
                 f"https://generativelanguage.googleapis.com/v1beta/models/"
                 f"{model}:generateContent"
             )
+            req_parts: List[Dict[str, Any]] = [{"text": prompt}]
+            if img_b64:
+                req_parts.append({"inline_data": {"mime_type": "image/jpeg", "data": img_b64}})
+            if extra_img_b64:
+                req_parts.append({"inline_data": {"mime_type": "image/jpeg", "data": extra_img_b64}})
+
             body: Dict[str, Any] = {
-                "contents": [
-                    {
-                        "parts": [
-                            {"text": prompt},
-                            {"inline_data": {"mime_type": "image/jpeg", "data": img_b64}},
-                        ]
-                    }
-                ],
+                "contents": [{"parts": req_parts}],
                 "generationConfig": {"temperature": 0.2},
             }
             if json_mode:
@@ -209,22 +444,30 @@ class VisionLLMService:
                 base_url, allow_local_http=self._settings.allow_local_llm_http
             )
             url = f"{base_url}/chat/completions"
+            if img_b64:
+                content_blocks: List[Dict[str, Any]] = [
+                    {"type": "text", "text": prompt},
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"},
+                    },
+                ]
+                if extra_img_b64:
+                    content_blocks.append(
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": f"data:image/jpeg;base64,{extra_img_b64}"},
+                        }
+                    )
+                msg_content: Any = content_blocks
+            else:
+                msg_content = prompt
+
             body = {
                 "model": model,
                 "temperature": 0.2,
-                "max_tokens": 420,
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": prompt},
-                            {
-                                "type": "image_url",
-                                "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"},
-                            },
-                        ],
-                    }
-                ],
+                "max_tokens": 520,
+                "messages": [{"role": "user", "content": msg_content}],
             }
             if json_mode:
                 body["response_format"] = {"type": "json_object"}
@@ -238,6 +481,28 @@ class VisionLLMService:
                     },
                     json=body,
                 )
+                # Automatic single-image fallback if local VLM server rejects 2 image blocks
+                if resp.status_code >= 400 and img_b64 and extra_img_b64:
+                    body["messages"] = [
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": prompt},
+                                {
+                                    "type": "image_url",
+                                    "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"},
+                                },
+                            ],
+                        }
+                    ]
+                    resp = client.post(
+                        url,
+                        headers={
+                            "Authorization": f"Bearer {api_key}",
+                            "Content-Type": "application/json",
+                        },
+                        json=body,
+                    )
             if resp.status_code >= 400:
                 raise RuntimeError(f"OpenAI-compatible HTTP {resp.status_code}")
             data = resp.json()
@@ -247,6 +512,32 @@ class VisionLLMService:
             return (choices[0].get("message", {}).get("content") or "").strip()
 
         raise ValueError(f"Unsupported VISION_LLM_PROVIDER: {provider}")
+
+    def call_text_llm(
+        self,
+        db: Session,
+        state: SystemState,
+        prompt: str,
+        json_mode: bool = True,
+    ) -> Optional[str]:
+        """Quota-guarded text-only LLM call used by Quản gia AI Hybrid Tool-Calling."""
+        provider = (state.vision_provider or self._settings.vision_llm_provider).strip().lower()
+        if provider == "mock":
+            return None
+        api_key = self._resolve_api_key(state)
+        if not api_key:
+            return None
+        if not self._consume_daily_quota(db, state):
+            return None
+        model = (state.vision_model or self._settings.vision_llm_model).strip()
+        return self._call_provider(
+            api_key=api_key,
+            provider=provider,
+            model=model,
+            prompt=prompt,
+            img_b64=None,
+            json_mode=json_mode,
+        )
 
     @staticmethod
     def _strip_json_fences(raw_text: str) -> str:
@@ -280,7 +571,10 @@ class VisionLLMService:
         cleaned = self._strip_json_fences(raw_text)
         try:
             obj = json.loads(cleaned)
-            summary = str(obj.get("summary_vi") or "").strip() or "Phát hiện hoạt động trong khung hình."
+            summary = (
+                str(obj.get("ai_description") or obj.get("summary_vi") or "").strip()
+                or "Phát hiện hoạt động trong khung hình."
+            )
             risk = str(obj.get("risk_hint") or "medium").lower()
             if risk not in {"low", "medium", "high"}:
                 risk = "medium"
@@ -293,8 +587,28 @@ class VisionLLMService:
                     if f_str in ALLOWED_SUSPICIOUS_FLAGS and f_str not in flags:
                         flags.append(f_str)
 
-            if house_mode in {"away", "night"} and "face_concealed" in flags:
+            if house_mode in {"away", "night", "vacation"} and "face_concealed" in flags:
                 risk = "high"
+
+            default_score_map = {"low": 20, "medium": 55, "high": 85}
+            try:
+                raw_rs = obj.get("risk_score_refined")
+                if raw_rs is None:
+                    raw_rs = obj.get("risk_score")
+                risk_score = (
+                    int(round(float(raw_rs)))
+                    if raw_rs is not None
+                    else default_score_map[risk]
+                )
+            except (TypeError, ValueError):
+                risk_score = default_score_map[risk]
+            risk_score = max(0, min(100, risk_score))
+            if house_mode in {"away", "night", "vacation"} and "face_concealed" in flags:
+                risk_score = max(risk_score, 85)
+
+            raw_btag = str(obj.get("behavior_tag") or "").strip().lower()
+            behavior_tag = raw_btag if raw_btag in ALLOWED_BEHAVIOR_TAGS else "unknown"
+            scene_reasoning = str(obj.get("scene_reasoning_vi") or "").strip()[:280]
 
             fall_det = bool(obj.get("fall_detected", False)) if fall_enabled else False
             try:
@@ -303,6 +617,11 @@ class VisionLLMService:
                 fall_conf = 0.0
             fall_conf = max(0.0, min(1.0, fall_conf))
             fall_reason = obj.get("fall_reason_vi")
+            if fall_det and fall_conf >= 0.75:
+                risk = "high"
+                risk_score = max(risk_score, 90)
+                if behavior_tag == "unknown":
+                    behavior_tag = "fall_suspected"
 
             veh_info = obj.get("vehicle_info_vi")
             plate = obj.get("plate_hint")
@@ -312,6 +631,9 @@ class VisionLLMService:
             return VisionEventAnalysis(
                 summary_vi=summary,
                 risk_hint=risk,
+                risk_score=risk_score,
+                behavior_tag=behavior_tag,
+                scene_reasoning_vi=scene_reasoning,
                 suspicious_flags=flags,
                 fall_detected=fall_det,
                 fall_confidence=fall_conf if fall_det else 0.0,
@@ -326,6 +648,8 @@ class VisionLLMService:
             return VisionEventAnalysis(
                 summary_vi=cleaned[:300] or "Đã phân tích ảnh nhưng không đọc được JSON.",
                 risk_hint="medium",
+                risk_score=50,
+                behavior_tag="unknown",
                 provider=provider,
                 model=model,
                 latency_ms=latency_ms,
@@ -339,12 +663,30 @@ class VisionLLMService:
         fall_enabled: bool,
         is_multiframe: bool = False,
         include_vehicle_hint: bool = False,
+        scene_context: Optional[Dict[str, Any]] = None,
+        has_crop: bool = False,
+        pose_fall_score: Optional[float] = None,
     ) -> str:
         multi_note = (
-            "Ảnh gồm KHUNG 1 và KHUNG 2 liên tiếp nhau: hãy so sánh tư thế & vị trí giữa 2 khung để "
+            "Ảnh 1 gồm KHUNG 1 và KHUNG 2 liên tiếp nhau: hãy so sánh tư thế & vị trí giữa 2 khung để "
             "phân biệt người đang đi/cúi nhặt đồ với té ngã thật sự hoặc lảng vảng sát cửa.\n"
             if is_multiframe
             else ""
+        )
+        crop_note = (
+            "Đính kèm thêm Ảnh 2 là ảnh phóng to (crop ~15% lề) vùng đối tượng chính để bạn quan sát rõ mặt/khẩu trang/vật cầm tay/tư thế.\n"
+            if has_crop
+            else ""
+        )
+        pose_note = (
+            f"Tín hiệu Pose Offline: pose_fall_score={pose_fall_score:.2f} (ưu tiên xác minh kỹ xem người có đang ngã/nằm sàn không).\n"
+            if (fall_enabled and pose_fall_score is not None)
+            else ""
+        )
+        ctx_note = (
+            f"Ngữ cảnh lịch sử 10 phút & báo nhầm camera: {json.dumps(scene_context, ensure_ascii=False)}\n"
+            if scene_context
+            else f"Ngữ cảnh: Camera='{camera_name}', chế độ='{house_mode}', YOLO đếm được {person_count} người.\n"
         )
         fall_instruction = (
             "Kiểm tra kỹ tư thế té ngã (F10): nếu thấy rõ người đang nằm ngã, ngã quỵ, nằm sấp hoặc "
@@ -360,16 +702,22 @@ class VisionLLMService:
             else "Đặt vehicle_info_vi=null, plate_hint=null."
         )
         return (
-            "Bạn là trợ lý an ninh gia đình HomeGuard AI. Hãy quan sát ảnh camera và trả về DUY NHẤT "
+            "Bạn là trợ lý an ninh gia đình HomeGuard AI. Hãy quan sát ảnh camera kèm ngữ cảnh và trả về DUY NHẤT "
             "một JSON hợp lệ. Chỉ mô tả sự thật nhìn thấy, không bịa đặt danh tính.\n"
-            f"Ngữ cảnh: Camera='{camera_name}', chế độ='{house_mode}', YOLO đếm được {person_count} người.\n"
-            f"{multi_note}"
+            f"{ctx_note}"
+            f"{multi_note}{crop_note}{pose_note}"
             "Cờ `suspicious_flags` (chỉ chọn nếu thấy rõ): "
             "\"face_concealed\", \"dark_full_coverage\", \"carrying_object\", \"loitering_near_entry\".\n"
+            "Nhãn `behavior_tag` (chọn 1): \"family_activity\", \"passerby\", \"loitering\", \"fall_suspected\", "
+            "\"intrusion_forbidden\", \"package_event\", \"tamper_alert\", \"possible_false_positive\", \"general_alert\".\n"
+            "Chấm `risk_score_refined` số nguyên 0..100 tinh chỉnh từ `offline_risk_score`.\n"
             f"{fall_instruction}\n{veh_instruction}\n"
-            "Schema JSON:\n"
+            "Schema JSON gọn:\n"
             '{"summary_vi": "1-2 câu tiếng Việt súc tích", '
             '"risk_hint": "low|medium|high", '
+            '"risk_score_refined": 50, '
+            '"behavior_tag": "general_alert", '
+            '"scene_reasoning_vi": "Tối đa 2 câu giải thích ngắn", '
             '"suspicious_flags": [], '
             '"fall_detected": false, '
             '"fall_confidence": 0.0, '
@@ -390,12 +738,29 @@ class VisionLLMService:
         extra_frame_paths: Optional[Sequence[Path]] = None,
         has_vehicle: bool = False,
         bypass_cooldown: bool = False,
+        alert_level: str = "RED",
+        detections: Optional[Sequence[DetectionBox]] = None,
+        crossed_in: int = 0,
+        crossed_out: int = 0,
+        pose_fall_score: Optional[float] = None,
+        pose_label: Optional[str] = None,
+        offline_risk_score: Optional[int] = None,
+        offline_behavior_tag: Optional[str] = None,
+        is_high_priority: bool = False,
+        force_manual: bool = False,
     ) -> Optional[VisionEventAnalysis]:
         provider = (state.vision_provider or self._settings.vision_llm_provider).strip().lower()
-        model = (state.vision_model or self._settings.vision_llm_model).strip()
+        model = self.select_vision_model(
+            state,
+            alert_level=alert_level,
+            fall_enabled=bool(camera.fall_detection_enabled),
+            pose_fall_score=pose_fall_score,
+            risk_score=offline_risk_score if offline_risk_score is not None else 50,
+            force_deep=force_manual,
+        )
         api_key = self._resolve_api_key(state)
 
-        if not bypass_cooldown and camera.last_vision_call_at is not None:
+        if not force_manual and not bypass_cooldown and camera.last_vision_call_at is not None:
             last_call = camera.last_vision_call_at
             if last_call.tzinfo is None:
                 last_call = last_call.replace(tzinfo=timezone.utc)
@@ -409,17 +774,49 @@ class VisionLLMService:
             )
             return None
 
-        if not self._consume_daily_quota(db, state):
+        high_prio = bool(
+            force_manual
+            or is_high_priority
+            or alert_level == "RED"
+            or house_mode == "vacation"
+            or (camera.fall_detection_enabled and (pose_fall_score or 0.0) >= 0.45)
+        )
+        if not self._consume_daily_quota(db, state, is_high_priority=high_prio):
             return None
 
         is_multiframe = bool(extra_frame_paths and len(extra_frame_paths) >= 2)
         include_veh = bool(has_vehicle and state.vehicle_plate_hint_enabled)
+        scene_ctx = build_scene_context(
+            db=db,
+            camera=camera,
+            house_mode=house_mode,
+            now=now,
+            crossed_in=crossed_in,
+            crossed_out=crossed_out,
+            pose_fall_score=pose_fall_score,
+            pose_label=pose_label,
+            offline_risk_score=offline_risk_score,
+            offline_behavior_tag=offline_behavior_tag,
+        )
 
         start_ts = time.perf_counter()
         if provider == "mock":
             mf_tag = " (Multi-Frame Burst)" if is_multiframe else ""
             veh_info = "Phát hiện phương tiện trong khung hình." if include_veh else None
             plate = "59A-123.45 (AI gợi ý, cần đối chiếu ảnh gốc)" if include_veh else None
+            pose_fall_hit = bool(
+                camera.fall_detection_enabled and (pose_fall_score or 0.0) >= 0.78
+            )
+            mock_risk = (
+                92
+                if pose_fall_hit
+                else (78 if house_mode in {"away", "night", "vacation"} and alert_level == "RED" else 45)
+            )
+            mock_btag = (
+                "fall_suspected"
+                if pose_fall_hit
+                else ("delivery" if camera.package_state == "present" else "normal_activity")
+            )
             latency_ms = int((time.perf_counter() - start_ts) * 1000)
             camera.last_vision_call_at = now
             return VisionEventAnalysis(
@@ -427,7 +824,13 @@ class VisionLLMService:
                     f"[MOCK{mf_tag}] Ghi nhận {person_count} người tại '{camera.name}' "
                     f"trong chế độ {house_mode}."
                 ),
-                risk_hint="high" if house_mode == "away" else "medium",
+                risk_hint="high" if mock_risk >= 70 else "medium",
+                risk_score=mock_risk,
+                behavior_tag=mock_btag,
+                scene_reasoning_vi=f"Chế độ {house_mode}, lịch sử 10 phút có {len(scene_ctx['recent_10m_events'])} sự kiện.",
+                fall_detected=pose_fall_hit,
+                fall_confidence=float(pose_fall_score or 0.82) if pose_fall_hit else 0.0,
+                fall_reason_vi="Phát hiện nghi té ngã từ khung xương Pose Offline" if pose_fall_hit else None,
                 vehicle_info_vi=veh_info,
                 plate_hint=plate,
                 provider="mock",
@@ -436,6 +839,7 @@ class VisionLLMService:
             )
 
         try:
+            raw_bgr = cv2.imread(str(image_path))
             if is_multiframe and extra_frame_paths:
                 stitched = stitch_burst_frames(extra_frame_paths)
                 img_b64 = (
@@ -444,7 +848,22 @@ class VisionLLMService:
                     else self._compress_image_b64(image_path)
                 )
             else:
-                img_b64 = self._compress_image_b64(image_path)
+                img_b64 = (
+                    self._encode_array_b64(raw_bgr)
+                    if raw_bgr is not None and raw_bgr.size > 0
+                    else self._compress_image_b64(image_path)
+                )
+
+            crop_b64: Optional[str] = None
+            if (
+                self._settings.vision_llm_include_crop
+                and raw_bgr is not None
+                and raw_bgr.size > 0
+                and detections
+            ):
+                crop_img = extract_subject_crop(raw_bgr, detections, margin=0.15, max_side=512)
+                if crop_img is not None:
+                    crop_b64 = self._encode_array_b64(crop_img)
 
             prompt = self._build_event_prompt(
                 camera_name=camera.name,
@@ -453,6 +872,9 @@ class VisionLLMService:
                 fall_enabled=camera.fall_detection_enabled,
                 is_multiframe=is_multiframe,
                 include_vehicle_hint=include_veh,
+                scene_context=scene_ctx,
+                has_crop=bool(crop_b64),
+                pose_fall_score=pose_fall_score,
             )
             raw_text = self._call_provider(
                 api_key=api_key,
@@ -461,6 +883,7 @@ class VisionLLMService:
                 prompt=prompt,
                 img_b64=img_b64,
                 json_mode=True,
+                extra_img_b64=crop_b64,
             )
             latency_ms = int((time.perf_counter() - start_ts) * 1000)
             camera.last_vision_call_at = now

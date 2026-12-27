@@ -104,6 +104,7 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
   const [showHeatmap, setShowHeatmap] = useState(false);
   const [heatmapData, setHeatmapData] = useState(null);
   const [heatmapLoading, setHeatmapLoading] = useState(false);
+  const [suggestedIgnoreZones, setSuggestedIgnoreZones] = useState([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -125,6 +126,21 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
     stopWebcam();
     if (uploadBlobRef.current) URL.revokeObjectURL(uploadBlobRef.current);
   }, [stopWebcam]);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getSuggestedIgnoreZones(camera.id, 14)
+      .then((res) => {
+        if (active && Array.isArray(res?.zones)) {
+          setSuggestedIgnoreZones(res.zones);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [camera.id]);
 
   const startWebcam = async () => {
     setError('');
@@ -659,6 +675,42 @@ export default function RoiEditorModal({ camera, onClose, onSaved }) {
               </div>
 
               {/* Saved zones list */}
+              {suggestedIgnoreZones.length > 0 && (
+                <div className="space-y-1.5 rounded-xl border border-[#FACC15]/60 bg-[#FEFCE8] p-2.5 text-xs text-[#854D0E] dark:bg-[#FACC15]/10 dark:text-[#FDE047]">
+                  <div className="font-semibold">
+                    Gợi ý vùng Ignore từ báo nhầm 14 ngày ({suggestedIgnoreZones.length})
+                  </div>
+                  {suggestedIgnoreZones.map((sz, sIdx) => (
+                    <div
+                      key={sIdx}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-line bg-surface px-2 py-1 text-[11px] text-ink"
+                    >
+                      <span className="truncate">{sz.name}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPolygons((prev) => [
+                            ...prev,
+                            {
+                              name: sz.name,
+                              zone_type: 'ignore',
+                              points: sz.points,
+                              active_modes: sz.active_modes || ['home', 'away', 'night'],
+                              package_watch: false,
+                              tripwire_direction: 'in',
+                            },
+                          ]);
+                          setSuggestedIgnoreZones((prev) => prev.filter((_, i) => i !== sIdx));
+                        }}
+                        className="shrink-0 rounded-md border border-strong bg-subtle px-2 py-0.5 font-semibold text-ink hover:bg-elevated"
+                      >
+                        + Duyệt thêm
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-semibold text-ink">

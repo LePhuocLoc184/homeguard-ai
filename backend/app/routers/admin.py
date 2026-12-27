@@ -19,6 +19,7 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import List, Optional
+from zoneinfo import ZoneInfo
 
 from urllib.parse import urlparse
 from fastapi import (
@@ -38,6 +39,7 @@ from sqlalchemy.orm import Session
 
 from app.ai_pipeline import get_ai_pipeline
 from app.ai_pipeline.face_recognizer import get_face_engine
+from app.ai_pipeline.pose_estimator import get_pose_estimator
 from app.config import PROJECT_ROOT, get_settings
 from app.database import engine, get_avg_query_latency_ms, get_db
 from app.models import ApiToken, AuditLog, Camera, Event, KnownFace, SystemState, User
@@ -265,8 +267,20 @@ def get_system_health(
         and abs(c.clock_drift_seconds) > settings.clock_drift_warn_seconds
     ]
     total_skipped_static = sum(int(getattr(c, "skipped_static_frames", 0) or 0) for c in all_cams)
+    total_skipped_illum = sum(int(getattr(c, "skipped_illumination_frames", 0) or 0) for c in all_cams)
     total_dropped_rl = sum(int(getattr(c, "dropped_rate_limit_count", 0) or 0) for c in all_cams)
     lat_stats = get_hot_cache().get_ai_latency_stats()
+
+    today_vn = (
+        datetime.now(timezone.utc)
+        .astimezone(ZoneInfo(settings.timezone))
+        .strftime("%Y-%m-%d")
+    )
+    llm_daily_used = (
+        int(state.vision_daily_calls or 0)
+        if (state and state.vision_daily_date == today_vn)
+        else 0
+    )
 
     free_pct = round((disk.free / disk.total) * 100, 1) if disk.total else 100.0
     return {
@@ -285,10 +299,22 @@ def get_system_health(
         "ai_latency_p95_ms": lat_stats["p95"],
         "ai_latency_samples": lat_stats["count"],
         "total_skipped_static_frames": total_skipped_static,
+        "skipped_illumination_frames": total_skipped_illum,
         "total_dropped_rate_limit": total_dropped_rl,
         "yolo_model": get_ai_pipeline().active_yolo_model or configured_variant,
         "yolo_configured_variant": configured_variant,
         "face_models_ready": get_face_engine().is_ready,
+        "pose_model": get_pose_estimator().status_code,
+        "pose_model_ready": get_pose_estimator().is_ready,
+        "pose_model_status": get_pose_estimator().status_label,
+        "llm_gate_mode": settings.vision_llm_gate_mode,
+        "llm_daily_used": llm_daily_used,
+        "llm_daily_max": settings.vision_llm_max_daily_calls,
+        "llm_reserve_red_calls": settings.vision_llm_reserve_red_calls,
+        "llm_skipped_by_offline_ai": int(getattr(state, "llm_skipped_by_offline_ai", 0) or 0) if state else 0,
+        "llm_skipped_by_dedup": int(getattr(state, "llm_skipped_by_dedup", 0) or 0) if state else 0,
+        "llm_called_ambiguous": int(getattr(state, "llm_called_ambiguous", 0) or 0) if state else 0,
+        "llm_called_manual": int(getattr(state, "llm_called_manual", 0) or 0) if state else 0,
         "encryption_ready": is_encryption_ready(),
         "ftps_enabled": settings.ftps_configured,
         "quality_7d": q_7d,
@@ -844,11 +870,34 @@ def test_multichannel_escalation(
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> dict:
-    """Send a test escalation notification across Telegram, Webhook, and SMTP."""
+    """Send a test notification across Notification Center, Web Push, Webhook, SMTP, and (if enabled) Telegram."""
+    from app.services.notification_service import create_notification, dispatch_web_push_sync, get_unread_count
+
     state = db.query(SystemState).filter(SystemState.id == 1).first()
     res = dispatch_multichannel_escalation(
         state=state,
-        subject="[HomeGuard AI] Kiểm tra kênh leo thang khẩn cấp",
-        message=f"🔔 [TEST ESCALATION] Tin nhắn thử nghiệm kênh leo thang từ Admin '{admin.username}'.",
+        subject="[HomeGuard AI] Kiểm tra kênh cảnh báo khẩn cấp",
+        message=f"🔔 [TEST] Tin nhắn thử nghiệm kênh cảnh báo từ Admin '{admin.username}'.",
     )
+    notif = create_notification(
+        db,
+        category="system",
+        severity="info",
+        title="Kiểm tra kênh cảnh báo",
+        body=f"Admin '{admin.username}' vừa chạy bài kiểm tra kênh cảnh báo hệ thống.",
+        deep_link="/?open=notifications",
+        actions=[],
+        send_push=False,
+    )
+    delivered = dispatch_web_push_sync(
+        notification_id=notif.id,
+        title=notif.title,
+        body=notif.body,
+        category="system",
+        severity="info",
+        deep_link=notif.deep_link,
+        unread_count=get_unread_count(db),
+    )
+    res["web_push"] = delivered > 0
+    res["delivered_devices"] = delivered
     return {"status": "sent", "channels": res}

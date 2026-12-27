@@ -79,3 +79,30 @@ def validate_outbound_url(url: str, allow_local_http: bool = False) -> str:
         pass
 
     return cleaned
+
+
+ALLOWED_PUSH_HOST_SUFFIXES = (
+    ".push.apple.com",
+    "push.apple.com",
+    "fcm.googleapis.com",
+    "android.googleapis.com",
+    ".notify.windows.com",
+    "updates.push.services.mozilla.com",
+)
+
+
+def validate_push_endpoint(url: str) -> str:
+    """Validate W3C Web Push subscription endpoint (HTTPS + known push provider + SSRF guard)."""
+    cleaned = validate_outbound_url(url, allow_local_http=False)
+    if not cleaned:
+        raise ValueError("Push endpoint không được để trống.")
+    parsed = urlparse(cleaned)
+    host = (parsed.hostname or "").strip().lower()
+    if any(
+        host == suffix or (suffix.startswith(".") and host.endswith(suffix))
+        for suffix in ALLOWED_PUSH_HOST_SUFFIXES
+    ):
+        return cleaned
+    raise ValueError(
+        f"Push endpoint '{host}' không thuộc nhà cung cấp Push chuẩn (Apple/FCM/Mozilla/Windows)."
+    )

@@ -60,6 +60,7 @@ class AuthStatusResponse(BaseModel):
     sudo_active: bool = False
     sudo_until: Optional[datetime] = None
     csrf_token: Optional[str] = None
+    telegram_ui_hidden: bool = True
     user: Optional[UserResponse] = None
 
 
@@ -278,6 +279,10 @@ class SystemStatusResponse(BaseModel):
     active_cameras: int
     offline_cameras: int
     telegram_configured: bool
+    telegram_enabled: bool = False
+    telegram_ui_hidden: bool = True
+    vapid_configured: bool = False
+    unread_notifications: int = 0
     ftp_enabled: bool
     ftp_port: int
     ftps_enabled: bool = False
@@ -411,6 +416,7 @@ class CameraResponse(CameraBase):
     tamper_baseline_sharpness: Optional[float] = None
     has_reference_frame: bool = False
     skipped_static_frames: int = 0
+    skipped_illumination_frames: int = 0
     dropped_rate_limit_count: int = 0
     package_state: str = "none"
     package_since_at: Optional[datetime] = None
@@ -447,6 +453,7 @@ class CameraDiagnosticsResponse(BaseModel):
     rejected_corrupt_count: int = 0
     rejected_bad_token_count: int = 0
     skipped_static_frames: int = 0
+    skipped_illumination_frames: int = 0
     dropped_rate_limit_count: int = 0
     tamper_baseline_sharpness: Optional[float] = None
     has_reference_frame: bool = False
@@ -514,6 +521,20 @@ class EventResponse(BaseModel):
     incident_id: Optional[str] = None
     escalated_at: Optional[datetime] = None
     suggested_ignore_zone: Optional[Dict[str, Any]] = None
+    risk_score: Optional[int] = None
+    behavior_tag: Optional[str] = None
+    scene_reasoning_vi: Optional[str] = None
+    pose_fall_score: Optional[float] = None
+    pose_label: Optional[str] = None
+    reid_match_score: Optional[float] = None
+    reid_matched_camera: Optional[str] = None
+    reid_match_camera: Optional[str] = None
+    suggested_face_id: Optional[int] = None
+    suggested_face_name: Optional[str] = None
+    suggested_face_score: Optional[float] = None
+    spoof_risk_score: Optional[float] = None
+    transient_single_frame: bool = False
+    llm_gate_decision: Optional[str] = None
     deleted_at: Optional[datetime] = None
     source: str
     notes: str
@@ -539,6 +560,11 @@ class IncidentStepResponse(BaseModel):
     annotated_image_url: str
     ai_description: str = ""
     notes: str = ""
+    risk_score: Optional[int] = None
+    behavior_tag: Optional[str] = None
+    reid_match_score: Optional[float] = None
+    reid_matched_camera: Optional[str] = None
+    reid_match_camera: Optional[str] = None
 
 
 class IncidentGroupResponse(BaseModel):
@@ -580,6 +606,7 @@ class FaceEmbeddingResponse(BaseModel):
     sample_image_url: Optional[str] = None
     quality_score: Optional[float] = None
     quality_warnings: List[str] = Field(default_factory=list)
+    lighting_condition: str = "normal"
     created_at: datetime
 
 
@@ -613,6 +640,7 @@ class KnownFaceResponse(BaseModel):
     allowed_end: str
     notify_on_green: bool
     sample_count: int
+    missing_low_light_sample: bool = False
     samples: List[FaceEmbeddingResponse]
     created_at: datetime
     updated_at: datetime
@@ -651,6 +679,7 @@ class ScheduleResponse(BaseModel):
 class AssistantQueryRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=500)
     camera_id: Optional[str] = None
+    session_id: Optional[str] = Field(default=None, max_length=64)
 
 
 class AssistantQueryResponse(BaseModel):
@@ -658,8 +687,102 @@ class AssistantQueryResponse(BaseModel):
     intent: str
     snapshot_urls: List[str] = Field(default_factory=list)
     pending_action: Optional[Dict[str, Any]] = None
+    tools_used: List[str] = Field(default_factory=list)
+    cards: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 class HookModeRequest(BaseModel):
     house_mode: HouseMode
     source_label: str = Field(default="shortcut", max_length=64)
+
+
+# --- Unified Web Notification Center & Web Push (VAPID) ---
+
+class PushPrefsModel(BaseModel):
+    red: bool = True
+    fall: bool = True
+    yellow: bool = True
+    tamper_offline: bool = True
+    night_watch: bool = True
+    digest: bool = True
+    sos: bool = True
+    sound_enabled: bool = False
+
+
+class PushSubscribeRequest(BaseModel):
+    endpoint: str = Field(..., min_length=10, max_length=2000)
+    p256dh: str = Field(..., min_length=16, max_length=256)
+    auth: str = Field(..., min_length=8, max_length=128)
+    device_label: str = Field(default="", max_length=120)
+    platform: str = Field(default="desktop", pattern=r"^(ios_pwa|android|desktop)$")
+    prefs: PushPrefsModel = Field(default_factory=PushPrefsModel)
+
+
+class PushDeviceUpdateRequest(BaseModel):
+    device_label: Optional[str] = Field(default=None, max_length=120)
+    is_active: Optional[bool] = None
+    prefs: Optional[PushPrefsModel] = None
+
+
+class PushDeviceResponse(BaseModel):
+    id: int
+    user_id: int
+    device_label: str
+    platform: str
+    endpoint_preview: str
+    prefs: PushPrefsModel
+    is_active: bool
+    fail_count: int = 0
+    last_success_at: Optional[datetime] = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class PushPublicKeyResponse(BaseModel):
+    vapid_public_key: str
+    telegram_enabled: bool = False
+    telegram_ui_hidden: bool = True
+    https_detected: bool = False
+
+
+class PushTestRequest(BaseModel):
+    device_id: Optional[int] = None
+
+
+class NotificationResponse(BaseModel):
+    id: int
+    created_at: datetime
+    category: str
+    severity: str
+    title: str
+    body: str
+    camera_id: Optional[str] = None
+    event_id: Optional[int] = None
+    incident_id: Optional[str] = None
+    thumbnail_url: Optional[str] = None
+    deep_link: str
+    actions: List[str] = Field(default_factory=list)
+    actions_taken: Dict[str, Any] = Field(default_factory=dict)
+    is_read: bool
+    read_at: Optional[datetime] = None
+
+
+class NotificationListResponse(BaseModel):
+    total: int
+    unread_count: int
+    items: List[NotificationResponse]
+    next_cursor: Optional[str] = None
+
+
+class NotificationActionRequest(BaseModel):
+    action: str = Field(
+        ...,
+        pattern=r"^(ack|snooze_15m|mark_fp|star|nw_night|nw_skip|dismiss_sos)$",
+    )
+
+
+class NotificationActionResponse(BaseModel):
+    status: str
+    message_vi: str
+    notification: NotificationResponse
+    unread_count: int

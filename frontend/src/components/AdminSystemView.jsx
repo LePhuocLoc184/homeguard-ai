@@ -620,7 +620,50 @@ export default function AdminSystemView({
                   <Badge tone={health.ftps_enabled ? 'green' : 'yellow'}>
                     FTP {health.ftps_enabled ? 'FTPS (TLS)' : 'không mã hóa'}
                   </Badge>
+                  <Badge tone={health.pose_model === 'installed' ? 'green' : 'neutral'}>
+                    Pose F10: {health.pose_model || 'not_installed'}
+                  </Badge>
+                  <Badge tone="indigo">
+                    LLM Gate: {health.llm_gate_mode || 'ambiguous_only'}
+                  </Badge>
                   <Badge tone="neutral">ENV: {health.app_env}</Badge>
+                </div>
+
+                {/* Phase 8 Vision-First & Smart LLM Cascade Cost/Token Telemetry */}
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5 rounded-xl border border-line bg-subtle p-3 tabular-nums">
+                  <div>
+                    <div className="text-[11px] text-muted">Quota LLM hôm nay</div>
+                    <div className="text-sm font-semibold text-ink">
+                      {health.llm_daily_used ?? 0}/{health.llm_daily_max ?? 200}{' '}
+                      <span className="text-[10px] font-normal text-muted">
+                        (dự trữ RED: {health.llm_reserve_red_calls ?? 25})
+                      </span>
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-muted">Tiết kiệm nhờ AI Offline</div>
+                    <div className="text-sm font-semibold text-[#065F46] dark:text-[#6EE7B7]">
+                      {health.llm_skipped_by_offline_ai ?? 0} lượt
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-muted">Khử trùng Burst / Re-ID</div>
+                    <div className="text-sm font-semibold text-ink">
+                      {health.llm_skipped_by_dedup ?? 0} lượt
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-muted">Gọi LLM (Tự động / Bấm tay)</div>
+                    <div className="text-sm font-semibold text-ink">
+                      {health.llm_called_ambiguous ?? 0} / {health.llm_called_manual ?? 0}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-muted">Lọc đổi sáng IR / Tĩnh</div>
+                    <div className="text-sm font-semibold text-ink">
+                      {health.skipped_illumination_frames ?? 0} / {health.total_skipped_static_frames ?? 0}
+                    </div>
+                  </div>
                 </div>
 
                 {health.quality_7d && (
@@ -1339,7 +1382,11 @@ export default function AdminSystemView({
       <ConfirmDialog
         open={confirmDisable2fa}
         title="Tắt xác thực 2 lớp?"
-        message="Tài khoản sẽ chỉ còn bảo vệ bằng mật khẩu. Admin sẽ nhận cảnh báo bảo mật qua Telegram."
+        message={
+          (status?.telegram_ui_hidden ?? true)
+            ? 'Tài khoản sẽ chỉ còn bảo vệ bằng mật khẩu. Admin sẽ nhận cảnh báo bảo mật qua Trung tâm Thông báo & Web Push.'
+            : 'Tài khoản sẽ chỉ còn bảo vệ bằng mật khẩu. Admin sẽ nhận cảnh báo bảo mật qua Telegram.'
+        }
         confirmLabel="Tắt 2FA"
         danger
         onConfirm={disable2fa}

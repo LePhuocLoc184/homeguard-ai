@@ -1,26 +1,73 @@
-import React, { useState } from 'react';
-import { Send, Bot, User, CheckCircle2 } from 'lucide-react';
+import React, { useState, useRef, useEffect } from 'react';
+import {
+  Send,
+  Bot,
+  User,
+  CheckCircle2,
+  RotateCcw,
+  Wrench,
+  Power,
+  Check,
+  ExternalLink,
+  VideoOff,
+  Clock,
+} from 'lucide-react';
 import { api } from '../api/client';
 import Card from './ui/Card';
 import Button from './ui/Button';
+import Badge from './ui/Badge';
+import ImageLightbox from './ui/ImageLightbox';
 
-const SAMPLE_QUESTIONS = [
-  'Cổng trước có ai không?',
-  'Hôm nay có chuyện gì lạ không?',
-  'Có mấy cảnh báo đỏ hôm nay?',
-  'Tui về nhà rồi',
+const QUICK_CHIPS = [
+  { label: 'Trạng thái', cmd: '/status' },
+  { label: 'Ở nhà', cmd: '/home' },
+  { label: 'Vắng nhà', cmd: '/away' },
+  { label: 'Ban đêm', cmd: '/night' },
+  { label: 'Có khách', cmd: '/guest' },
+  { label: 'Dài ngày', cmd: '/vacation' },
+  { label: 'Kiểm tra cam', cmd: 'Kiểm tra các camera lúc này' },
+  { label: 'Báo cáo hôm nay', cmd: '/digest' },
 ];
 
-export default function AssistantChat({ cameras, onModeConfirmed }) {
+function makeSessionId() {
+  return `sess_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+const INITIAL_MSG = {
+  role: 'assistant',
+  text: 'Xin chào! Tôi là Quản gia AI (Phase 8 Hybrid Tool-Calling). Chọn nhanh lệnh bên dưới hoặc nhập tiếng Việt để xem camera, tra cứu sự cố, bật/tắt chế độ nhà.',
+};
+
+const LEVEL_TONE = { GREEN: 'green', YELLOW: 'yellow', RED: 'red' };
+
+export default function AssistantChat({
+  cameras = [],
+  telegramHidden = true,
+  onModeConfirmed,
+  onNavigate,
+  onToast,
+}) {
+  const [sessionId, setSessionId] = useState(makeSessionId);
   const [question, setQuestion] = useState('');
   const [cameraId, setCameraId] = useState('');
-  const [messages, setMessages] = useState([
-    {
-      role: 'assistant',
-      text: 'Xin chào! Tôi là Quản gia AI. Bạn có thể hỏi tình hình camera hiện tại, lịch sử sự kiện hôm nay, hoặc yêu cầu đổi chế độ nhà.',
-    },
-  ]);
+  const [messages, setMessages] = useState([INITIAL_MSG]);
   const [loading, setLoading] = useState(false);
+  const [lightboxSlides, setLightboxSlides] = useState([]);
+  const [lightboxIdx, setLightboxIdx] = useState(-1);
+  const [ackedEvents, setAckedEvents] = useState({});
+  const [resumedCams, setResumedCams] = useState({});
+  const scrollRef = useRef(null);
+
+  useEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
+  }, [messages, loading]);
+
+  const handleResetSession = () => {
+    setSessionId(makeSessionId());
+    setMessages([INITIAL_MSG]);
+  };
 
   const sendQuestion = async (textToSend) => {
     const q = (textToSend ?? question).trim();
@@ -31,14 +78,16 @@ export default function AssistantChat({ cameras, onModeConfirmed }) {
     setLoading(true);
 
     try {
-      const res = await api.askAssistant(q, cameraId || null);
+      const res = await api.askAssistant(q, cameraId || null, sessionId);
       setMessages((prev) => [
         ...prev,
         {
           role: 'assistant',
           text: res.answer_vi,
           intent: res.intent,
+          toolsUsed: res.tools_used || [],
           snapshotUrls: res.snapshot_urls || [],
+          cards: res.cards || [],
           pendingAction: res.pending_action,
         },
       ]);
@@ -52,16 +101,20 @@ export default function AssistantChat({ cameras, onModeConfirmed }) {
     }
   };
 
-  const handleConfirmMode = async (msgIdx, targetMode) => {
+  const handleConfirmMode = async (msgIdx, targetMode, delaySeconds = 0) => {
     try {
-      await api.setHouseMode(targetMode);
+      await api.setHouseMode(targetMode, { delaySeconds });
       setMessages((prev) =>
         prev.map((m, idx) =>
           idx === msgIdx
             ? {
                 ...m,
                 pendingAction: null,
-                text: `${m.text}\n\n✅ Đã xác nhận chuyển sang chế độ ${targetMode.toUpperCase()}.`,
+                text: `${m.text}\n\n${
+                  delaySeconds > 0
+                    ? `⏱️ Đã bắt đầu đếm ngược ${delaySeconds}s → ${targetMode.toUpperCase()}.`
+                    : `✅ Đã xác nhận chuyển sang chế độ ${targetMode.toUpperCase()}.`
+                }`,
               }
             : m
         )
@@ -75,46 +128,79 @@ export default function AssistantChat({ cameras, onModeConfirmed }) {
     }
   };
 
+  const handleAckEventCard = async (eventId) => {
+    try {
+      await api.ackEvent(eventId);
+      setAckedEvents((p) => ({ ...p, [eventId]: true }));
+      if (onToast) onToast('success', `Đã xác nhận an toàn sự kiện #${eventId}.`);
+      if (onModeConfirmed) await onModeConfirmed();
+    } catch (err) {
+      if (onToast) onToast('error', err.message);
+    }
+  };
+
+  const handleResumeCameraCard = async (card) => {
+    try {
+      if (card.is_snoozed) await api.snoozeCamera(card.camera_id, 0);
+      if (card.is_maintenance) await api.setCameraMaintenance(card.camera_id, 0);
+      setResumedCams((p) => ({ ...p, [card.camera_id]: true }));
+      if (onToast) onToast('success', `Đã bật lại cảnh báo cho ${card.name}.`);
+      if (onModeConfirmed) await onModeConfirmed();
+    } catch (err) {
+      if (onToast) onToast('error', err.message);
+    }
+  };
+
+  const openLightboxUrl = (url, caption) => {
+    setLightboxSlides([{ src: url, title: caption, subtitle: 'Quản gia AI' }]);
+    setLightboxIdx(0);
+  };
+
   return (
-    <Card className="p-5 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <Card className="flex h-[calc(100dvh-13.5rem)] min-h-[460px] flex-col gap-3 p-4 md:h-[660px] md:p-5">
+      <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div>
           <h2 className="text-base font-semibold text-ink">
-            Quản gia AI — Hỏi đáp tiếng Việt (F20)
+            Quản gia AI — Hub Điều khiển & Hỏi đáp
           </h2>
           <p className="text-xs text-muted">
-            Dùng chung lõi với Telegram Bot: hỏi ảnh gần nhất, thống kê sự kiện DB, hoặc xác nhận đổi chế độ.
+            {telegramHidden
+              ? 'Hybrid Tool-Calling chỉ-đọc an toàn + bộ nhớ hội thoại 6 lượt, thao tác nhanh ngay trên Web & iPhone PWA.'
+              : 'Hybrid Tool-Calling chỉ-đọc an toàn + bộ nhớ hội thoại ngắn hạn (6 lượt / 30 phút), dùng chung lõi với Telegram Bot.'}
           </p>
         </div>
 
-        <select
-          value={cameraId}
-          onChange={(e) => setCameraId(e.target.value)}
-          className="min-h-[36px] rounded-[10px] border border-strong bg-surface px-3 py-1.5 text-xs text-ink"
-        >
-          <option value="">Tự nhận diện camera trong câu hỏi</option>
-          {cameras.map((c) => (
-            <option key={c.id} value={c.id}>
-              Ưu tiên: {c.name}
-            </option>
-          ))}
-        </select>
-      </div>
-
-      <div className="flex flex-wrap gap-1.5">
-        {SAMPLE_QUESTIONS.map((q) => (
-          <button
-            key={q}
-            type="button"
-            onClick={() => sendQuestion(q)}
-            className="min-h-[32px] rounded-full border border-line bg-subtle px-3 py-1 text-xs font-medium text-secondary hover:border-strong hover:text-ink"
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={cameraId}
+            onChange={(e) => setCameraId(e.target.value)}
+            className="min-h-[36px] rounded-[10px] border border-strong bg-surface px-3 py-1.5 text-xs text-ink"
           >
-            {q}
-          </button>
-        ))}
+            <option value="">Tự nhận diện camera trong câu hỏi</option>
+            {cameras.map((c) => (
+              <option key={c.id} value={c.id}>
+                Ưu tiên: {c.name}
+              </option>
+            ))}
+          </select>
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            onClick={handleResetSession}
+            title="Xóa ngữ cảnh phiên chat hiện tại"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span>Phiên mới</span>
+          </Button>
+        </div>
       </div>
 
-      <div className="max-h-96 space-y-3 overflow-y-auto rounded-xl border border-line bg-subtle/60 p-4">
+      {/* Chat Messages Area */}
+      <div
+        ref={scrollRef}
+        className="flex-1 space-y-3 overflow-y-auto rounded-xl border border-line bg-subtle/60 p-3.5 md:p-4"
+      >
         {messages.map((m, idx) => (
           <div
             key={idx}
@@ -126,38 +212,269 @@ export default function AssistantChat({ cameras, onModeConfirmed }) {
               </div>
             )}
             <div
-              className={`max-w-[82%] space-y-2 rounded-2xl px-3.5 py-2.5 text-sm whitespace-pre-line ${
+              className={`max-w-[88%] sm:max-w-[80%] space-y-2.5 rounded-2xl px-3.5 py-2.5 text-sm whitespace-pre-line ${
                 m.role === 'user'
                   ? 'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)]'
                   : 'border border-line bg-surface text-ink'
               }`}
             >
-              <div>{m.text}</div>
-              {m.snapshotUrls?.length > 0 && (
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {m.snapshotUrls.map((url, i) => (
-                    <img
-                      key={i}
-                      src={url}
-                      alt="Snapshot"
-                      className="max-h-48 w-full rounded-lg border border-line object-cover"
-                    />
+              {m.toolsUsed?.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1 pb-0.5">
+                  {m.toolsUsed.map((t, ti) => (
+                    <span
+                      key={`${t}-${ti}`}
+                      className="inline-flex items-center gap-1 rounded-md border border-line bg-subtle px-1.5 py-0.5 text-[10px] font-medium text-muted"
+                    >
+                      <Wrench className="h-2.5 w-2.5" />
+                      <code>{t}</code>
+                    </span>
                   ))}
                 </div>
               )}
+
+              <div>{m.text}</div>
+
+              {/* Embedded Rich Cards */}
+              {m.cards?.length > 0 && (
+                <div className="space-y-2 pt-1">
+                  {m.cards.map((card, cIdx) => {
+                    if (card.type === 'digest') {
+                      return (
+                        <div
+                          key={`digest-${cIdx}`}
+                          className="rounded-xl border border-line bg-subtle p-3 text-xs space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-ink">{card.title}</span>
+                            {onNavigate && (
+                              <button
+                                type="button"
+                                onClick={() => onNavigate('analytics')}
+                                className="inline-flex items-center gap-1 text-[11px] font-medium text-ink hover:underline"
+                              >
+                                <span>Xem Phân tích</span>
+                                <ExternalLink className="h-3 w-3" />
+                              </button>
+                            )}
+                          </div>
+                          <div className="grid grid-cols-4 gap-2 text-center tabular-nums">
+                            <div className="rounded-lg border border-line bg-surface py-1.5">
+                              <div className="text-[10px] text-muted">Tổng</div>
+                              <div className="font-semibold text-ink">{card.total ?? 0}</div>
+                            </div>
+                            <div className="rounded-lg border border-line bg-surface py-1.5">
+                              <div className="text-[10px] text-[#E95D3A]">RED</div>
+                              <div className="font-semibold text-ink">{card.red ?? 0}</div>
+                            </div>
+                            <div className="rounded-lg border border-line bg-surface py-1.5">
+                              <div className="text-[10px] text-[#B45309] dark:text-[#FACC15]">YELLOW</div>
+                              <div className="font-semibold text-ink">{card.yellow ?? 0}</div>
+                            </div>
+                            <div className="rounded-lg border border-line bg-surface py-1.5">
+                              <div className="text-[10px] text-[#D94E2D]">Té ngã</div>
+                              <div className="font-semibold text-ink">{card.fall ?? 0}</div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    if (card.type === 'camera') {
+                      const wasResumed = resumedCams[card.camera_id];
+                      const paused = !wasResumed && (card.is_snoozed || card.is_maintenance);
+                      return (
+                        <div
+                          key={`cam-${card.camera_id}-${cIdx}`}
+                          className="flex items-center justify-between gap-2.5 rounded-xl border border-line bg-subtle p-2.5 text-xs"
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            {card.thumbnail_url ? (
+                              <button
+                                type="button"
+                                onClick={() => openLightboxUrl(card.thumbnail_url, card.name)}
+                                className="h-10 w-14 shrink-0 overflow-hidden rounded-lg border border-line bg-surface"
+                              >
+                                <img
+                                  src={card.thumbnail_url}
+                                  alt={card.name}
+                                  className="h-full w-full object-cover"
+                                />
+                              </button>
+                            ) : (
+                              <div className="flex h-10 w-14 shrink-0 items-center justify-center rounded-lg border border-line bg-surface text-muted">
+                                <VideoOff className="h-4 w-4" />
+                              </div>
+                            )}
+                            <div className="min-w-0">
+                              <div className="truncate font-semibold text-ink">{card.name}</div>
+                              <div className="text-[11px] text-muted tabular-nums">
+                                {card.last_seen_vn}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <Badge
+                              tone={
+                                card.is_offline
+                                  ? 'red'
+                                  : paused
+                                    ? 'yellow'
+                                    : card.is_active
+                                      ? 'green'
+                                      : 'neutral'
+                              }
+                            >
+                              {card.is_offline
+                                ? 'OFFLINE'
+                                : paused
+                                  ? card.is_snoozed
+                                    ? 'Tạm tắt'
+                                    : 'Bảo trì'
+                                  : card.is_active
+                                    ? 'Online'
+                                    : 'Tắt'}
+                            </Badge>
+                            {paused && (
+                              <Button
+                                size="xs"
+                                variant="secondary"
+                                onClick={() => handleResumeCameraCard(card)}
+                              >
+                                <Power className="h-3 w-3" />
+                                <span>Bật lại cam</span>
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    if (card.type === 'event') {
+                      const isAcked = Boolean(card.acknowledged || ackedEvents[card.event_id]);
+                      return (
+                        <div
+                          key={`ev-${card.event_id}-${cIdx}`}
+                          className="flex items-start justify-between gap-2.5 rounded-xl border border-line bg-subtle p-2.5 text-xs"
+                        >
+                          <div className="flex min-w-0 items-start gap-2.5">
+                            {card.thumbnail_url && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openLightboxUrl(
+                                    card.thumbnail_url,
+                                    `${card.camera_name} (${card.time_vn})`
+                                  )
+                                }
+                                className="h-12 w-16 shrink-0 overflow-hidden rounded-lg border border-line bg-surface"
+                              >
+                                <img
+                                  src={card.thumbnail_url}
+                                  alt={card.camera_name}
+                                  className="h-full w-full object-cover"
+                                />
+                              </button>
+                            )}
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <Badge tone={LEVEL_TONE[card.alert_level] || 'neutral'}>
+                                  {card.fall_detected ? 'TÉ NGÃ' : card.alert_level}
+                                </Badge>
+                                <span className="font-semibold text-ink">
+                                  {card.camera_name}
+                                </span>
+                                <span className="text-[11px] text-muted tabular-nums">
+                                  {card.time_vn}
+                                </span>
+                              </div>
+                              <div className="line-clamp-2 text-[11px] text-muted">
+                                {card.summary}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex shrink-0 flex-col items-end gap-1">
+                            {!isAcked ? (
+                              <Button
+                                size="xs"
+                                variant="secondary"
+                                onClick={() => handleAckEventCard(card.event_id)}
+                              >
+                                <Check className="h-3 w-3" />
+                                <span>Đã xem</span>
+                              </Button>
+                            ) : (
+                              <span className="text-[10px] font-semibold text-[#065F46] dark:text-[#6EE7B7]">
+                                ✓ Đã xem
+                              </span>
+                            )}
+                            {onNavigate && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onNavigate('timeline', { cameraId: card.camera_id })
+                                }
+                                className="text-[10px] text-muted hover:text-ink"
+                              >
+                                Mở Timeline
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    return null;
+                  })}
+                </div>
+              )}
+
+              {m.snapshotUrls?.length > 0 && !(m.cards?.some((c) => c.thumbnail_url)) && (
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {m.snapshotUrls.map((url, i) => (
+                    <button
+                      key={i}
+                      type="button"
+                      onClick={() => openLightboxUrl(url, 'Ảnh camera gần nhất')}
+                      className="overflow-hidden rounded-lg border border-line bg-subtle"
+                    >
+                      <img
+                        src={url}
+                        alt="Snapshot"
+                        className="max-h-48 w-full object-cover"
+                      />
+                    </button>
+                  ))}
+                </div>
+              )}
+
               {m.pendingAction?.type === 'set_mode' && (
-                <Button
-                  size="xs"
-                  variant="success"
-                  onClick={() =>
-                    handleConfirmMode(idx, m.pendingAction.target_mode)
-                  }
-                >
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  <span>
-                    Xác nhận chuyển sang {m.pendingAction.target_mode.toUpperCase()}
-                  </span>
-                </Button>
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  <Button
+                    size="xs"
+                    variant="success"
+                    onClick={() =>
+                      handleConfirmMode(idx, m.pendingAction.target_mode, 0)
+                    }
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    <span>
+                      Xác nhận chuyển {m.pendingAction.target_mode.toUpperCase()}
+                    </span>
+                  </Button>
+                  {['away', 'night', 'vacation'].includes(m.pendingAction.target_mode) && (
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      onClick={() =>
+                        handleConfirmMode(idx, m.pendingAction.target_mode, 30)
+                      }
+                    >
+                      <Clock className="h-3.5 w-3.5" />
+                      <span>Trễ rời nhà 30s</span>
+                    </Button>
+                  )}
+                </div>
               )}
             </div>
             {m.role === 'user' && (
@@ -168,8 +485,23 @@ export default function AssistantChat({ cameras, onModeConfirmed }) {
           </div>
         ))}
         {loading && (
-          <div className="text-xs text-muted">Quản gia AI đang kiểm tra...</div>
+          <div className="text-xs text-muted">Quản gia AI đang tra cứu dữ liệu...</div>
         )}
+      </div>
+
+      {/* Horizontal Quick Command Chips (replaces /home ../digest bot commands) */}
+      <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+        {QUICK_CHIPS.map((chip) => (
+          <button
+            key={chip.label}
+            type="button"
+            disabled={loading}
+            onClick={() => sendQuestion(chip.cmd)}
+            className="min-h-[34px] shrink-0 whitespace-nowrap rounded-full border border-line bg-subtle px-3 py-1 text-xs font-medium text-ink transition-colors hover:border-strong hover:bg-elevated disabled:opacity-50"
+          >
+            {chip.label}
+          </button>
+        ))}
       </div>
 
       <form
@@ -177,20 +509,28 @@ export default function AssistantChat({ cameras, onModeConfirmed }) {
           e.preventDefault();
           sendQuestion();
         }}
-        className="flex gap-2"
+        className="flex shrink-0 gap-2 pb-safe"
       >
         <input
           type="text"
           value={question}
           onChange={(e) => setQuestion(e.target.value)}
-          placeholder="Nhập câu hỏi tiếng Việt (vd: Phòng khách giờ sao rồi?)..."
-          className="min-h-[40px] flex-1 rounded-[10px] border border-strong bg-surface px-3.5 py-2 text-sm text-ink placeholder:text-caption focus:border-ink focus:outline-none"
+          placeholder="Hỏi tình trạng nhà, kiểm tra cam hoặc đổi chế độ..."
+          className="min-h-[42px] flex-1 rounded-[10px] border border-strong bg-surface px-3.5 py-2 text-sm text-ink placeholder:text-caption focus:border-ink focus:outline-none"
         />
-        <Button type="submit" disabled={loading || !question.trim()}>
+        <Button type="submit" className="min-h-[42px]" disabled={loading || !question.trim()}>
           <Send className="h-4 w-4" />
-          <span>Hỏi</span>
+          <span className="hidden sm:inline">Gửi</span>
         </Button>
       </form>
+
+      <ImageLightbox
+        open={lightboxIdx >= 0}
+        slides={lightboxSlides}
+        index={Math.max(0, lightboxIdx)}
+        onIndexChange={setLightboxIdx}
+        onClose={() => setLightboxIdx(-1)}
+      />
     </Card>
   );
 }

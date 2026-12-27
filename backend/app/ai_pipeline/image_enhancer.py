@@ -54,8 +54,16 @@ def enhance_low_light_if_needed(
     dark_ratio = float(np.count_nonzero(l_chan < 48)) / total_px
     bright_ratio = float(np.count_nonzero(l_chan > 220)) / total_px
 
+    # Phase 8 Adaptive Backlight: bright background (>220) + dark central subject (<75)
+    h, w = l_chan.shape[:2]
+    cy1, cy2 = int(h * 0.20), max(int(h * 0.20) + 1, int(h * 0.85))
+    cx1, cx2 = int(w * 0.20), max(int(w * 0.20) + 1, int(w * 0.80))
+    center_roi = l_chan[cy1:cy2, cx1:cx2]
+    center_mean_l = float(np.mean(center_roi)) if center_roi.size > 0 else mean_l
+
     too_dark = mean_l < 75.0
-    harsh_backlight = dark_ratio > 0.38 and bright_ratio > 0.10
+    center_backlit = bright_ratio >= 0.14 and center_mean_l < 75.0
+    harsh_backlight = center_backlit or (dark_ratio > 0.38 and bright_ratio > 0.10)
     flat_ir_haze = std_l < 30.0 and mean_l < 150.0
 
     if not (too_dark or harsh_backlight or flat_ir_haze):
@@ -64,15 +72,19 @@ def enhance_low_light_if_needed(
     reason = (
         "low_light_night"
         if too_dark
-        else ("harsh_backlight" if harsh_backlight else "flat_ir_contrast")
+        else (
+            "adaptive_backlight"
+            if center_backlit
+            else ("harsh_backlight" if harsh_backlight else "flat_ir_contrast")
+        )
     )
 
     # 1. CLAHE on L channel
-    clahe = cv2.createCLAHE(clipLimit=2.4, tileGridSize=(8, 8))
+    clahe = cv2.createCLAHE(clipLimit=2.2 if center_backlit else 2.4, tileGridSize=(8, 8))
     l_enhanced = clahe.apply(l_chan)
 
-    # 2. Adaptive Gamma correction on L channel
-    gamma = 0.72 if too_dark else (0.85 if harsh_backlight else 0.92)
+    # 2. Adaptive Gamma correction on L channel (gentler highlight preservation on backlight)
+    gamma = 0.72 if too_dark else (0.78 if center_backlit else (0.85 if harsh_backlight else 0.92))
     inv_gamma = gamma  # gamma < 1 lifts shadows: (x/255)^gamma * 255
     lut = np.array(
         [((i / 255.0) ** inv_gamma) * 255.0 for i in range(256)], dtype=np.uint8

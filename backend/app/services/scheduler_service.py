@@ -13,6 +13,7 @@ from app.config import get_settings
 from app.database import db_session
 from app.models import Camera, Event, HouseModeSchedule, SystemState
 from app.services.cache_service import get_hot_cache
+from app.services.notification_service import create_notification
 from app.services.sse_service import get_sse_hub
 from app.services.telegram_bot import get_telegram_service
 
@@ -99,6 +100,15 @@ def evaluate_schedules_once() -> int:
                     get_telegram_service().send_text_sync(
                         f"⏱️ [HẾT ĐẾM NGƯỢC] Nhà đã chính thức chuyển sang chế độ {new_mode.upper()}."
                     )
+                    create_notification(
+                        db,
+                        category="mode",
+                        severity="info",
+                        title=f"Hết đếm ngược → {new_mode.upper()}",
+                        body=f"Hệ thống đã chính thức chuyển sang chế độ {new_mode.upper()}.",
+                        deep_link="/?tab=overview",
+                        actions=[],
+                    )
 
         # 2. Temporary Mode Auto-Revert
         if state.revert_to_mode and state.revert_at is not None:
@@ -117,6 +127,15 @@ def evaluate_schedules_once() -> int:
                 if state.schedule_notify_telegram:
                     get_telegram_service().send_text_sync(
                         f"🔄 [TỰ HOÀN NGUYÊN] Đã chuyển chế độ nhà trở lại {rev_mode.upper()}."
+                    )
+                    create_notification(
+                        db,
+                        category="mode",
+                        severity="info",
+                        title=f"Tự hoàn nguyên → {rev_mode.upper()}",
+                        body=f"Đã kết thúc chế độ tạm thời và trở về {rev_mode.upper()}.",
+                        deep_link="/?tab=overview",
+                        actions=[],
                     )
 
         schedules = (
@@ -155,6 +174,15 @@ def evaluate_schedules_once() -> int:
                     f"[LICH TU DONG] '{sched.name}' ({current_hhmm}): "
                     f"Da chuyen che do nha sang {sched.target_mode.upper()}."
                 )
+                create_notification(
+                    db,
+                    category="mode",
+                    severity="info",
+                    title=f"Lịch tự động: {sched.name}",
+                    body=f"Lúc {current_hhmm} đã chuyển nhà sang chế độ {sched.target_mode.upper()}.",
+                    deep_link="/?tab=schedules",
+                    actions=[],
+                )
 
         # 3. Daily Digest (evening, e.g. 21:00 VN)
         if (
@@ -165,6 +193,15 @@ def evaluate_schedules_once() -> int:
             state.last_digest_date = today_str
             digest_text = build_daily_digest_text(db)
             get_telegram_service().send_text_sync(digest_text)
+            create_notification(
+                db,
+                category="digest",
+                severity="info",
+                title=f"Báo cáo ngày {local_now.strftime('%d/%m/%Y')}",
+                body=digest_text,
+                deep_link="/?tab=analytics",
+                actions=[],
+            )
 
         # 4. Vacation mode morning digest (07:30 VN)
         if (
@@ -177,6 +214,15 @@ def evaluate_schedules_once() -> int:
             get_telegram_service().send_text_sync(
                 f"✈️ [VACATION 07:30]\n{digest_text}"
             )
+            create_notification(
+                db,
+                category="digest",
+                severity="info",
+                title=f"Báo cáo sáng Du lịch ({local_now.strftime('%d/%m')})",
+                body=digest_text,
+                deep_link="/?tab=analytics",
+                actions=[],
+            )
 
         # 5. Night-Watch Check (if still 'home' at configured night_watch_time VN)
         if (
@@ -187,6 +233,15 @@ def evaluate_schedules_once() -> int:
         ):
             state.last_night_watch_date = today_str
             get_telegram_service().send_night_watch_prompt_sync(current_hhmm)
+            create_notification(
+                db,
+                category="night_watch",
+                severity="yellow",
+                title=f"Nhắc Night-Watch ({current_hhmm})",
+                body="Nhà vẫn đang ở chế độ Ở NHÀ. Bật Ngủ đêm để giám sát sân và cổng?",
+                deep_link="/?open=notifications",
+                actions=["nw_night", "nw_skip"],
+            )
 
     return triggered_count
 

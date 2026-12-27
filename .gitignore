@@ -4,24 +4,44 @@ __pycache__/
 .venv/
 venv/
 
-# Environment & local state
+# Environment, secrets & keys
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+vapid*.json
+vapid_private*
+
+# Local config, backups & runtime state
 simulator/rtsp_cameras.json
 *.hgbackup
+*.dump
+*.bak
+backups/
 data/
 storage/
 ftp_root/
+uploads/
+events/
 *.db
+*.db-shm
+*.db-wal
+*.sqlite
 *.sqlite3
 
 # AI weights
 *.pt
 *.onnx
 
-# Frontend
+# Frontend & Playwright artifacts
 frontend/node_modules/
 frontend/dist/
 frontend/tests/screenshots/
+frontend/tests/*.png
+frontend/test-results/
+playwright-report/
 
 # IDE & OS
 .vscode/

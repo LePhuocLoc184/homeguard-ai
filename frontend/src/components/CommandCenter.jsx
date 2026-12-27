@@ -390,12 +390,13 @@ export default function CommandCenter({
           {sysMaintMins > 0 ? (
             <span className="text-ink">
               <strong>Đang bật Bảo trì toàn nhà</strong> (còn {sysMaintMins} phút)
-              {status?.maintenance_note ? ` — "${status.maintenance_note}"` : ''}. Hệ thống vẫn ghi log nhưng tạm ngưng gửi Telegram.
+              {status?.maintenance_note ? ` — "${status.maintenance_note}"` : ''}. Hệ thống vẫn ghi log nhưng tạm ngưng gửi{' '}
+              {(status?.telegram_ui_hidden ?? true) ? 'thông báo đẩy.' : 'Telegram.'}
             </span>
           ) : (
             <>
               <span className="font-medium text-secondary">
-                Tạm ngưng cảnh báo Telegram toàn nhà trong lúc dọn dẹp / có thợ:
+                Tạm ngưng cảnh báo {(status?.telegram_ui_hidden ?? true) ? 'thông báo' : 'Telegram'} toàn nhà trong lúc dọn dẹp / có thợ:
               </span>
               <div className="flex flex-wrap items-center gap-1.5">
                 <input

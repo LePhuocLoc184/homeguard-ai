@@ -175,12 +175,14 @@ def auth_status(
             path="/",
         )
 
+    settings = get_settings()
     return AuthStatusResponse(
         needs_setup=needs_setup,
         authenticated=user is not None,
         sudo_active=sudo_on,
         sudo_until=sudo_until,
         csrf_token=csrf_token if user else None,
+        telegram_ui_hidden=bool(settings.telegram_ui_hidden),
         user=UserResponse.model_validate(user) if user else None,
     )
 

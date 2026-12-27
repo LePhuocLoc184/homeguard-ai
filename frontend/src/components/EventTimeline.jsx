@@ -15,6 +15,7 @@ import {
   RotateCcw,
   Printer,
   Filter,
+  Sparkles,
 } from 'lucide-react';
 import { api } from '../api/client';
 import Card from './ui/Card';
@@ -45,6 +46,7 @@ export default function EventTimeline({
   refreshToken,
   initialCameraId = '',
   initialHour = null,
+  initialEventId = null,
   isAdmin = true,
   onToast,
   onDataMutated,
@@ -102,6 +104,14 @@ export default function EventTimeline({
   useEffect(() => {
     if (initialHour !== undefined && initialHour !== null) setHourFilter(initialHour);
   }, [initialHour]);
+
+  useEffect(() => {
+    if (!initialEventId || !events.length) return;
+    const matchIdx = events.findIndex((e) => Number(e.id) === Number(initialEventId));
+    if (matchIdx >= 0) {
+      setLightboxIdx(matchIdx);
+    }
+  }, [initialEventId, events]);
 
   // 250ms search debounce
   useEffect(() => {
@@ -323,6 +333,61 @@ export default function EventTimeline({
     } catch (err) {
       if (onToast) onToast('error', err.message);
     }
+  };
+
+  const [analyzingId, setAnalyzingId] = useState(null);
+
+  const handleManualAnalyzeAi = async (ev) => {
+    if (analyzingId) return;
+    setAnalyzingId(ev.id);
+    try {
+      const updated = await api.analyzeEventAi(ev.id);
+      setEvents((prev) => prev.map((item) => (item.id === ev.id ? updated : item)));
+      if (onToast) {
+        onToast(
+          'success',
+          `Đã phân tích sâu sự kiện #${ev.id} (${updated.vision_model || 'Vision LLM'}).`
+        );
+      }
+      if (onDataMutated) onDataMutated();
+    } catch (err) {
+      if (onToast) onToast('error', err.message);
+    } finally {
+      setAnalyzingId(null);
+    }
+  };
+
+  const handleQuickSuggestEnroll = async (ev) => {
+    if (!ev.suggested_face_id || !ev.suggested_face_name) return;
+    try {
+      const res = await api.enrollFaceFromEvent(ev.id, { face_id: ev.suggested_face_id });
+      if (onToast) {
+        onToast(
+          'success',
+          `Đã thêm mẫu khuôn mặt mới cho "${res.name || ev.suggested_face_name}" (CL: ${res.quality_score}/100).`
+        );
+      }
+      await loadEvents();
+      if (onDataMutated) onDataMutated();
+    } catch (err) {
+      if (onToast) onToast('error', err.message);
+    }
+  };
+
+  const BEHAVIOR_LABELS = {
+    delivery: '📦 Giao hàng',
+    package_event: '📦 Kiện hàng',
+    passerby: '🚶 Đi ngang',
+    loitering: '⏱️ Lảng vảng',
+    fall_suspected: '⚠️ Nghi té ngã',
+    intrusion_forbidden: '🚨 Xâm nhập vùng cấm',
+    tamper_alert: '🛡️ Nghi phá hoại cam',
+    possible_false_positive: '👻 Bóng ma 1 frame',
+    suspicious_concealed: '🕵️ Che mặt khả nghi',
+    family_activity: '🏠 Sinh hoạt gia đình',
+    vehicle_arrival: '🚗 Xe ra/vào',
+    normal_activity: 'Hoạt động thường',
+    general_alert: 'Cảnh báo chung',
   };
 
   const getPairImages = (ev) => {
@@ -599,13 +664,28 @@ export default function EventTimeline({
                           <div className="min-w-0 flex-1 space-y-0.5">
                             <div className="flex items-center justify-between gap-1">
                               <span className="truncate font-semibold text-ink">{step.camera_name}</span>
-                              <Badge tone={LEVEL_TONE[step.alert_level] || 'yellow'}>
-                                {step.fall_detected ? 'TÉ NGÃ' : step.alert_level}
-                              </Badge>
+                              <div className="flex items-center gap-1">
+                                {step.risk_score !== null && step.risk_score !== undefined && (
+                                  <Badge
+                                    tone={step.risk_score >= 70 ? 'red' : step.risk_score >= 40 ? 'yellow' : 'green'}
+                                    className="tabular-nums"
+                                  >
+                                    R:{step.risk_score}
+                                  </Badge>
+                                )}
+                                <Badge tone={LEVEL_TONE[step.alert_level] || 'yellow'}>
+                                  {step.fall_detected ? 'TÉ NGÃ' : step.alert_level}
+                                </Badge>
+                              </div>
                             </div>
                             <div className="text-[11px] text-muted tabular-nums">
                               {formatTimeVN(step.created_at)} • #{step.event_id}
                             </div>
+                            {(step.reid_match_camera || step.reid_matched_camera) && step.reid_match_score >= 0.72 && (
+                              <div className="text-[10px] font-medium text-[#065F46] dark:text-[#6EE7B7] tabular-nums">
+                                🔗 Khớp đối tượng từ {step.reid_match_camera || step.reid_matched_camera} ({Math.round(step.reid_match_score * 100)}%)
+                              </div>
+                            )}
                             <div className="line-clamp-2 text-[11px] text-secondary">
                               {step.ai_description || step.notes}
                             </div>
@@ -738,6 +818,22 @@ export default function EventTimeline({
                             ) : ev.person_count > 0 ? (
                               <Badge tone="red">{ev.person_count} người (Chưa rõ)</Badge>
                             ) : null}
+                            {ev.risk_score !== null && ev.risk_score !== undefined && (
+                              <Badge
+                                tone={ev.risk_score >= 70 ? 'red' : ev.risk_score >= 40 ? 'yellow' : 'green'}
+                                className="tabular-nums"
+                              >
+                                Risk {ev.risk_score}/100
+                              </Badge>
+                            )}
+                            {ev.behavior_tag && BEHAVIOR_LABELS[ev.behavior_tag] && (
+                              <Badge tone="neutral">{BEHAVIOR_LABELS[ev.behavior_tag]}</Badge>
+                            )}
+                            {(ev.reid_match_camera || ev.reid_matched_camera) && ev.reid_match_score >= 0.72 && (
+                              <Badge tone="indigo" className="tabular-nums">
+                                🔗 Khả năng cùng đối tượng với {ev.reid_match_camera || ev.reid_matched_camera} ({Math.round(ev.reid_match_score * 100)}%)
+                              </Badge>
+                            )}
                             {ev.plate_hint && <Badge tone="yellow">🚗 {ev.plate_hint}</Badge>}
                           </div>
 
@@ -754,6 +850,11 @@ export default function EventTimeline({
                               ? `Phát hiện ${ev.person_count} người trong chế độ ${ev.house_mode.toUpperCase()}.`
                               : 'Không phát hiện người trong vùng giám sát.')}
                         </p>
+                        {ev.scene_reasoning_vi && (
+                          <p className="text-xs text-muted leading-relaxed">
+                            {ev.scene_reasoning_vi}
+                          </p>
+                        )}
 
                         <div className="no-print flex flex-wrap items-center justify-between gap-2 pt-1">
                           <div className="flex flex-wrap gap-1.5">
@@ -822,6 +923,27 @@ export default function EventTimeline({
                                   <AlertOctagon className="h-3.5 w-3.5" />
                                   <span>{ev.is_false_positive ? 'Hủy báo nhầm' : 'Báo nhầm'}</span>
                                 </Button>
+                                <Button
+                                  size="xs"
+                                  variant="secondary"
+                                  disabled={analyzingId === ev.id}
+                                  onClick={() => handleManualAnalyzeAi(ev)}
+                                  title="Gọi trực tiếp Vision LLM (model sâu nếu có) trên ảnh toàn cảnh + crop đối tượng"
+                                >
+                                  <Sparkles className={`h-3.5 w-3.5 ${analyzingId === ev.id ? 'animate-spin' : ''}`} />
+                                  <span>{analyzingId === ev.id ? 'Đang soi AI...' : 'Phân tích sâu bằng AI'}</span>
+                                </Button>
+                                {isAdmin && ev.suggested_face_id && ev.suggested_face_name && (
+                                  <Button
+                                    size="xs"
+                                    variant="primary"
+                                    onClick={() => handleQuickSuggestEnroll(ev)}
+                                    title={`Khuôn mặt rõ nét sát ngưỡng (${ev.suggested_face_score ?? ''}) — bấm để duyệt thêm mẫu`}
+                                  >
+                                    <UserPlus className="h-3.5 w-3.5" />
+                                    <span>Thêm mẫu cho {ev.suggested_face_name}</span>
+                                  </Button>
+                                )}
                                 {isAdmin && ev.person_count > 0 && (
                                   <Button
                                     size="xs"
@@ -893,8 +1015,22 @@ export default function EventTimeline({
                               <div>
                                 Vision LLM: {ev.vision_provider} / {ev.vision_model} (
                                 {ev.vision_latency_ms || 0} ms) • Risk: {ev.risk_hint || 'n/a'}
+                                {ev.risk_score !== null && ev.risk_score !== undefined ? ` (${ev.risk_score}/100)` : ''}
+                                {ev.behavior_tag ? ` • Tag: ${ev.behavior_tag}` : ''}
                               </div>
                             )}
+                            {ev.pose_fall_score !== null && ev.pose_fall_score !== undefined && (
+                              <div>
+                                Pose Offline: {ev.pose_label || 'detected'} (fall_score={ev.pose_fall_score})
+                              </div>
+                            )}
+                            <div>
+                              Cascade Gate: {ev.llm_gate_decision || 'n/a'} • Ghost 1-frame:{' '}
+                              {ev.transient_single_frame ? 'YES' : 'NO'}
+                              {ev.spoof_risk_score !== null && ev.spoof_risk_score !== undefined
+                                ? ` • Spoof heuristic: ${ev.spoof_risk_score}`
+                                : ''}
+                            </div>
                             {ev.matched_faces?.length > 0 && (
                               <div>Faces: {JSON.stringify(ev.matched_faces)}</div>
                             )}

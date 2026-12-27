@@ -40,6 +40,11 @@ from app.services.cache_service import get_hot_cache
 from app.services.camera_service import to_storage_url
 from app.services.crypto_service import decrypt_secret, encrypt_secret, is_encryption_ready
 from app.services.escalation_service import dispatch_multichannel_escalation, resolve_webhook_url
+from app.services.notification_service import (
+    create_notification,
+    get_unread_count,
+    is_vapid_configured,
+)
 from app.services.rule_engine import DEFAULT_MODE_PROFILES, get_effective_mode_profiles
 from app.services.security_utils import validate_outbound_url
 from app.services.sse_service import get_sse_hub
@@ -140,6 +145,10 @@ def _build_status(db: Session) -> SystemStatusResponse:
         active_cameras=active_cameras,
         offline_cameras=offline_cameras,
         telegram_configured=get_telegram_service().is_configured,
+        telegram_enabled=bool(settings.telegram_enabled),
+        telegram_ui_hidden=bool(settings.telegram_ui_hidden),
+        vapid_configured=is_vapid_configured(db),
+        unread_notifications=get_unread_count(db),
         ftp_enabled=settings.ftp_enabled,
         ftp_port=settings.ftp_port,
         ftps_enabled=settings.ftps_configured,
@@ -412,6 +421,22 @@ def trigger_panic_sos(
         state=state,
         subject=f"[SOS KHẨN CẤP] HomeGuard AI — Kích hoạt bởi {user.username}",
         message=msg,
+    )
+    create_notification(
+        db,
+        category="sos",
+        severity="critical",
+        title=f"🆘 KHẨN CẤP SOS ({user.username})",
+        body=(
+            f"Chế độ: {state.house_mode.upper()}"
+            + (f" — {note_clean}" if note_clean else "")
+            + f" • Đính kèm {len(snap_urls)} ảnh gần nhất."
+        ),
+        thumbnail_url=to_storage_url(latest_evs[0].annotated_image_path or latest_evs[0].raw_image_path)
+        if latest_evs
+        else None,
+        deep_link="/?open=notifications",
+        actions=["dismiss_sos"],
     )
 
     record_audit(

@@ -53,9 +53,13 @@ def _to_face_response(kf: KnownFace) -> KnownFaceResponse:
                 sample_image_url=sign_media_url(to_storage_url(emb.sample_image_path)),
                 quality_score=emb.quality_score,
                 quality_warnings=warns,
+                lighting_condition=getattr(emb, "lighting_condition", None) or "normal",
                 created_at=emb.created_at,
             )
         )
+    missing_dark = len(samples) > 0 and not any(
+        s.lighting_condition == "dark" for s in samples
+    )
     return KnownFaceResponse(
         id=kf.id,
         name=kf.name,
@@ -66,6 +70,7 @@ def _to_face_response(kf: KnownFace) -> KnownFaceResponse:
         allowed_end=kf.allowed_end,
         notify_on_green=kf.notify_on_green,
         sample_count=len(samples),
+        missing_low_light_sample=missing_dark,
         samples=samples,
         created_at=kf.created_at,
         updated_at=kf.updated_at,
@@ -232,13 +237,13 @@ async def upload_face_samples(
             img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
             if img is None:
                 raise ValueError(f"File '{fname}' không phải ảnh hợp lệ.")
-            emb, qs, qw = engine.extract_single_face_with_quality(img)
+            emb, qs, qw, light_cond = engine.extract_single_face_with_quality_and_lighting(img)
             out_path = face_dir / f"{uuid.uuid4().hex[:10]}.jpg"
             cv2.imwrite(str(out_path), img)
-            return emb, qs, qw, out_path
+            return emb, qs, qw, light_cond, out_path
 
         try:
-            embedding, q_score, q_warns, sample_path = await asyncio.to_thread(
+            embedding, q_score, q_warns, light_cond, sample_path = await asyncio.to_thread(
                 _extract_one, raw_bytes, upload.filename or "sample.jpg"
             )
         except ValueError as exc:
@@ -253,6 +258,7 @@ async def upload_face_samples(
                 sample_image_path=str(sample_path),
                 quality_score=q_score,
                 quality_warnings_json=json.dumps(q_warns),
+                lighting_condition=light_cond,
             )
         )
 

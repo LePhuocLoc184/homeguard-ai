@@ -17,9 +17,11 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session, joinedload
 
 from app.ai_pipeline.face_recognizer import get_face_engine
+from app.ai_pipeline.interfaces import DetectionBox
+from app.ai_pipeline.vision_llm import get_vision_llm_service
 from app.config import get_settings
-from app.database import get_db
-from app.models import Event, FaceEmbedding, KnownFace, User
+from app.database import db_session, get_db
+from app.models import Camera, Event, FaceEmbedding, KnownFace, SystemState, User
 from app.schemas import (
     ActiveEnrollFaceRequest,
     AlertLevel,
@@ -140,6 +142,154 @@ def acknowledge_event(
     return event_service.to_event_response(event)
 
 
+@router.post("/{event_id}/analyze-ai", response_model=EventResponse)
+async def manual_analyze_event_ai(
+    event_id: int,
+    request: Request,
+    user: User = Depends(require_auth),
+    db: Session = Depends(get_db),
+) -> EventResponse:
+    """Phase 8 On-Demand Deep Vision LLM check (uses VISION_LLM_MODEL_DEEP if set, bypasses gate)."""
+    from app.services.ai_queue import AIQueueFullError, run_ai_task
+
+    ev = (
+        db.query(Event)
+        .options(joinedload(Event.camera))
+        .filter(Event.id == event_id, Event.deleted_at.is_(None))
+        .first()
+    )
+    if ev is None:
+        raise HTTPException(status_code=404, detail=f"Event {event_id} not found")
+    img_path_str = ev.raw_image_path or ev.annotated_image_path
+    if not img_path_str or not Path(img_path_str).is_file():
+        raise HTTPException(status_code=404, detail="Không tìm thấy file ảnh của sự kiện.")
+
+    if not get_hot_cache().should_allow_manual_analyze(event_id, cooldown_s=6.0):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Vui lòng đợi vài giây trước khi bấm Phân tích sâu lại trên sự kiện này.",
+        )
+
+    def _run_manual():
+        with db_session() as wdb:
+            w_ev = (
+                wdb.query(Event)
+                .options(joinedload(Event.camera))
+                .filter(Event.id == event_id)
+                .first()
+            )
+            w_state = wdb.query(SystemState).filter(SystemState.id == 1).first()
+            w_cam = w_ev.camera or wdb.query(Camera).filter(Camera.id == w_ev.camera_id).first()
+            if w_ev is None or w_state is None or w_cam is None:
+                raise LookupError("Không tìm thấy dữ liệu sự kiện hoặc camera.")
+
+            raw_dets = json.loads(w_ev.detections_json or "[]")
+            det_objs = [
+                DetectionBox(
+                    label=str(d.get("label") or "person"),
+                    confidence=float(d.get("confidence") or 0.5),
+                    bbox=[float(x) for x in d.get("bbox", [0, 0, 10, 10])[:4]],
+                )
+                for d in raw_dets
+                if isinstance(d, dict) and len(d.get("bbox", [])) == 4
+            ]
+            has_veh = any(d.label in {"car", "motorcycle", "truck"} for d in det_objs)
+
+            analysis = get_vision_llm_service().analyze_event_snapshot(
+                db=wdb,
+                state=w_state,
+                camera=w_cam,
+                image_path=Path(w_ev.raw_image_path or w_ev.annotated_image_path),
+                person_count=w_ev.person_count,
+                house_mode=w_ev.house_mode,
+                now=datetime.now(timezone.utc),
+                has_vehicle=has_veh,
+                bypass_cooldown=True,
+                alert_level=w_ev.alert_level,
+                detections=det_objs,
+                crossed_in=int(w_ev.crossed_in or 0),
+                crossed_out=int(w_ev.crossed_out or 0),
+                pose_fall_score=w_ev.pose_fall_score,
+                pose_label=w_ev.pose_label,
+                offline_risk_score=w_ev.risk_score,
+                offline_behavior_tag=w_ev.behavior_tag,
+                is_high_priority=True,
+                force_manual=True,
+            )
+            if analysis is None:
+                raise ValueError(
+                    "Không thể gọi Vision LLM lúc này (kiểm tra API key hoặc hạn mức ngày)."
+                )
+
+            base_risk = int(w_ev.risk_score if w_ev.risk_score is not None else 50)
+            blended = int(round(0.45 * base_risk + 0.55 * analysis.risk_score))
+            if "face_concealed" in analysis.suspicious_flags or (
+                w_ev.alert_level == "RED" and base_risk >= 78
+            ):
+                w_ev.risk_score = max(base_risk, blended)
+            else:
+                w_ev.risk_score = max(0, min(100, blended))
+
+            w_ev.ai_description = analysis.summary_vi
+            w_ev.risk_hint = analysis.risk_hint
+            if analysis.behavior_tag and analysis.behavior_tag != "unknown":
+                w_ev.behavior_tag = analysis.behavior_tag
+            w_ev.scene_reasoning_vi = analysis.scene_reasoning_vi or w_ev.scene_reasoning_vi
+            w_ev.vision_provider = analysis.provider
+            w_ev.vision_model = analysis.model
+            w_ev.vision_latency_ms = analysis.latency_ms
+            w_ev.llm_gate_decision = "called_manual"
+            if analysis.vehicle_info_vi:
+                w_ev.vehicle_info_vi = analysis.vehicle_info_vi
+            if analysis.plate_hint:
+                w_ev.plate_hint = analysis.plate_hint
+            if analysis.fall_detected and analysis.fall_confidence >= get_settings().fall_alert_min_confidence:
+                w_ev.fall_detected = True
+                w_ev.fall_confidence = analysis.fall_confidence
+                w_ev.fall_reason_vi = analysis.fall_reason_vi
+                w_ev.alert_level = "RED"
+                w_ev.risk_score = max(int(w_ev.risk_score or 90), 92)
+
+            existing_flags = json.loads(w_ev.suspicious_flags_json or "[]")
+            for fl in analysis.suspicious_flags:
+                if fl not in existing_flags:
+                    existing_flags.append(fl)
+            w_ev.suspicious_flags_json = json.dumps(existing_flags)
+            if "face_concealed" in existing_flags:
+                w_ev.suggested_face_id = None
+                w_ev.suggested_face_name = None
+                w_ev.suggested_face_score = None
+
+            w_state.llm_called_manual = int(getattr(w_state, "llm_called_manual", 0) or 0) + 1
+            wdb.add(w_state)
+            wdb.add(w_ev)
+            wdb.commit()
+            wdb.refresh(w_ev)
+            return event_service.to_event_response(w_ev)
+
+    try:
+        resp_obj = await run_ai_task(_run_manual)
+    except AIQueueFullError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    record_audit(
+        db,
+        action="manual_analyze_event_ai",
+        username=user.username,
+        role=user.role,
+        target=f"event#{event_id}",
+        ip_address=get_client_ip(request),
+        detail=f"model={resp_obj.vision_model}",
+    )
+    db.commit()
+    get_hot_cache().invalidate("events")
+    return resp_obj
+
+
 @router.post("/{event_id}/enroll-face")
 async def active_enroll_face_from_event(
     event_id: int,
@@ -176,11 +326,11 @@ async def active_enroll_face_from_event(
             logger.debug("Active enroll bbox parse fallback: %s", exc)
 
         engine = get_face_engine()
-        emb_vec, q_score, q_warns = engine.extract_single_face_with_quality(crop_target)
-        return crop_target, emb_vec, q_score, q_warns
+        emb_vec, q_score, q_warns, light_cond = engine.extract_single_face_with_quality_and_lighting(crop_target)
+        return crop_target, emb_vec, q_score, q_warns, light_cond
 
     try:
-        crop_target, emb_vec, q_score, q_warns = await asyncio.to_thread(_extract_face_sync)
+        crop_target, emb_vec, q_score, q_warns, light_cond = await asyncio.to_thread(_extract_face_sync)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
@@ -220,6 +370,7 @@ async def active_enroll_face_from_event(
             sample_image_path=str(sample_path),
             quality_score=q_score,
             quality_warnings_json=json.dumps(q_warns),
+            lighting_condition=light_cond,
         )
     )
     ev.acknowledged = True

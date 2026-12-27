@@ -15,6 +15,7 @@ from app.config import get_settings
 from app.database import db_session
 from app.models import Event, SystemState
 from app.services.crypto_service import decrypt_secret
+from app.services.notification_service import create_notification, dispatch_web_push_sync
 from app.services.rule_engine import get_mode_profile
 from app.services.security_utils import validate_outbound_url
 from app.services.telegram_bot import get_telegram_service
@@ -83,7 +84,36 @@ def dispatch_multichannel_escalation(
     wh_url = resolve_webhook_url(state)
     wh_ok = _send_webhook(wh_url, message, event_id=event_id) if wh_url else False
     smtp_ok = _send_smtp_email(subject, message)
-    return {"telegram": tg_ok, "webhook": wh_ok, "smtp": smtp_ok}
+    push_count = 0
+    if event_id is not None:
+        with db_session() as ndb:
+            notif = create_notification(
+                ndb,
+                category="alert",
+                severity="critical",
+                title=subject[:180],
+                body=message[:500],
+                event_id=event_id,
+                deep_link=f"/?tab=timeline&eventId={event_id}",
+                actions=["ack", "mark_fp", "star"],
+                send_push=False,
+            )
+            push_count = dispatch_web_push_sync(
+                notification_id=notif.id,
+                title=notif.title,
+                body=notif.body,
+                category="sos",
+                severity="critical",
+                deep_link=notif.deep_link,
+                unread_count=1,
+                event_id=event_id,
+            )
+    return {
+        "telegram": tg_ok,
+        "web_push": push_count > 0,
+        "webhook": wh_ok,
+        "smtp": smtp_ok,
+    }
 
 
 def check_escalations_once() -> int:

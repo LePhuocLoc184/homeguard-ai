@@ -434,7 +434,11 @@ export default function FaceManager({ status, onStatusRefresh, isAdmin = true, o
                       checked={form.notify_on_green}
                       onChange={(e) => setForm({ ...form, notify_on_green: e.target.checked })}
                     />
-                    <span>Vẫn báo Telegram khi người này về nhà</span>
+                    <span>
+                      {(status?.telegram_ui_hidden ?? true)
+                        ? 'Vẫn gửi thông báo khi người này về nhà'
+                        : 'Vẫn báo Telegram khi người này về nhà'}
+                    </span>
                   </label>
                 )}
 
@@ -496,12 +500,17 @@ export default function FaceManager({ status, onStatusRefresh, isAdmin = true, o
             <Card key={face.id} className="space-y-3">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <h3 className="text-base font-semibold text-ink">{face.name}</h3>
                     <Badge tone={face.trust_level === 'GREEN' ? 'green' : 'yellow'}>
                       {face.trust_level}
                     </Badge>
                     <Badge className="tabular-nums">{face.sample_count} mẫu</Badge>
+                    {face.missing_low_light_sample && (
+                      <Badge tone="yellow" title="Nên chụp/thêm ít nhất 1 ảnh ở môi trường đèn tối để nhận diện ban đêm tốt hơn">
+                        ⚠️ Thiếu mẫu thiếu sáng
+                      </Badge>
+                    )}
                   </div>
                   <p className="mt-0.5 text-xs text-muted">
                     {face.always_allowed
@@ -586,7 +595,13 @@ export default function FaceManager({ status, onStatusRefresh, isAdmin = true, o
                         </div>
                         <div className="space-y-1 px-0.5">
                           <div className="flex justify-between text-[10px] tabular-nums">
-                            <span className="text-muted">Chất lượng</span>
+                            <span className="text-muted">
+                              {s.lighting_condition === 'dark'
+                                ? '🌙 Thiếu sáng'
+                                : s.lighting_condition === 'bright'
+                                  ? '☀️ Sáng mạnh'
+                                  : '💡 Đủ sáng'}
+                            </span>
                             <span className="font-semibold text-ink">{Math.round(q)}/100</span>
                           </div>
                           <div className="h-1 w-full overflow-hidden rounded-full bg-elevated">

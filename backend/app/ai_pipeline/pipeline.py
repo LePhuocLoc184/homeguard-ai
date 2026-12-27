@@ -8,6 +8,7 @@ import cv2
 
 from app.ai_pipeline.detector import YoloObjectDetector
 from app.ai_pipeline.face_recognizer import FaceRecognizerStage
+from app.ai_pipeline.pose_estimator import get_pose_estimator
 from app.ai_pipeline.image_enhancer import (
     apply_privacy_masks,
     enhance_low_light_if_needed,
@@ -104,6 +105,18 @@ class AIPipeline:
         detected_classes = sorted({d.label for d in detections})
         vehicle_boxes = [d.bbox for d in detections if d.label in VEHICLE_LABELS]
 
+        pose_fall_score = None
+        pose_label = None
+        if context.fall_detection_enabled and person_dets:
+            pose_score, p_lbl, _pose_status = get_pose_estimator().estimate_fall_pose(
+                working_img, prev_centroids=context.prev_centroids
+            )
+            if pose_score is not None:
+                pose_fall_score = pose_score
+                pose_label = p_lbl
+                if pose_score >= 0.45:
+                    notes.append(f"Offline Pose fall score={pose_score:.2f} ({p_lbl})")
+
         has_parcel_obj = any(d.label in PACKAGE_LABELS for d in detections)
         in_pkg_zone = any(d.metadata.get("zone_package_watch") for d in detections)
         package_detected = bool(
@@ -115,6 +128,11 @@ class AIPipeline:
         highest_zone_prio: str | None = None
         notify_on_green = False
         best_face_quality = 0.0
+        max_spoof_risk: float | None = None
+        suggested_face_id: int | None = None
+        suggested_face_name: str | None = None
+        suggested_face_score: float | None = None
+        best_suggested_sim = -1.0
         crossed_in = 0
         crossed_out = 0
         ih, iw = working_img.shape[:2]
@@ -160,8 +178,23 @@ class AIPipeline:
                         "reason": det.metadata.get("face_reason"),
                         "similarity": det.metadata.get("similarity"),
                         "quality": det.metadata.get("face_quality"),
+                        "suggested_face_id": det.metadata.get("suggested_face_id"),
+                        "suggested_face_name": det.metadata.get("suggested_face_name"),
                     }
                 )
+            sr = det.metadata.get("spoof_risk_score")
+            if sr is not None:
+                sr_f = float(sr)
+                if max_spoof_risk is None or sr_f > max_spoof_risk:
+                    max_spoof_risk = sr_f
+            cand_fid = det.metadata.get("suggested_face_id")
+            cand_fname = det.metadata.get("suggested_face_name")
+            cand_sim = float(det.metadata.get("suggested_face_similarity") or 0.0)
+            if cand_fid and cand_fname and cand_sim > best_suggested_sim:
+                best_suggested_sim = cand_sim
+                suggested_face_id = int(cand_fid)
+                suggested_face_name = str(cand_fname)
+                suggested_face_score = round(cand_sim, 3)
 
         return PipelineResult(
             person_count=len(person_dets),
@@ -181,6 +214,12 @@ class AIPipeline:
             crossed_in=crossed_in,
             crossed_out=crossed_out,
             curr_centroids=curr_centroids,
+            pose_fall_score=pose_fall_score,
+            pose_label=pose_label,
+            suggested_face_id=suggested_face_id,
+            suggested_face_name=suggested_face_name,
+            suggested_face_score=suggested_face_score,
+            spoof_risk_score=max_spoof_risk,
         )
 
 

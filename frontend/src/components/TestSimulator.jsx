@@ -16,7 +16,7 @@ const LEVEL_BADGE = {
   RED: 'border-[#E95D3A]/45 bg-[#FEF2F2] text-[#991B1B] dark:bg-[#E95D3A]/20 dark:text-[#FCA5A5]',
 };
 
-export default function TestSimulator({ cameras, onEventCreated, initialCameraId = '' }) {
+export default function TestSimulator({ cameras, onEventCreated, initialCameraId = '', telegramHidden = true }) {
   const [modeTab, setModeTab] = useState('webcam'); // 'upload' | 'webcam'
   const [selectedCameraId, setSelectedCameraId] = useState(
     initialCameraId || cameras[0]?.id || ''
@@ -451,7 +451,9 @@ export default function TestSimulator({ cameras, onEventCreated, initialCameraId
 
         {!result ? (
           <div className="flex h-64 items-center justify-center rounded-xl border border-dashed border-line bg-elevated/60 px-4 text-center text-sm text-muted">
-            Kết quả bounding box, vùng ROI, khuôn mặt, mô tả tiếng Việt và Telegram sẽ hiển thị tại đây.
+            {telegramHidden
+              ? 'Kết quả bounding box, vùng ROI, khuôn mặt, mô tả tiếng Việt và thông báo Web sẽ hiển thị tại đây.'
+              : 'Kết quả bounding box, vùng ROI, khuôn mặt, mô tả tiếng Việt và Telegram sẽ hiển thị tại đây.'}
           </div>
         ) : (
           <div className="space-y-4">
@@ -477,9 +479,11 @@ export default function TestSimulator({ cameras, onEventCreated, initialCameraId
                   <span className="rounded-full border border-line bg-elevated px-2.5 py-1 text-ink tabular-nums">
                     Người trong ROI: {result.event.person_count}
                   </span>
-                  <span className="rounded-full border border-line bg-elevated px-2.5 py-1 text-ink">
-                    Telegram: {result.event.telegram_sent ? 'Đã gửi' : 'Không gửi'}
-                  </span>
+                  {!telegramHidden && (
+                    <span className="rounded-full border border-line bg-elevated px-2.5 py-1 text-ink">
+                      Telegram: {result.event.telegram_sent ? 'Đã gửi' : 'Không gửi'}
+                    </span>
+                  )}
                 </>
               )}
             </div>

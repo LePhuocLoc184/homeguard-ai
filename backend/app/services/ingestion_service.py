@@ -23,12 +23,14 @@ from sqlalchemy.orm import Session
 
 from app.ai_pipeline import get_ai_pipeline
 from app.ai_pipeline.interfaces import PipelineContext
+from app.ai_pipeline.reid_appearance import extract_appearance_signature
 from app.ai_pipeline.tamper_detector import (
     TamperResult,
     compute_edge_signature,
     compute_tiny_gray,
     detect_tamper,
     evaluate_frame_diff,
+    evaluate_illumination_jump,
 )
 from app.ai_pipeline.vision_llm import get_vision_llm_service
 from app.config import get_settings
@@ -40,11 +42,13 @@ from app.services.camera_service import (
     to_storage_url,
 )
 from app.services.rule_engine import (
+    compute_offline_risk_and_behavior,
     evaluate_alert,
     evaluate_camera_schedule,
     get_mode_profile,
 )
 from app.services.sse_service import get_sse_hub
+from app.services.notification_service import create_notification
 from app.services.telegram_bot import get_telegram_service
 
 logger = logging.getLogger(__name__)
@@ -367,6 +371,16 @@ def _execute_pipeline(
         get_telegram_service().send_text_sync(
             f"[ONLINE] Camera '{camera.name}' ({camera.id}) đã kết nối lại."
         )
+        create_notification(
+            db,
+            category="offline",
+            severity="green",
+            title=f"Camera kết nối lại: {camera.name}",
+            body=f"Camera '{camera.name}' đã hoạt động bình thường trở lại.",
+            camera_id=camera.id,
+            deep_link="/?tab=cameras",
+            actions=[],
+        )
 
     get_sse_hub().publish_threadsafe(
         "camera_connection_event",
@@ -481,6 +495,25 @@ def _execute_pipeline(
         runtime.tamper_occluded_streak = 0
         runtime.tamper_blur_streak = 0
 
+    # Phase 8 Tier 1: Illumination Guard (skip global IR switch / floodlight / headlight flash with stable edges)
+    if (
+        not force_analyze
+        and not tamper_res.flags
+        and runtime.last_thumb_gray is not None
+    ):
+        is_illum, illum_reason = evaluate_illumination_jump(
+            prev_gray=runtime.last_thumb_gray,
+            curr_gray=gray_small,
+            roi_polygons=roi_polygons,
+        )
+        if is_illum:
+            runtime.last_thumb_gray = gray_small
+            camera.skipped_illumination_frames = int(getattr(camera, "skipped_illumination_frames", 0) or 0) + 1
+            db.add(camera)
+            db.commit()
+            raw_path.unlink(missing_ok=True)
+            return ("skipped_illumination", illum_reason, None)
+
     # Wave 2: Static Scene Frame-Diff Skip (bypassed on force_analyze or active tamper alert)
     if (
         camera.frame_diff_enabled
@@ -551,6 +584,7 @@ def _execute_pipeline(
         yolo_model_variant=state.yolo_model_variant or settings.yolo_model_variant,
         tracked_classes=parse_tracked_classes(camera.tracked_classes_json),
         package_watch_enabled=bool(camera.package_watch_enabled),
+        fall_detection_enabled=effective_fall_enabled,
         prev_centroids=prev_centroids,
     )
 
@@ -570,6 +604,25 @@ def _execute_pipeline(
 
     runtime.prev_centroids = list(result.curr_centroids)
     runtime.prev_centroids_mono = time.monotonic()
+
+    # Phase 8 Tier 1: Multi-Frame IoU Tracker & Ghost Filter + Multi-Frame Pose Streak
+    ih, iw = img_bgr.shape[:2]
+    transient_single_frame, track_dwell_s = cache.update_camera_tracks(
+        camera_id=camera.id,
+        detections=result.detections,
+        img_w=iw,
+        img_h=ih,
+        confidence_threshold=effective_conf,
+    )
+    if effective_fall_enabled and result.pose_fall_score is not None and result.pose_fall_score >= 0.78:
+        runtime.pose_high_streak += 1
+    else:
+        runtime.pose_high_streak = 0
+    pose_fall_confirmed = bool(
+        effective_fall_enabled
+        and result.pose_fall_score is not None
+        and (runtime.pose_high_streak >= 2 or result.pose_fall_score >= 0.88)
+    )
 
     # Wave 2: Stateful Package Watch transitions
     package_missing_alert = False
@@ -612,11 +665,13 @@ def _execute_pipeline(
         ):
             start_dt = _ensure_utc(camera.last_person_seen_start_at or camera.last_person_seen_at)
             camera.last_person_seen_start_at = start_dt
-            dwell_sec = (now - start_dt).total_seconds()
+            dwell_sec = max((now - start_dt).total_seconds(), track_dwell_s)
             if house_mode in {"away", "night", "vacation"} and dwell_sec >= loiter_thresh:
                 loitering_detected = True
         else:
             camera.last_person_seen_start_at = now
+            if house_mode in {"away", "night", "vacation"} and track_dwell_s >= loiter_thresh:
+                loitering_detected = True
         camera.last_person_seen_at = now
 
     alert_level, should_notify, reason = evaluate_alert(
@@ -699,6 +754,103 @@ def _execute_pipeline(
             .first()
         )
 
+    if (
+        transient_single_frame
+        and alert_level != "GREEN"
+        and result.zone_priority_override != "RED"
+        and not tamper_res.flags
+        and not package_missing_alert
+        and not pose_fall_confirmed
+    ):
+        should_notify = False
+        reason = f"{reason}; Lọc bóng ma 1 frame (IoU Tracker)"
+
+    event_fall_hit = False
+    is_fall_alert = False
+    if pose_fall_confirmed:
+        event_fall_hit = True
+        alert_level = "RED"
+        reason = f"TÉ NGÃ (Offline Pose {result.pose_fall_score:.0%})"
+        fall_cd_ok = (
+            camera.last_fall_alert_at is None
+            or (now - _ensure_utc(camera.last_fall_alert_at)).total_seconds() >= settings.fall_cooldown_seconds
+        )
+        if not snoozed and not maint_active and fall_cd_ok:
+            should_notify = True
+            is_fall_alert = True
+            camera.last_fall_alert_at = now
+
+    # Pre-resolve Incident ID & Cross-Camera HSV Re-ID (>= 0.72) BEFORE LLM Cascade so Dedup works
+    incident_id: Optional[str] = (
+        recent_burst_event.incident_id if (recent_burst_event and recent_burst_event.incident_id) else None
+    )
+    if incident_id is None and (alert_level in {"YELLOW", "RED"} or event_fall_hit or bool(tamper_res.flags)):
+        inc_cutoff = now - timedelta(minutes=max(1, settings.incident_window_minutes))
+        prev_inc_ev = (
+            db.query(Event.incident_id)
+            .filter(
+                Event.deleted_at.is_(None),
+                Event.incident_id.is_not(None),
+                Event.created_at >= inc_cutoff,
+            )
+            .order_by(Event.created_at.desc(), Event.id.desc())
+            .first()
+        )
+        if prev_inc_ev and prev_inc_ev[0]:
+            incident_id = prev_inc_ev[0]
+        else:
+            incident_id = f"inc_{now.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
+
+    reid_match_score: Optional[float] = None
+    reid_matched_camera: Optional[str] = None
+    person_boxes = [d.bbox for d in result.detections if d.label == "person" and len(d.bbox) == 4]
+    if person_boxes and not has_green_face and img_bgr is not None and img_bgr.size > 0:
+        primary_pbox = max(person_boxes, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
+        app_sig = extract_appearance_signature(img_bgr, primary_pbox)
+        if app_sig is not None:
+            app_vec, app_hw = app_sig
+            if incident_id:
+                reid_hit = cache.find_cross_camera_reid_match(
+                    camera_id=camera.id,
+                    vec=app_vec,
+                    aspect_hw=app_hw,
+                    incident_id=incident_id,
+                    ttl_s=600.0,
+                )
+                if reid_hit is not None and reid_hit[0] >= 0.72:
+                    reid_match_score = round(reid_hit[0], 3)
+                    reid_matched_camera = reid_hit[1]
+            cache.record_person_appearance(
+                camera_id=camera.id,
+                camera_name=camera.name,
+                incident_id=incident_id,
+                vec=app_vec,
+                aspect_hw=app_hw,
+            )
+
+    # Tier 1 Deterministic Offline Risk Score (0-100) & Behavior Tag
+    offline_risk_score, offline_behavior_tag, is_ambiguous = compute_offline_risk_and_behavior(
+        house_mode=house_mode,
+        alert_level=alert_level,
+        person_count=result.person_count,
+        now_utc=now,
+        tz_name=settings.timezone,
+        face_trust_level=result.alert_override,
+        matched_faces=result.matched_faces,
+        zone_priority_override=result.zone_priority_override,
+        pose_fall_score=result.pose_fall_score,
+        pose_fall_confirmed=pose_fall_confirmed,
+        loitering_detected=loitering_detected,
+        crossed_in=result.crossed_in,
+        crossed_out=result.crossed_out,
+        package_detected=result.package_detected,
+        package_missing_alert=package_missing_alert,
+        tamper_flags=tamper_res.flags,
+        spoof_risk_score=result.spoof_risk_score,
+        transient_single_frame=transient_single_frame,
+        suggested_face_id=result.suggested_face_id,
+    )
+
     has_vehicle = len(result.vehicle_boxes) > 0
     veh_crop_path = (
         _save_vehicle_crop(raw_path, camera.id, result.vehicle_boxes)
@@ -706,24 +858,16 @@ def _execute_pipeline(
         else None
     )
 
-    # Vision LLM (single or Multi-Frame Burst stitching when 2nd frame arrives)
+    # Tier 2 Smart LLM Cascade Router + Burst & Incident Dedup
+    vision_svc = get_vision_llm_service()
     vision_analysis = None
-    event_fall_hit = False
-    is_fall_alert = False
+    inherited_ai_description = ""
+    llm_gate_decision = "skipped_no_person"
     profile_vision_on = bool(mode_profile.get("vision_enabled", True))
-    should_call_vision = result.person_count > 0 and (
-        effective_fall_enabled
-        or (
-            profile_vision_on
-            and (
-                alert_level == "RED"
-                or (alert_level == "YELLOW" and state.vision_enable_on_yellow)
-            )
-        )
-    )
 
     extra_frames = None
     bypass_vision_cd = False
+    burst_dedup_skip = False
     if recent_burst_event is not None:
         first_raw = Path(recent_burst_event.raw_image_path)
         if first_raw.is_file() and first_raw != raw_path:
@@ -732,29 +876,103 @@ def _execute_pipeline(
             if effective_fall_enabled or alert_level == "RED":
                 bypass_vision_cd = True
             else:
-                should_call_vision = False
+                burst_dedup_skip = True
         elif recent_burst_event.ai_description:
-            should_call_vision = False
+            burst_dedup_skip = True
 
-    if should_call_vision:
-        vision_analysis = get_vision_llm_service().analyze_event_snapshot(
-            db=db,
-            state=state,
-            camera=camera,
-            image_path=raw_path,
-            person_count=result.person_count,
-            house_mode=house_mode,
-            now=now,
-            extra_frame_paths=extra_frames,
-            has_vehicle=has_vehicle,
-            bypass_cooldown=bypass_vision_cd,
+    # Cross-camera Incident Dedup when same Re-ID person (>=0.72) already has LLM description & no new severe behavior
+    has_new_severe_behavior = bool(
+        result.zone_priority_override == "RED"
+        or event_fall_hit
+        or (effective_fall_enabled and (result.pose_fall_score or 0.0) >= 0.45)
+        or package_missing_alert
+        or tamper_res.flags
+    )
+    incident_dedup_skip = False
+    if (
+        not burst_dedup_skip
+        and settings.vision_llm_dedup_incident
+        and incident_id
+        and reid_match_score is not None
+        and reid_match_score >= 0.72
+        and not has_new_severe_behavior
+    ):
+        prev_llm_ev = (
+            db.query(Event)
+            .filter(
+                Event.incident_id == incident_id,
+                Event.deleted_at.is_(None),
+                Event.ai_description != "",
+            )
+            .order_by(Event.created_at.desc(), Event.id.desc())
+            .first()
         )
+        if prev_llm_ev is not None and prev_llm_ev.ai_description:
+            incident_dedup_skip = True
+            inherited_ai_description = (
+                f"[Kế thừa Re-ID từ {reid_matched_camera}] {prev_llm_ev.ai_description}"
+            )[:380]
+
+    if burst_dedup_skip or incident_dedup_skip:
+        state.llm_skipped_by_dedup = int(getattr(state, "llm_skipped_by_dedup", 0) or 0) + 1
+        db.add(state)
+        llm_gate_decision = "skipped_dedup"
+    elif result.person_count > 0 or package_missing_alert or (has_vehicle and state.vehicle_plate_hint_enabled):
+        if not profile_vision_on and not effective_fall_enabled:
+            state.llm_skipped_by_offline_ai = int(getattr(state, "llm_skipped_by_offline_ai", 0) or 0) + 1
+            db.add(state)
+            llm_gate_decision = "skipped_offline_ai"
+        else:
+            gate_ok, gate_reason = vision_svc.evaluate_cascade_gate(
+                state=state,
+                alert_level=alert_level,
+                offline_risk_score=offline_risk_score,
+                is_ambiguous=is_ambiguous,
+                transient_single_frame=transient_single_frame,
+                pose_fall_score=result.pose_fall_score,
+                pose_fall_confirmed=pose_fall_confirmed,
+                fall_enabled=effective_fall_enabled,
+                has_vehicle_plate_req=bool(has_vehicle and state.vehicle_plate_hint_enabled),
+                package_event=bool(result.package_detected or package_missing_alert),
+            )
+            llm_gate_decision = gate_reason
+            if not gate_ok:
+                if gate_reason == "skipped_offline_ai":
+                    state.llm_skipped_by_offline_ai = int(getattr(state, "llm_skipped_by_offline_ai", 0) or 0) + 1
+                    db.add(state)
+            else:
+                vision_analysis = vision_svc.analyze_event_snapshot(
+                    db=db,
+                    state=state,
+                    camera=camera,
+                    image_path=raw_path,
+                    person_count=result.person_count,
+                    house_mode=house_mode,
+                    now=now,
+                    extra_frame_paths=extra_frames,
+                    has_vehicle=has_vehicle,
+                    bypass_cooldown=bypass_vision_cd,
+                    alert_level=alert_level,
+                    detections=result.detections,
+                    crossed_in=result.crossed_in,
+                    crossed_out=result.crossed_out,
+                    pose_fall_score=result.pose_fall_score,
+                    pose_label=result.pose_label,
+                    offline_risk_score=offline_risk_score,
+                    offline_behavior_tag=offline_behavior_tag,
+                )
+                if vision_analysis is not None:
+                    state.llm_called_ambiguous = int(getattr(state, "llm_called_ambiguous", 0) or 0) + 1
+                    db.add(state)
+                else:
+                    llm_gate_decision = "skipped_quota_or_cooldown"
 
     fall_min_conf = float(
         mode_profile.get("fall_min_confidence") or settings.fall_alert_min_confidence
     )
     if (
-        vision_analysis is not None
+        not event_fall_hit
+        and vision_analysis is not None
         and effective_fall_enabled
         and vision_analysis.fall_detected
         and vision_analysis.fall_confidence >= fall_min_conf
@@ -787,6 +1005,17 @@ def _execute_pipeline(
     if result.package_detected and recent_burst_event is None and not package_missing_alert:
         get_telegram_service().send_text_sync(
             f"📦 [PACKAGE WATCH] Có khả năng giao hàng / mang kiện hàng trước '{camera.name}'."
+        )
+        create_notification(
+            db,
+            category="package",
+            severity="info",
+            title=f"Phát hiện kiện hàng: {camera.name}",
+            body=f"Có khả năng giao hàng hoặc mang kiện hàng trước '{camera.name}'.",
+            camera_id=camera.id,
+            thumbnail_url=to_storage_url(str(result.thumbnail_path or annotated_path)),
+            deep_link="/?tab=timeline",
+            actions=["snooze_15m"],
         )
 
     # Merge into existing Burst Group
@@ -844,19 +1073,47 @@ def _execute_pipeline(
             recent_burst_event.detections_json = json.dumps([d.to_dict() for d in result.detections])
             recent_burst_event.matched_faces_json = json.dumps(result.matched_faces)
 
+        if incident_id and not recent_burst_event.incident_id:
+            recent_burst_event.incident_id = incident_id
+        recent_burst_event.llm_gate_decision = llm_gate_decision
+        if inherited_ai_description and not recent_burst_event.ai_description:
+            recent_burst_event.ai_description = inherited_ai_description
+        if vision_analysis is None:
+            recent_burst_event.risk_score = max(
+                int(recent_burst_event.risk_score or 0), int(offline_risk_score)
+            )
+            if not recent_burst_event.behavior_tag or recent_burst_event.behavior_tag in {"normal", "clear"}:
+                recent_burst_event.behavior_tag = offline_behavior_tag
+        if result.pose_label:
+            recent_burst_event.pose_label = result.pose_label
+        if reid_match_score is not None:
+            recent_burst_event.reid_match_score = reid_match_score
+            recent_burst_event.reid_matched_camera = reid_matched_camera
+
         if vision_analysis is not None:
             recent_burst_event.ai_description = vision_analysis.summary_vi
             recent_burst_event.risk_hint = vision_analysis.risk_hint
+            recent_burst_event.risk_score = vision_analysis.risk_score
+            recent_burst_event.behavior_tag = vision_analysis.behavior_tag
+            recent_burst_event.scene_reasoning_vi = vision_analysis.scene_reasoning_vi or None
             recent_burst_event.suspicious_flags_json = json.dumps(vision_analysis.suspicious_flags)
             recent_burst_event.vision_provider = vision_analysis.provider
             recent_burst_event.vision_model = vision_analysis.model
             recent_burst_event.vision_latency_ms = vision_analysis.latency_ms
+            if "face_concealed" in vision_analysis.suspicious_flags:
+                recent_burst_event.suggested_face_id = None
+                recent_burst_event.suggested_face_name = None
             if vision_analysis.vehicle_info_vi:
                 recent_burst_event.vehicle_info_vi = vision_analysis.vehicle_info_vi
             if vision_analysis.plate_hint:
                 recent_burst_event.plate_hint = vision_analysis.plate_hint
             if extra_frames and "[Multi-Frame]" not in recent_burst_event.notes:
                 recent_burst_event.notes = f"{recent_burst_event.notes}; [Multi-Frame]"
+        if result.pose_fall_score is not None:
+            recent_burst_event.pose_fall_score = max(
+                float(recent_burst_event.pose_fall_score or 0.0),
+                float(result.pose_fall_score),
+            )
 
         if veh_crop_path and not recent_burst_event.vehicle_crop_path:
             recent_burst_event.vehicle_crop_path = veh_crop_path
@@ -896,6 +1153,21 @@ def _execute_pipeline(
             get_telegram_service().send_text_sync(
                 f"🚨 [TAMPER] Camera '{camera.name}': {tamper_res.reason_vi}"
             )
+            create_notification(
+                db,
+                category="tamper",
+                severity="red",
+                title=f"🚨 Cảnh báo phá hoại: {camera.name}",
+                body=tamper_res.reason_vi or "Phát hiện dấu hiệu che ống kính / mờ / xê dịch camera.",
+                camera_id=camera.id,
+                event_id=recent_burst_event.id,
+                incident_id=recent_burst_event.incident_id,
+                thumbnail_url=to_storage_url(
+                    str(recent_burst_event.thumbnail_path or recent_burst_event.annotated_image_path)
+                ),
+                deep_link=f"/?tab=timeline&eventId={recent_burst_event.id}",
+                actions=["ack", "snooze_15m", "mark_fp", "star"],
+            )
 
         get_sse_hub().publish_threadsafe(
             "new_event",
@@ -916,25 +1188,6 @@ def _execute_pipeline(
         )
         return "processed", f"Gom vào sự kiện #{recent_burst_event.id} (Burst {len(frames)} ảnh)", recent_burst_event
 
-    # Wave 3: Multi-camera Incident Correlation across window
-    incident_id: Optional[str] = None
-    if alert_level in {"YELLOW", "RED"} or event_fall_hit or bool(tamper_res.flags):
-        inc_cutoff = now - timedelta(minutes=max(1, settings.incident_window_minutes))
-        prev_inc_ev = (
-            db.query(Event.incident_id)
-            .filter(
-                Event.deleted_at.is_(None),
-                Event.incident_id.is_not(None),
-                Event.created_at >= inc_cutoff,
-            )
-            .order_by(Event.created_at.desc(), Event.id.desc())
-            .first()
-        )
-        if prev_inc_ev and prev_inc_ev[0]:
-            incident_id = prev_inc_ev[0]
-        else:
-            incident_id = f"inc_{now.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
-
     # New standalone event
     suspicious_flags = list(vision_analysis.suspicious_flags) if vision_analysis else []
     if loitering_detected and "loitering_near_entry" not in suspicious_flags:
@@ -944,6 +1197,36 @@ def _execute_pipeline(
             suspicious_flags.append(f_item)
     if package_missing_alert and "package_missing" not in suspicious_flags:
         suspicious_flags.append("package_missing")
+
+    if reid_matched_camera and reid_match_score is not None:
+        reid_note = f"Khả năng cùng đối tượng với {reid_matched_camera} ({round(reid_match_score * 100)}%)"
+        notes = f"{notes}; {reid_note}" if notes else reid_note
+
+    # Security invariant: NEVER suggest face enrollment when face is concealed or already GREEN
+    sug_face_id = result.suggested_face_id
+    sug_face_name = result.suggested_face_name
+    sug_face_score = result.suggested_face_score
+    if "face_concealed" in suspicious_flags or alert_level == "GREEN":
+        sug_face_id = None
+        sug_face_name = None
+        sug_face_score = None
+
+    # Weighted blend of Tier-1 Offline Risk Score & Tier-2 LLM Refined Score (with security floor)
+    final_risk_score = offline_risk_score
+    if vision_analysis is not None:
+        blended = int(round(0.45 * offline_risk_score + 0.55 * vision_analysis.risk_score))
+        if "face_concealed" in suspicious_flags or event_fall_hit or (alert_level == "RED" and offline_risk_score >= 78):
+            final_risk_score = max(offline_risk_score, blended)
+        else:
+            final_risk_score = max(0, min(100, blended))
+    if event_fall_hit:
+        final_risk_score = max(final_risk_score, 92)
+
+    final_btag = offline_behavior_tag
+    if vision_analysis is not None and vision_analysis.behavior_tag not in ("", "unknown"):
+        final_btag = vision_analysis.behavior_tag
+    if event_fall_hit:
+        final_btag = "fall_suspected"
 
     event = Event(
         camera_id=camera.id,
@@ -957,11 +1240,36 @@ def _execute_pipeline(
         annotated_image_path=str(annotated_path),
         thumbnail_path=str(result.thumbnail_path) if result.thumbnail_path else None,
         telegram_sent=False,
-        ai_description=vision_analysis.summary_vi if vision_analysis else "",
-        risk_hint=vision_analysis.risk_hint if vision_analysis else None,
+        ai_description=(
+            vision_analysis.summary_vi
+            if vision_analysis
+            else inherited_ai_description
+        ),
+        risk_hint=vision_analysis.risk_hint if vision_analysis else ("high" if final_risk_score >= 70 else ("medium" if final_risk_score >= 40 else "low")),
+        risk_score=final_risk_score,
+        behavior_tag=final_btag,
+        scene_reasoning_vi=(vision_analysis.scene_reasoning_vi or None) if vision_analysis else None,
+        pose_fall_score=result.pose_fall_score,
+        pose_label=result.pose_label,
+        reid_match_score=reid_match_score,
+        reid_matched_camera=reid_matched_camera,
+        suggested_face_id=sug_face_id,
+        suggested_face_name=sug_face_name,
+        suggested_face_score=sug_face_score,
+        spoof_risk_score=result.spoof_risk_score,
+        transient_single_frame=transient_single_frame,
+        llm_gate_decision=llm_gate_decision,
         fall_detected=event_fall_hit,
-        fall_confidence=(vision_analysis.fall_confidence if vision_analysis and event_fall_hit else (vision_analysis.fall_confidence if vision_analysis else None)),
-        fall_reason_vi=vision_analysis.fall_reason_vi if vision_analysis else None,
+        fall_confidence=(
+            vision_analysis.fall_confidence
+            if (vision_analysis and event_fall_hit)
+            else (result.pose_fall_score if event_fall_hit else (vision_analysis.fall_confidence if vision_analysis else None))
+        ),
+        fall_reason_vi=(
+            vision_analysis.fall_reason_vi
+            if (vision_analysis and vision_analysis.fall_reason_vi)
+            else ("Tư thế nghi té ngã từ Pose Offline" if event_fall_hit else None)
+        ),
         vision_provider=vision_analysis.provider if vision_analysis else None,
         vision_model=vision_analysis.model if vision_analysis else None,
         vision_latency_ms=vision_analysis.latency_ms if vision_analysis else None,
@@ -998,6 +1306,8 @@ def _execute_pipeline(
             is_fall_alert=is_fall_alert,
             fall_reason=event.fall_reason_vi or "",
             suspicious_flags=suspicious_flags,
+            risk_score=event.risk_score,
+            behavior_tag=event.behavior_tag or "",
         )
         event.telegram_sent = telegram_sent
         if not is_fall_alert:
@@ -1006,6 +1316,45 @@ def _execute_pipeline(
     db.commit()
     db.refresh(event)
     cache.invalidate("events")
+
+    if should_notify:
+        n_cat = (
+            "fall"
+            if is_fall_alert
+            else ("tamper" if tamper_res.flags else ("package" if package_missing_alert else "alert"))
+        )
+        n_sev = (
+            "red"
+            if (alert_level == "RED" or is_fall_alert)
+            else ("yellow" if alert_level == "YELLOW" else "green")
+        )
+        n_title = (
+            f"⚠️ NGHI VẤN TÉ NGÃ — {camera.name}"
+            if is_fall_alert
+            else (
+                f"🚨 Phá hoại camera: {camera.name}"
+                if tamper_res.flags
+                else (
+                    f"📦 Mất kiện hàng: {camera.name}"
+                    if package_missing_alert
+                    else f"[{alert_level}] {camera.name} ({result.person_count} người)"
+                )
+            )
+        )
+        n_body = (event.ai_description or notes or f"Chế độ {house_mode.upper()}")[:260]
+        create_notification(
+            db,
+            category=n_cat,
+            severity=n_sev,
+            title=n_title,
+            body=n_body,
+            camera_id=camera.id,
+            event_id=event.id,
+            incident_id=event.incident_id,
+            thumbnail_url=to_storage_url(str(event.thumbnail_path or event.annotated_image_path)),
+            deep_link=f"/?tab=timeline&eventId={event.id}",
+            actions=["ack", "snooze_15m", "mark_fp", "star"],
+        )
 
     get_sse_hub().publish_threadsafe(
         "new_event",

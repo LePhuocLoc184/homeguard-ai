@@ -169,6 +169,12 @@ def _migrate_sqlite_columns(mig_engine: Engine) -> None:
             "night_watch_time": "VARCHAR(8) NOT NULL DEFAULT '23:00'",
             "last_night_watch_date": "VARCHAR(16)",
             "last_vacation_morning_date": "VARCHAR(16)",
+            "llm_skipped_by_offline_ai": "INTEGER NOT NULL DEFAULT 0",
+            "llm_skipped_by_dedup": "INTEGER NOT NULL DEFAULT 0",
+            "llm_called_ambiguous": "INTEGER NOT NULL DEFAULT 0",
+            "llm_called_manual": "INTEGER NOT NULL DEFAULT 0",
+            "vapid_public_key": "VARCHAR(256) NOT NULL DEFAULT ''",
+            "vapid_private_key_enc": "TEXT NOT NULL DEFAULT ''",
         },
         "cameras": {
             "roi_polygons_json": "TEXT NOT NULL DEFAULT '[]'",
@@ -195,6 +201,7 @@ def _migrate_sqlite_columns(mig_engine: Engine) -> None:
             "frame_diff_enabled": "BOOLEAN NOT NULL DEFAULT 0",
             "frame_diff_threshold": "FLOAT NOT NULL DEFAULT 0.8",
             "skipped_static_frames": "INTEGER NOT NULL DEFAULT 0",
+            "skipped_illumination_frames": "INTEGER NOT NULL DEFAULT 0",
             "min_ingest_interval_ms": "INTEGER NOT NULL DEFAULT 300",
             "dropped_rate_limit_count": "INTEGER NOT NULL DEFAULT 0",
             "tamper_enabled": "BOOLEAN NOT NULL DEFAULT 1",
@@ -219,6 +226,7 @@ def _migrate_sqlite_columns(mig_engine: Engine) -> None:
         "face_embeddings": {
             "quality_score": "FLOAT",
             "quality_warnings_json": "TEXT NOT NULL DEFAULT '[]'",
+            "lighting_condition": "VARCHAR(16) NOT NULL DEFAULT 'normal'",
         },
         "events": {
             "matched_faces_json": "TEXT NOT NULL DEFAULT '[]'",
@@ -250,6 +258,19 @@ def _migrate_sqlite_columns(mig_engine: Engine) -> None:
             "incident_id": "VARCHAR(64)",
             "escalated_at": "DATETIME",
             "suggested_ignore_zone_json": "TEXT",
+            "risk_score": "INTEGER",
+            "behavior_tag": "VARCHAR(48)",
+            "scene_reasoning_vi": "TEXT",
+            "pose_fall_score": "FLOAT",
+            "pose_label": "VARCHAR(32)",
+            "reid_match_score": "FLOAT",
+            "reid_matched_camera": "VARCHAR(120)",
+            "suggested_face_id": "INTEGER",
+            "suggested_face_name": "VARCHAR(120)",
+            "suggested_face_score": "FLOAT",
+            "spoof_risk_score": "FLOAT",
+            "transient_single_frame": "BOOLEAN NOT NULL DEFAULT 0",
+            "llm_gate_decision": "VARCHAR(48)",
             "thumbnail_path": "VARCHAR(512)",
             "deleted_at": "DATETIME",
         },
@@ -430,6 +451,98 @@ def _apply_postgres_migrations(mig_engine: Engine) -> None:
                 "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS rejected_bad_token_count BIGINT NOT NULL DEFAULT 0",
             ],
         ),
+        (
+            "010_phase8_smart_ai_brain",
+            "Add Phase 8 Smart AI Brain columns on events (risk_score, behavior_tag, pose, reid, active face)",
+            [
+                "ALTER TABLE events ADD COLUMN IF NOT EXISTS risk_score INTEGER",
+                "ALTER TABLE events ADD COLUMN IF NOT EXISTS behavior_tag VARCHAR(48)",
+                "ALTER TABLE events ADD COLUMN IF NOT EXISTS scene_reasoning_vi TEXT",
+                "ALTER TABLE events ADD COLUMN IF NOT EXISTS pose_fall_score DOUBLE PRECISION",
+                "ALTER TABLE events ADD COLUMN IF NOT EXISTS reid_match_score DOUBLE PRECISION",
+                "ALTER TABLE events ADD COLUMN IF NOT EXISTS reid_matched_camera VARCHAR(120)",
+                "ALTER TABLE events ADD COLUMN IF NOT EXISTS suggested_face_id INTEGER",
+                "ALTER TABLE events ADD COLUMN IF NOT EXISTS suggested_face_name VARCHAR(120)",
+                "CREATE INDEX IF NOT EXISTS ix_events_risk_hot ON events (risk_score DESC, created_at DESC) WHERE risk_score >= 70 AND deleted_at IS NULL",
+            ],
+        ),
+        (
+            "011_phase8_vision_cascade",
+            "Vision-First AI Brain & Smart LLM Cascade telemetry, lighting, tracker, spoof & gate columns",
+            [
+                "ALTER TABLE system_state ADD COLUMN IF NOT EXISTS llm_skipped_by_offline_ai BIGINT NOT NULL DEFAULT 0",
+                "ALTER TABLE system_state ADD COLUMN IF NOT EXISTS llm_skipped_by_dedup BIGINT NOT NULL DEFAULT 0",
+                "ALTER TABLE system_state ADD COLUMN IF NOT EXISTS llm_called_ambiguous BIGINT NOT NULL DEFAULT 0",
+                "ALTER TABLE system_state ADD COLUMN IF NOT EXISTS llm_called_manual BIGINT NOT NULL DEFAULT 0",
+                "ALTER TABLE cameras ADD COLUMN IF NOT EXISTS skipped_illumination_frames BIGINT NOT NULL DEFAULT 0",
+                "ALTER TABLE face_embeddings ADD COLUMN IF NOT EXISTS lighting_condition VARCHAR(16) NOT NULL DEFAULT 'normal'",
+                "ALTER TABLE events ADD COLUMN IF NOT EXISTS pose_label VARCHAR(32)",
+                "ALTER TABLE events ADD COLUMN IF NOT EXISTS suggested_face_score DOUBLE PRECISION",
+                "ALTER TABLE events ADD COLUMN IF NOT EXISTS spoof_risk_score DOUBLE PRECISION",
+                "ALTER TABLE events ADD COLUMN IF NOT EXISTS transient_single_frame BOOLEAN NOT NULL DEFAULT false",
+                "ALTER TABLE events ADD COLUMN IF NOT EXISTS llm_gate_decision VARCHAR(48)",
+            ],
+        ),
+        (
+            "012_web_notifications_push",
+            "Add unified notifications & Web Push (VAPID) tables and system_state VAPID columns",
+            [
+                "ALTER TABLE system_state ADD COLUMN IF NOT EXISTS vapid_public_key VARCHAR(256) NOT NULL DEFAULT ''",
+                "ALTER TABLE system_state ADD COLUMN IF NOT EXISTS vapid_private_key_enc TEXT NOT NULL DEFAULT ''",
+                """
+                CREATE TABLE IF NOT EXISTS notifications (
+                    id BIGSERIAL PRIMARY KEY,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    category VARCHAR(24) NOT NULL,
+                    severity VARCHAR(16) NOT NULL DEFAULT 'info',
+                    title VARCHAR(200) NOT NULL,
+                    body TEXT NOT NULL DEFAULT '',
+                    camera_id VARCHAR(64),
+                    event_id BIGINT,
+                    incident_id VARCHAR(64),
+                    thumbnail_url VARCHAR(512),
+                    deep_link VARCHAR(256) NOT NULL DEFAULT '/?open=notifications',
+                    action_payload_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+                    actions_taken_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+                    is_read BOOLEAN NOT NULL DEFAULT false,
+                    read_at TIMESTAMPTZ,
+                    expires_at TIMESTAMPTZ
+                )
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS push_subscriptions (
+                    id SERIAL PRIMARY KEY,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    endpoint TEXT NOT NULL UNIQUE,
+                    p256dh VARCHAR(256) NOT NULL,
+                    auth VARCHAR(128) NOT NULL,
+                    device_label VARCHAR(120) NOT NULL DEFAULT '',
+                    platform VARCHAR(24) NOT NULL DEFAULT 'desktop',
+                    prefs_json JSONB NOT NULL DEFAULT '{"red": true, "fall": true, "yellow": true, "tamper_offline": true, "night_watch": true, "digest": true, "sos": true, "sound_enabled": false}'::jsonb,
+                    is_active BOOLEAN NOT NULL DEFAULT true,
+                    fail_count INTEGER NOT NULL DEFAULT 0,
+                    last_success_at TIMESTAMPTZ,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                )
+                """,
+                "CREATE INDEX IF NOT EXISTS ix_notifications_unread_created ON notifications (is_read, created_at DESC)",
+                "CREATE INDEX IF NOT EXISTS ix_notifications_cat_created ON notifications (category, created_at DESC)",
+                "CREATE INDEX IF NOT EXISTS ix_notifications_created_desc ON notifications (created_at DESC)",
+                "CREATE INDEX IF NOT EXISTS ix_push_subscriptions_user ON push_subscriptions (user_id, is_active)",
+                """
+                DO $$
+                BEGIN
+                    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'homeguard_app') THEN
+                        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE notifications, push_subscriptions TO homeguard_app;
+                        GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO homeguard_app;
+                    END IF;
+                EXCEPTION WHEN insufficient_privilege THEN
+                    RAISE NOTICE 'Role grant update requires owner privileges; skipped.';
+                END $$;
+                """,
+            ],
+        ),
     ]
 
     with mig_engine.connect() as conn:
@@ -473,6 +586,10 @@ def _create_sqlite_indexes(mig_engine: Engine) -> None:
         "CREATE INDEX IF NOT EXISTS ix_events_fall_hot ON events (created_at DESC) WHERE fall_detected = 1 AND deleted_at IS NULL",
         "CREATE INDEX IF NOT EXISTS ix_events_starred_hot ON events (created_at DESC) WHERE is_starred = 1",
         "CREATE INDEX IF NOT EXISTS ix_events_incident_id ON events (incident_id, created_at DESC)",
+        "CREATE INDEX IF NOT EXISTS ix_notifications_unread_created ON notifications (is_read, created_at DESC)",
+        "CREATE INDEX IF NOT EXISTS ix_notifications_cat_created ON notifications (category, created_at DESC)",
+        "CREATE INDEX IF NOT EXISTS ix_notifications_created_desc ON notifications (created_at DESC)",
+        "CREATE INDEX IF NOT EXISTS ix_push_subscriptions_user ON push_subscriptions (user_id, is_active)",
     ]
     with mig_engine.begin() as conn:
         for stmt in stmts:
@@ -513,9 +630,9 @@ def init_db() -> None:
                         "VALUES (:v, :d, :c, :t)"
                     ),
                     {
-                        "v": "008_sqlite_wave3",
-                        "d": "SQLite Wave 3 surveillance modes, incidents & member_presences",
-                        "c": "sqlite-p7w3",
+                        "v": "012_sqlite_web_notifications_push",
+                        "d": "SQLite Web Notification Center & Web Push VAPID tables",
+                        "c": "sqlite-webpush-012",
                         "t": datetime.now(timezone.utc).isoformat(),
                     },
                 )

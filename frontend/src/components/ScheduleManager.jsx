@@ -304,7 +304,11 @@ export default function ScheduleManager({ status, onStatusRefresh, isAdmin = tru
                     if (onStatusRefresh) await onStatusRefresh();
                   }}
                 />
-                <span>Báo Telegram khi lịch tự đổi chế độ</span>
+                <span>
+                  {status?.telegram_ui_hidden ?? true
+                    ? 'Báo thông báo khi lịch tự đổi chế độ'
+                    : 'Báo Telegram khi lịch tự đổi chế độ'}
+                </span>
               </label>
             )}
           </Card>

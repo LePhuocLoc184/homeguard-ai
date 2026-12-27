@@ -252,6 +252,8 @@ export const api = {
     request(`/api/cameras/${encodeURIComponent(cameraId)}/diagnostics`),
   getCameraHeatmap: (cameraId, days = 7) =>
     request(`/api/cameras/${encodeURIComponent(cameraId)}/heatmap?days=${days}`),
+  getSuggestedIgnoreZones: (cameraId, days = 14) =>
+    request(`/api/cameras/${encodeURIComponent(cameraId)}/suggested-ignore-zones?days=${days}`),
   deleteCamera: (cameraId) =>
     request(`/api/cameras/${encodeURIComponent(cameraId)}`, { method: 'DELETE' }),
 
@@ -295,6 +297,7 @@ export const api = {
     return request(`/api/events?${params.toString()}`, signal ? { signal } : {});
   },
   ackEvent: (eventId) => request(`/api/events/${eventId}/ack`, { method: 'POST' }),
+  analyzeEventAi: (eventId) => request(`/api/events/${eventId}/analyze-ai`, { method: 'POST' }),
   restoreEvent: (eventId) => request(`/api/events/${eventId}/restore`, { method: 'POST' }),
   permanentDeleteEvent: (eventId) => request(`/api/events/${eventId}/permanent`, { method: 'DELETE' }),
   enrollFaceFromEvent: (eventId, payload) =>
@@ -383,11 +386,15 @@ export const api = {
     request(`/api/schedules/${scheduleId}`, { method: 'DELETE' }),
 
   // Assistant
-  askAssistant: (question, cameraId = null) =>
+  askAssistant: (question, cameraId = null, sessionId = null) =>
     request('/api/assistant/ask', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question, camera_id: cameraId || null }),
+      body: JSON.stringify({
+        question,
+        camera_id: cameraId || null,
+        session_id: sessionId || null,
+      }),
     }),
 
   // Analytics & Admin
@@ -460,4 +467,43 @@ export const api = {
     }),
   revokeApiToken: (id) => request(`/api/admin/api-tokens/${id}`, { method: 'DELETE' }),
   testEscalation: () => request('/api/admin/test-escalation', { method: 'POST' }),
+
+  // Unified Notifications & Web Push (VAPID)
+  listNotifications: ({ tab = 'all', limit = 40, cursor = null } = {}) => {
+    const params = new URLSearchParams({ tab, limit: String(limit) });
+    if (cursor) params.set('cursor', cursor);
+    return request(`/api/notifications?${params.toString()}`);
+  },
+  markNotificationRead: (id) =>
+    request(`/api/notifications/${id}/read`, { method: 'POST' }),
+  markAllNotificationsRead: () =>
+    request('/api/notifications/read-all', { method: 'POST' }),
+  actOnNotification: (id, action) =>
+    request(`/api/notifications/${id}/action`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action }),
+    }),
+  getPushPublicKey: () => request('/api/notifications/push/public-key'),
+  listPushDevices: () => request('/api/notifications/push/devices'),
+  subscribePushDevice: (payload) =>
+    request('/api/notifications/push/subscribe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  updatePushDevice: (id, payload) =>
+    request(`/api/notifications/push/devices/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  deletePushDevice: (id) =>
+    request(`/api/notifications/push/devices/${id}`, { method: 'DELETE' }),
+  testWebPush: (deviceId = null) =>
+    request('/api/notifications/push/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ device_id: deviceId }),
+    }),
 };

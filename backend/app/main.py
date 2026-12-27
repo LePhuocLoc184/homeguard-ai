@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config import get_settings
-from app.database import init_db
+from app.database import db_session, init_db
 from app.routers import (
     admin,
     analytics,
@@ -25,6 +25,7 @@ from app.routers import (
     hooks,
     ingest,
     media,
+    notifications,
     schedules,
     stream,
     system,
@@ -33,6 +34,7 @@ from app.services.ai_queue import get_ai_worker_pool
 from app.services.escalation_service import escalation_worker
 from app.services.ftp_server import FTPServerManager
 from app.services.health_service import health_check_worker
+from app.services.notification_service import ensure_vapid_keys
 from app.services.retention_service import retention_worker
 from app.services.scheduler_service import schedule_worker
 from app.services.sse_service import get_sse_hub
@@ -54,13 +56,18 @@ async def lifespan(_app: FastAPI):
     """Manage startup and shutdown of DB, SSE, FTP/FTPS, Telegram, retention, health, scheduler & escalation."""
     settings.ensure_directories()
     init_db()
+    with db_session() as _db:
+        ensure_vapid_keys(_db)
     get_sse_hub().bind_loop(asyncio.get_running_loop())
 
     ftp_manager = FTPServerManager()
     ftp_manager.start()
 
     telegram_service = get_telegram_service()
-    await telegram_service.start()
+    if settings.telegram_enabled:
+        await telegram_service.start()
+    else:
+        logger.info("Telegram bot disabled (TELEGRAM_ENABLED=false); Notification Center & Web Push active.")
 
     stop_event = asyncio.Event()
     bg_tasks = [
@@ -181,6 +188,7 @@ app.include_router(schedules.router)
 app.include_router(assistant.router)
 app.include_router(analytics.router)
 app.include_router(admin.router)
+app.include_router(notifications.router)
 app.include_router(stream.router)
 app.include_router(media.router)
 
@@ -202,5 +210,10 @@ if frontend_dist.exists() and (frontend_dist / "index.html").exists():
     def serve_spa(full_path: str):
         candidate = frontend_dist / full_path
         if full_path and candidate.is_file():
-            return FileResponse(candidate)
+            resp = FileResponse(candidate)
+            if full_path in {"sw.js", "manifest.webmanifest"}:
+                resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+            if full_path == "sw.js":
+                resp.headers["Service-Worker-Allowed"] = "/"
+            return resp
         return FileResponse(frontend_dist / "index.html")

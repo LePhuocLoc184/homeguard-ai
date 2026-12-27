@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from app.config import get_settings
 from app.database import db_session
 from app.models import Camera, SystemState
+from app.services.notification_service import create_notification
 from app.services.sse_service import get_sse_hub
 from app.services.telegram_bot import get_telegram_service
 
@@ -40,6 +41,16 @@ def check_camera_health_once() -> int:
                     f"✅ [HẾT BẢO TRÌ TOÀN NHÀ] Hệ thống đã tự bật lại cảnh báo bình thường"
                     + (f" ({prev_note})." if prev_note else ".")
                 )
+                create_notification(
+                    db,
+                    category="system",
+                    severity="info",
+                    title="Hết thời gian bảo trì toàn nhà",
+                    body="Hệ thống đã tự động bật lại cảnh báo bình thường"
+                    + (f" ({prev_note})." if prev_note else "."),
+                    deep_link="/?tab=overview",
+                    actions=[],
+                )
                 get_sse_hub().publish_threadsafe("mode_changed", {"maintenance_until": None})
 
         cameras = db.query(Camera).all()
@@ -53,6 +64,17 @@ def check_camera_health_once() -> int:
                 telegram.send_text_sync(
                     f"✅ [HẾT BẢO TRÌ CAMERA] '{cam.name}' ({cam.id}) đã tự bật lại cảnh báo"
                     + (f" ({prev_note})." if prev_note else ".")
+                )
+                create_notification(
+                    db,
+                    category="system",
+                    severity="info",
+                    title=f"Hết bảo trì: {cam.name}",
+                    body="Camera đã tự bật lại cảnh báo bình thường"
+                    + (f" ({prev_note})." if prev_note else "."),
+                    camera_id=cam.id,
+                    deep_link="/?tab=cameras",
+                    actions=[],
                 )
                 get_sse_hub().publish_threadsafe("camera_updated", {"camera_id": cam.id})
 
@@ -77,6 +99,16 @@ def check_camera_health_once() -> int:
                 )
                 logger.warning(msg.replace("\n", " | "))
                 telegram.send_text_sync(msg)
+                create_notification(
+                    db,
+                    category="offline",
+                    severity="red",
+                    title=f"Camera mất kết nối: {cam.name}",
+                    body=f"Không nhận ảnh mới quá {cam.offline_timeout_minutes} phút.",
+                    camera_id=cam.id,
+                    deep_link="/?tab=cameras",
+                    actions=[],
+                )
                 get_sse_hub().publish_threadsafe(
                     "camera_updated", {"camera_id": cam.id, "is_offline": True}
                 )
@@ -96,6 +128,15 @@ def check_camera_health_once() -> int:
                 telegram.send_text_sync(
                     f"⚠️ [CẢNH BÁO Ổ ĐĨA VPS] Dung lượng trống chỉ còn {free_pct:.1f}% "
                     f"({disk.free / (1024**3):.2f} GB). Hãy kiểm tra hoặc dọn ảnh cũ!"
+                )
+                create_notification(
+                    db,
+                    category="system",
+                    severity="red",
+                    title=f"Ổ đĩa còn thấp ({free_pct:.1f}%)",
+                    body=f"Dung lượng trống còn {disk.free / (1024**3):.2f} GB. Nên dọn ảnh cũ trong Quản trị.",
+                    deep_link="/?tab=system",
+                    actions=[],
                 )
 
     return newly_offline

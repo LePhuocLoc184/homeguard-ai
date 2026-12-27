@@ -95,7 +95,10 @@ export default function WallboardModal({
         <div className="flex flex-wrap items-center justify-center gap-3 border-b border-[#D94E2D] bg-[#D94E2D]/20 px-4 py-2 text-xs font-semibold text-[#FCA5A5]">
           <div className="flex items-center gap-2">
             <Siren className="h-4 w-4 shrink-0" />
-            <span>TRẠNG THÁI KHẨN CẤP SOS ĐANG KÍCH HOẠT! Kiểm tra ngay camera và Telegram.</span>
+            <span>
+              TRẠNG THÁI KHẨN CẤP SOS ĐANG KÍCH HOẠT! Kiểm tra ngay camera
+              {(status?.telegram_ui_hidden ?? true) ? ' và Trung tâm Thông báo.' : ' và Telegram.'}
+            </span>
           </div>
           {onClearPanic && (
             <button

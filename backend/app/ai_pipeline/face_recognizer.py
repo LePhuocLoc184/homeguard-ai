@@ -117,17 +117,43 @@ def compute_face_quality(image_bgr: np.ndarray, face_row: np.ndarray) -> Tuple[f
     return total, warnings
 
 
-def check_anti_spoof_heuristic(image_bgr: np.ndarray, face_row: np.ndarray) -> Tuple[bool, str]:
-    """Heuristic Anti-Spoofing Lite: detect strong screen glare clipping or monochrome print flatness."""
+def classify_face_lighting(image_bgr: np.ndarray, face_row: Optional[np.ndarray] = None) -> str:
+    """Classify face sample lighting as 'dark', 'normal', or 'bright'."""
     if image_bgr is None or image_bgr.size == 0:
-        return False, ""
+        return "normal"
+    crop = image_bgr
+    if face_row is not None and len(face_row) >= 4:
+        img_h, img_w = image_bgr.shape[:2]
+        fx, fy, fw, fh = [float(v) for v in face_row[:4]]
+        x1, y1 = max(0, int(fx)), max(0, int(fy))
+        x2, y2 = min(img_w, int(fx + fw)), min(img_h, int(fy + fh))
+        if (x2 - x1) >= 12 and (y2 - y1) >= 12:
+            crop = image_bgr[y1:y2, x1:x2]
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    mean_lum = float(np.mean(gray))
+    if mean_lum < 72.0:
+        return "dark"
+    if mean_lum > 185.0:
+        return "bright"
+    return "normal"
+
+
+def compute_spoof_risk_heuristic(
+    image_bgr: np.ndarray, face_row: np.ndarray
+) -> Tuple[bool, float, str]:
+    """Heuristic Anti-Spoofing Lite (NOT liveness hardware):
+    Combines screen specular glare, monochrome print flatness, 2D FFT high-frequency moiré ring energy,
+    and sharp rectangular phone/card border alignment around the face crop.
+    """
+    if image_bgr is None or image_bgr.size == 0 or face_row is None or len(face_row) < 4:
+        return False, 0.0, ""
     img_h, img_w = image_bgr.shape[:2]
     fx, fy, fw, fh = [float(v) for v in face_row[:4]]
     x1, y1 = max(0, int(fx)), max(0, int(fy))
     x2, y2 = min(img_w, int(fx + fw)), min(img_h, int(fy + fh))
     crop = image_bgr[y1:y2, x1:x2]
     if crop.size == 0 or crop.shape[0] < 24 or crop.shape[1] < 24:
-        return False, ""
+        return False, 0.0, ""
 
     hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
     _h, s_chan, v_chan = cv2.split(hsv)
@@ -135,12 +161,63 @@ def check_anti_spoof_heuristic(image_bgr: np.ndarray, face_row: np.ndarray) -> T
     sat_std = float(np.std(s_chan))
     sat_mean = float(np.mean(s_chan))
 
-    # Screen specular reflection + washed chroma OR near-grayscale printed photo
+    risk = 0.0
+    reasons: List[str] = []
     if glare_ratio > 0.22 and sat_std < 18.0:
-        return True, "screen_glare_artifact"
+        risk += 0.62
+        reasons.append("screen_glare_artifact")
+    elif glare_ratio > 0.12 and sat_std < 22.0:
+        risk += 0.28
+
     if sat_mean < 10.0 and sat_std < 5.5:
-        return True, "flat_chroma_print"
-    return False, ""
+        risk += 0.60
+        reasons.append("flat_chroma_print")
+
+    # 2D FFT high-frequency moiré periodic peak energy on standardized 64x64 grayscale patch
+    gray64 = cv2.resize(v_chan, (64, 64), interpolation=cv2.INTER_AREA).astype(np.float32)
+    gray64 -= float(np.mean(gray64))
+    fft_mag = np.abs(np.fft.fftshift(np.fft.fft2(gray64)))
+    yy, xx = np.ogrid[:64, :64]
+    rr = np.sqrt((yy - 32.0) ** 2 + (xx - 32.0) ** 2)
+    hf_ring = fft_mag[(rr >= 14.0) & (rr <= 29.0)]
+    if hf_ring.size > 0:
+        hf_mean = float(np.mean(hf_ring)) + 1e-5
+        hf_peak_ratio = float(np.max(hf_ring)) / hf_mean
+        if hf_peak_ratio >= 8.2:
+            risk += 0.45
+            reasons.append("fft_moire_pattern")
+        elif hf_peak_ratio >= 6.4:
+            risk += 0.20
+
+    # Rectangular bezel / card frame border heuristic around expanded face box
+    bx1 = max(0, int(round(fx - 0.18 * fw)))
+    by1 = max(0, int(round(fy - 0.18 * fh)))
+    bx2 = min(img_w, int(round(fx + 1.18 * fw)))
+    by2 = min(img_h, int(round(fy + 1.18 * fh)))
+    ext = image_bgr[by1:by2, bx1:bx2]
+    if ext.shape[0] >= 32 and ext.shape[1] >= 32:
+        ext_gray = cv2.cvtColor(ext, cv2.COLOR_BGR2GRAY)
+        gx = np.abs(cv2.Sobel(ext_gray, cv2.CV_32F, 1, 0, ksize=3))
+        gy = np.abs(cv2.Sobel(ext_gray, cv2.CV_32F, 0, 1, ksize=3))
+        eh, ew = ext_gray.shape[:2]
+        band_w = max(2, int(ew * 0.12))
+        band_h = max(2, int(eh * 0.12))
+        vert_border = float(np.mean(gx[:, :band_w]) + np.mean(gx[:, ew - band_w :])) * 0.5
+        horiz_border = float(np.mean(gy[:band_h, :]) + np.mean(gy[eh - band_h :, :])) * 0.5
+        inner_grad = float(np.mean(gx[band_h : eh - band_h, band_w : ew - band_w])) + 1.0
+        if vert_border > 55.0 and horiz_border > 55.0 and (vert_border / inner_grad) > 2.2:
+            risk += 0.34
+            reasons.append("rectangular_bezel_frame")
+
+    final_risk = round(max(0.0, min(1.0, risk)), 3)
+    is_spoof = final_risk >= 0.65
+    return is_spoof, final_risk, ",".join(reasons)
+
+
+def check_anti_spoof_heuristic(image_bgr: np.ndarray, face_row: np.ndarray) -> Tuple[bool, str]:
+    """Backwards-compatible wrapper around compute_spoof_risk_heuristic."""
+    is_sp, _score, reason = compute_spoof_risk_heuristic(image_bgr, face_row)
+    return is_sp, reason
 
 
 class FaceEngine:
@@ -227,6 +304,14 @@ class FaceEngine:
             emb = self._extract_tta_embedding_unlocked(image_bgr, face_row)
             return [float(v) for v in emb], quality, warnings
 
+    def extract_single_face_with_quality_and_lighting(
+        self, image_bgr: np.ndarray
+    ) -> Tuple[List[float], float, List[str], str]:
+        """Extract TTA 128-D embedding, quality score, warnings & lighting condition ('dark'|'normal'|'bright')."""
+        emb, quality, warnings = self.extract_single_face_with_quality(image_bgr)
+        lighting = classify_face_lighting(image_bgr)
+        return emb, quality, warnings, lighting
+
     def extract_single_face_embedding(self, image_bgr: np.ndarray) -> List[float]:
         emb, _q, _w = self.extract_single_face_with_quality(image_bgr)
         return emb
@@ -257,9 +342,9 @@ class FaceEngine:
 
             scored.sort(key=lambda x: x[0], reverse=True)
             _, best_face, best_q, best_warns = scored[0]
-            is_spoof, _ = check_anti_spoof_heuristic(crop_bgr, best_face)
+            is_spoof, spoof_risk, _ = compute_spoof_risk_heuristic(crop_bgr, best_face)
             tta_vec = self._extract_tta_embedding_unlocked(crop_bgr, best_face)
-            return tta_vec, best_q, best_warns, is_spoof
+            return tta_vec, best_q, best_warns, is_spoof, spoof_risk
 
     @staticmethod
     def score_against_profile(feat_vec: np.ndarray, stored_vectors: List[List[float]]) -> float:
@@ -331,6 +416,7 @@ class FaceRecognizerStage(PipelineStage):
         profiles = face_index.profiles
         sample_mat = face_index.sample_matrix
         sample_prof_idx = face_index.sample_profile_idx
+        sample_weights = getattr(face_index, "sample_weights", None)
         centroid_mat = face_index.centroid_matrix
 
         notes: List[str] = []
@@ -353,8 +439,14 @@ class FaceRecognizerStage(PipelineStage):
                 notes.append("Person detected: face_not_visible -> RED")
                 continue
 
-            feat, q_score, q_warns, is_spoof = extracted
+            if len(extracted) >= 5:
+                feat, q_score, q_warns, is_spoof, spoof_risk = extracted[:5]
+            else:
+                feat, q_score, q_warns, is_spoof = extracted[:4]
+                spoof_risk = 0.75 if is_spoof else 0.0
+
             det.metadata["face_quality"] = q_score
+            det.metadata["spoof_risk_score"] = round(float(spoof_risk), 3)
             if q_warns:
                 det.metadata["face_warnings"] = q_warns
 
@@ -362,7 +454,7 @@ class FaceRecognizerStage(PipelineStage):
                 det.metadata["trust_level"] = "RED" if context.house_mode == "away" else "YELLOW"
                 det.metadata["face_reason"] = "possible_spoof"
                 det.metadata["possible_spoof"] = True
-                notes.append("Anti-spoof heuristic triggered -> possible_spoof")
+                notes.append(f"Anti-spoof heuristic triggered (risk={spoof_risk:.2f}) -> possible_spoof")
                 continue
 
             if profiles and sample_mat is not None and centroid_mat is not None:
@@ -372,11 +464,20 @@ class FaceRecognizerStage(PipelineStage):
 
                 scored = []
                 for p_i, prof in enumerate(profiles):
-                    p_sims = np.sort(all_sample_sims[sample_prof_idx == p_i])[::-1]
-                    k = min(3, len(p_sims))
-                    topk_mean = float(np.mean(p_sims[:k])) if k > 0 else -1.0
+                    mask_p = sample_prof_idx == p_i
+                    p_sims = all_sample_sims[mask_p]
+                    if len(p_sims) == 0:
+                        continue
+                    order_idx = np.argsort(p_sims)[::-1]
+                    k = min(3, len(order_idx))
+                    top_idx = order_idx[:k]
+                    if sample_weights is not None and len(sample_weights) == len(all_sample_sims):
+                        p_w = sample_weights[mask_p][top_idx]
+                        weighted_topk = float(np.sum(p_sims[top_idx] * p_w) / max(float(np.sum(p_w)), 1e-6))
+                    else:
+                        weighted_topk = float(np.mean(p_sims[top_idx]))
                     c_sim = float(all_centroid_sims[p_i])
-                    scored.append((0.7 * topk_mean + 0.3 * c_sim, prof))
+                    scored.append((0.72 * weighted_topk + 0.28 * c_sim, prof))
                 ranked = sorted(scored, key=lambda item: item[0], reverse=True)
             else:
                 ranked = []
@@ -389,7 +490,28 @@ class FaceRecognizerStage(PipelineStage):
                 det.metadata["trust_level"] = "RED"
                 det.metadata["face_reason"] = "unknown_face"
                 det.metadata["similarity"] = round(max(best_score, 0.0), 3)
-                notes.append(f"Unknown face (best={max(best_score, 0.0):.2f}) -> RED")
+                # Phase 8: 1-Click Active Learning suggestion ONLY for high-quality clear faces near threshold
+                # Security invariant: NEVER auto-upgrade RED -> GREEN and NEVER enroll masked/spoofed/blurry faces.
+                near_band_low = max(0.05, context.face_match_threshold - 0.08)
+                clear_margin = (
+                    len(ranked) == 1
+                    or (best_score - second_score) >= context.face_ambiguity_margin
+                )
+                if (
+                    best_profile is not None
+                    and not is_spoof
+                    and q_score >= 60.0
+                    and best_score >= near_band_low
+                    and clear_margin
+                ):
+                    det.metadata["suggested_face_id"] = int(best_profile["id"])
+                    det.metadata["suggested_face_name"] = str(best_profile["name"])
+                    det.metadata["suggested_face_similarity"] = round(best_score, 3)
+                    notes.append(
+                        f"Unknown face near '{best_profile['name']}' (sim={best_score:.2f}, q={q_score:.0f}) -> RED (Active Learning candidate)"
+                    )
+                else:
+                    notes.append(f"Unknown face (best={max(best_score, 0.0):.2f}) -> RED")
                 continue
 
             # Ambiguity margin check when >= 2 enrolled members exist

@@ -48,6 +48,7 @@ class PipelineContext:
     yolo_model_variant: str = "yolo11n"
     tracked_classes: List[str] = field(default_factory=lambda: ["person"])
     package_watch_enabled: bool = False
+    fall_detection_enabled: bool = False
     prev_centroids: List[Tuple[float, float]] = field(default_factory=list)
 
 
@@ -72,6 +73,12 @@ class PipelineResult:
     crossed_in: int = 0
     crossed_out: int = 0
     curr_centroids: List[Tuple[float, float]] = field(default_factory=list)
+    pose_fall_score: Optional[float] = None
+    pose_label: Optional[str] = None
+    suggested_face_id: Optional[int] = None
+    suggested_face_name: Optional[str] = None
+    suggested_face_score: Optional[float] = None
+    spoof_risk_score: Optional[float] = None
 
 
 class PipelineStage(ABC):

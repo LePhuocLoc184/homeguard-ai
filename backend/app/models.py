@@ -273,6 +273,18 @@ class SystemState(Base):
     vision_enable_on_yellow: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     vision_daily_date: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
     vision_daily_calls: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    llm_skipped_by_offline_ai: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"), nullable=False, default=0
+    )
+    llm_skipped_by_dedup: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"), nullable=False, default=0
+    )
+    llm_called_ambiguous: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"), nullable=False, default=0
+    )
+    llm_called_manual: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"), nullable=False, default=0
+    )
 
     # Daily Digest
     daily_digest_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
@@ -326,6 +338,12 @@ class SystemState(Base):
     )
     last_vacation_morning_date: Mapped[Optional[str]] = mapped_column(
         String(16), nullable=True
+    )
+    vapid_public_key: Mapped[str] = mapped_column(
+        String(256), nullable=False, default=""
+    )
+    vapid_private_key_enc: Mapped[str] = mapped_column(
+        Text, nullable=False, default=""
     )
 
     updated_at: Mapped[datetime] = mapped_column(
@@ -401,6 +419,9 @@ class Camera(Base):
     frame_diff_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     frame_diff_threshold: Mapped[float] = mapped_column(Float, default=0.8, nullable=False)
     skipped_static_frames: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"), default=0, nullable=False
+    )
+    skipped_illumination_frames: Mapped[int] = mapped_column(
         BigInteger().with_variant(Integer, "sqlite"), default=0, nullable=False
     )
     min_ingest_interval_ms: Mapped[int] = mapped_column(Integer, default=300, nullable=False)
@@ -535,6 +556,21 @@ class Event(Base):
     suggested_ignore_zone_json: Mapped[Optional[str]] = mapped_column(
         JsonbText, nullable=True
     )
+    # Phase 8: Smart AI Brain (Risk Score, Behavior Tag, Pose Fall, Cross-Cam Re-ID, Active Face Hint)
+    risk_score: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    behavior_tag: Mapped[Optional[str]] = mapped_column(String(48), nullable=True)
+    scene_reasoning_vi: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    pose_fall_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    pose_label: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    reid_match_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    reid_matched_camera: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    suggested_face_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    suggested_face_name: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    suggested_face_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    spoof_risk_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    transient_single_frame: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    llm_gate_decision: Mapped[Optional[str]] = mapped_column(String(48), nullable=True)
+
     deleted_at: Mapped[Optional[datetime]] = mapped_column(
         UtcDateTime(), nullable=True, index=True
     )
@@ -587,6 +623,9 @@ class FaceEmbedding(Base):
     quality_warnings_json: Mapped[str] = mapped_column(
         JsonbText, default="[]", nullable=False
     )
+    lighting_condition: Mapped[str] = mapped_column(
+        String(16), default="normal", nullable=False
+    )
     created_at: Mapped[datetime] = mapped_column(
         UtcDateTime(), default=utcnow, nullable=False
     )
@@ -627,6 +666,67 @@ class MemberPresence(Base):
     )
     display_name: Mapped[str] = mapped_column(String(120), nullable=False)
     is_home: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        UtcDateTime(), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class Notification(Base):
+    """Unified Web Notification Center item (replaces Telegram alerts, digests, Night-Watch, SOS)."""
+
+    __tablename__ = "notifications"
+
+    id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        primary_key=True,
+        autoincrement=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        UtcDateTime(), default=utcnow, nullable=False, index=True
+    )
+    category: Mapped[str] = mapped_column(String(24), nullable=False, index=True)
+    severity: Mapped[str] = mapped_column(String(16), nullable=False, default="info")
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    camera_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
+    event_id: Mapped[Optional[int]] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"), nullable=True, index=True
+    )
+    incident_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    thumbnail_url: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    deep_link: Mapped[str] = mapped_column(
+        String(256), nullable=False, default="/?open=notifications"
+    )
+    action_payload_json: Mapped[str] = mapped_column(JsonbText, default="[]", nullable=False)
+    actions_taken_json: Mapped[str] = mapped_column(JsonbText, default="{}", nullable=False)
+    is_read: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
+    read_at: Mapped[Optional[datetime]] = mapped_column(UtcDateTime(), nullable=True)
+    expires_at: Mapped[Optional[datetime]] = mapped_column(UtcDateTime(), nullable=True)
+
+
+class PushSubscription(Base):
+    """W3C Web Push (VAPID) subscription for iPhone PWA and Desktop browsers."""
+
+    __tablename__ = "push_subscriptions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    endpoint: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
+    p256dh: Mapped[str] = mapped_column(String(256), nullable=False)
+    auth: Mapped[str] = mapped_column(String(128), nullable=False)
+    device_label: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    platform: Mapped[str] = mapped_column(String(24), nullable=False, default="desktop")
+    prefs_json: Mapped[str] = mapped_column(
+        JsonbText,
+        default='{"red": true, "fall": true, "yellow": true, "tamper_offline": true, "night_watch": true, "digest": true, "sos": true, "sound_enabled": false}',
+        nullable=False,
+    )
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    fail_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_success_at: Mapped[Optional[datetime]] = mapped_column(UtcDateTime(), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         UtcDateTime(), default=utcnow, onupdate=utcnow, nullable=False
     )

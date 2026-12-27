@@ -14,6 +14,7 @@ from app.database import db_session
 from app.models import Camera, Event, FaceEmbedding
 from app.services.camera_service import storage_url_to_path
 from app.services.event_service import unlink_event_files
+from app.services.notification_service import cleanup_old_notifications
 
 logger = logging.getLogger(__name__)
 
@@ -180,6 +181,7 @@ async def retention_worker(stop_event: asyncio.Event) -> None:
     while not stop_event.is_set():
         try:
             await asyncio.to_thread(cleanup_old_events, settings.retention_days)
+            await asyncio.to_thread(cleanup_old_notifications, settings.retention_days)
         except Exception as exc:
             logger.error("Auto-retention job failed: %s", exc)
 

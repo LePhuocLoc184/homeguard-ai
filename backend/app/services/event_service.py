@@ -4,10 +4,11 @@ import base64
 import json
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 import cv2
+from PIL import Image
 from sqlalchemy import and_, cast, or_, Text as SAText
 from sqlalchemy.orm import Session, joinedload
 
@@ -94,59 +95,198 @@ def compute_iou(box_a: List[float], box_b: List[float]) -> float:
     if x_right <= x_left or y_bottom <= y_top:
         return 0.0
     inter = (x_right - x_left) * (y_bottom - y_top)
-    area_a = max(1.0, (box_a[2] - box_a[0]) * (box_a[3] - box_a[1]))
-    area_b = max(1.0, (box_b[2] - box_b[0]) * (box_b[3] - box_b[1]))
+    area_a = max(1e-6, (box_a[2] - box_a[0]) * (box_a[3] - box_a[1]))
+    area_b = max(1e-6, (box_b[2] - box_b[0]) * (box_b[3] - box_b[1]))
     return inter / float(area_a + area_b - inter)
 
 
-def record_false_positive_memory(db: Session, event: Event) -> None:
-    """Track recurring static false-positive bounding boxes per camera; suggest Ignore Mask."""
+def _extract_normalized_fp_boxes(event: Event) -> List[List[float]]:
+    """Extract normalized [0..1] bounding boxes from a false-positive event via fast image header read."""
     dets = _safe_json_list(event.detections_json)
-    if not dets or not event.raw_image_path or not Path(event.raw_image_path).is_file():
-        return
+    if not dets:
+        return []
+    w, h = 0, 0
+    for cand_path in (event.raw_image_path, event.annotated_image_path):
+        if cand_path and Path(cand_path).is_file():
+            try:
+                with Image.open(cand_path) as im:
+                    w, h = im.size
+                break
+            except Exception:
+                continue
+    norm_boxes: List[List[float]] = []
+    for d in dets:
+        box = d.get("bbox")
+        if not box or len(box) != 4:
+            continue
+        x1, y1, x2, y2 = [float(v) for v in box]
+        if max(x2, y2) <= 1.05:
+            nb = [
+                round(max(0.0, min(1.0, x1)), 4),
+                round(max(0.0, min(1.0, y1)), 4),
+                round(max(0.0, min(1.0, x2)), 4),
+                round(max(0.0, min(1.0, y2)), 4),
+            ]
+        elif w > 0 and h > 0:
+            nb = [
+                round(max(0.0, min(1.0, x1 / w)), 4),
+                round(max(0.0, min(1.0, y1 / h)), 4),
+                round(max(0.0, min(1.0, x2 / w)), 4),
+                round(max(0.0, min(1.0, y2 / h)), 4),
+            ]
+        else:
+            continue
+        if nb[2] > nb[0] and nb[3] > nb[1]:
+            norm_boxes.append(nb)
+    return norm_boxes
 
+
+def cluster_false_positive_zones(
+    db: Session,
+    camera_id: str,
+    days: int = 14,
+    iou_threshold: float = 0.50,
+    min_occurrences: int = 3,
+) -> List[Dict[str, Any]]:
+    """Cluster 14-day overlapping false-positive bboxes (IoU >= 0.5, count >= 3) into suggested Ignore Zones."""
+    cam = db.query(Camera).filter(Camera.id == camera_id).first()
+    if cam is None:
+        return []
+
+    cutoff = datetime.now(timezone.utc) - timedelta(days=max(1, days))
+    fp_events = (
+        db.query(Event)
+        .filter(
+            Event.camera_id == camera_id,
+            Event.deleted_at.is_(None),
+            Event.is_false_positive.is_(True),
+            Event.created_at >= cutoff,
+        )
+        .order_by(Event.created_at.desc())
+        .limit(200)
+        .all()
+    )
+
+    all_boxes: List[List[float]] = []
+    for ev in fp_events:
+        all_boxes.extend(_extract_normalized_fp_boxes(ev))
+
+    # Also include normalized boxes persisted in static_fp_memory_json if events had trimmed files
+    if not all_boxes:
+        for hb in _safe_json_list(cam.static_fp_memory_json):
+            if isinstance(hb, list) and len(hb) == 4:
+                all_boxes.append([float(v) for v in hb])
+
+    clusters: List[List[List[float]]] = []
+    for box in all_boxes:
+        placed = False
+        for cl in clusters:
+            mean_box = [
+                sum(b[i] for b in cl) / len(cl) for i in range(4)
+            ]
+            if compute_iou(box, mean_box) >= iou_threshold:
+                cl.append(box)
+                placed = True
+                break
+        if not placed:
+            clusters.append([box])
+
+    # Check existing ignore polygons so we don't re-suggest zones already configured
+    existing_ignore_boxes: List[List[float]] = []
+    for poly in _safe_json_list(cam.roi_polygons_json):
+        if isinstance(poly, dict) and poly.get("zone_type") == "ignore":
+            pts = poly.get("points") or []
+            if len(pts) >= 3:
+                xs = [float(p[0]) for p in pts]
+                ys = [float(p[1]) for p in pts]
+                existing_ignore_boxes.append([min(xs), min(ys), max(xs), max(ys)])
+
+    suggestions: List[Dict[str, Any]] = []
+    clusters.sort(key=len, reverse=True)
+    for idx, cl in enumerate(clusters):
+        if len(cl) < min_occurrences:
+            continue
+        x1 = sum(b[0] for b in cl) / len(cl)
+        y1 = sum(b[1] for b in cl) / len(cl)
+        x2 = sum(b[2] for b in cl) / len(cl)
+        y2 = sum(b[3] for b in cl) / len(cl)
+        mean_box = [x1, y1, x2, y2]
+        if any(compute_iou(mean_box, ex) >= iou_threshold for ex in existing_ignore_boxes):
+            continue
+        pad = 0.015
+        suggestions.append(
+            {
+                "name": f"Vùng bỏ qua báo nhầm #{idx + 1} ({len(cl)} lần)",
+                "zone_type": "ignore",
+                "points": [
+                    [max(0.0, round(x1 - pad, 4)), max(0.0, round(y1 - pad, 4))],
+                    [min(1.0, round(x2 + pad, 4)), max(0.0, round(y1 - pad, 4))],
+                    [min(1.0, round(x2 + pad, 4)), min(1.0, round(y2 + pad, 4))],
+                    [max(0.0, round(x1 - pad, 4)), min(1.0, round(y2 + pad, 4))],
+                ],
+                "active_modes": ["home", "away", "night", "guest", "vacation"],
+                "package_watch": False,
+                "occurrences": len(cl),
+            }
+        )
+    return suggestions
+
+
+def record_false_positive_memory(db: Session, event: Event) -> None:
+    """Track recurring static false-positive bounding boxes per camera; cluster 14d IoU>=0.5 (>=3 hits)."""
     cam = db.query(Camera).filter(Camera.id == event.camera_id).first()
     if cam is None:
         return
 
-    img = cv2.imread(event.raw_image_path)
-    if img is None or img.size == 0:
-        return
-    h, w = img.shape[:2]
-
-    history: List[List[float]] = _safe_json_list(cam.static_fp_memory_json)
-    first_box = dets[0].get("bbox")
-    if not first_box or len(first_box) != 4:
+    norm_boxes = _extract_normalized_fp_boxes(event)
+    if not norm_boxes:
         return
 
-    norm_box = [
-        round(max(0.0, min(1.0, first_box[0] / w)), 4),
-        round(max(0.0, min(1.0, first_box[1] / h)), 4),
-        round(max(0.0, min(1.0, first_box[2] / w)), 4),
-        round(max(0.0, min(1.0, first_box[3] / h)), 4),
+    norm_box = norm_boxes[0]
+    history: List[List[float]] = [
+        hb for hb in _safe_json_list(cam.static_fp_memory_json) if isinstance(hb, list) and len(hb) == 4
     ]
-
-    matches = sum(1 for hb in history if len(hb) == 4 and compute_iou(norm_box, hb) >= 0.58)
     history.append(norm_box)
-    cam.static_fp_memory_json = json.dumps(history[-25:])
+    cam.static_fp_memory_json = json.dumps(history[-40:])
     db.add(cam)
+    db.flush()
 
-    if matches >= 1:
-        x1, y1, x2, y2 = norm_box
-        pad = 0.015
-        poly = {
-            "name": "Vùng bỏ qua báo nhầm",
-            "zone_type": "ignore",
-            "points": [
-                [max(0.0, round(x1 - pad, 4)), max(0.0, round(y1 - pad, 4))],
-                [min(1.0, round(x2 + pad, 4)), max(0.0, round(y1 - pad, 4))],
-                [min(1.0, round(x2 + pad, 4)), min(1.0, round(y2 + pad, 4))],
-                [max(0.0, round(x1 - pad, 4)), min(1.0, round(y2 + pad, 4))],
-            ],
-            "active_modes": ["home", "away", "night"],
-            "package_watch": False,
-        }
-        event.suggested_ignore_zone_json = json.dumps(poly)
+    suggestions = cluster_false_positive_zones(
+        db=db,
+        camera_id=event.camera_id,
+        days=14,
+        iou_threshold=0.50,
+        min_occurrences=3,
+    )
+    matched_suggestion = None
+    for sug in suggestions:
+        pts = sug["points"]
+        sbox = [pts[0][0], pts[0][1], pts[2][0], pts[2][1]]
+        if compute_iou(norm_box, sbox) >= 0.45:
+            matched_suggestion = {k: v for k, v in sug.items() if k != "occurrences"}
+            break
+
+    if matched_suggestion is None:
+        # Check memory buffer if >= 3 overlapping hits accumulated
+        overlap_hits = sum(1 for hb in history if compute_iou(norm_box, hb) >= 0.50)
+        if overlap_hits >= 3:
+            x1, y1, x2, y2 = norm_box
+            pad = 0.015
+            matched_suggestion = {
+                "name": f"Vùng bỏ qua báo nhầm ({overlap_hits} lần)",
+                "zone_type": "ignore",
+                "points": [
+                    [max(0.0, round(x1 - pad, 4)), max(0.0, round(y1 - pad, 4))],
+                    [min(1.0, round(x2 + pad, 4)), max(0.0, round(y1 - pad, 4))],
+                    [min(1.0, round(x2 + pad, 4)), min(1.0, round(y2 + pad, 4))],
+                    [max(0.0, round(x1 - pad, 4)), min(1.0, round(y2 + pad, 4))],
+                ],
+                "active_modes": ["home", "away", "night", "guest", "vacation"],
+                "package_watch": False,
+            }
+
+    if matched_suggestion is not None:
+        event.suggested_ignore_zone_json = json.dumps(matched_suggestion)
         db.add(event)
 
 
@@ -209,6 +349,20 @@ def to_event_response(event: Event) -> EventResponse:
         incident_id=getattr(event, "incident_id", None),
         escalated_at=ensure_utc_dt(event.escalated_at),
         suggested_ignore_zone=_safe_json_dict(event.suggested_ignore_zone_json),
+        risk_score=getattr(event, "risk_score", None),
+        behavior_tag=getattr(event, "behavior_tag", None),
+        scene_reasoning_vi=getattr(event, "scene_reasoning_vi", None),
+        pose_fall_score=getattr(event, "pose_fall_score", None),
+        pose_label=getattr(event, "pose_label", None),
+        reid_match_score=getattr(event, "reid_match_score", None),
+        reid_matched_camera=getattr(event, "reid_matched_camera", None),
+        reid_match_camera=getattr(event, "reid_matched_camera", None),
+        suggested_face_id=getattr(event, "suggested_face_id", None),
+        suggested_face_name=getattr(event, "suggested_face_name", None),
+        suggested_face_score=getattr(event, "suggested_face_score", None),
+        spoof_risk_score=getattr(event, "spoof_risk_score", None),
+        transient_single_frame=bool(getattr(event, "transient_single_frame", False)),
+        llm_gate_decision=getattr(event, "llm_gate_decision", None),
         deleted_at=ensure_utc_dt(event.deleted_at),
         source=event.source,
         notes=event.notes,
@@ -389,6 +543,11 @@ def list_incidents(db: Session, limit: int = 20) -> List[IncidentGroupResponse]:
                     or "",
                     ai_description=e.ai_description or "",
                     notes=e.notes or "",
+                    risk_score=getattr(e, "risk_score", None),
+                    behavior_tag=getattr(e, "behavior_tag", None),
+                    reid_match_score=getattr(e, "reid_match_score", None),
+                    reid_matched_camera=getattr(e, "reid_matched_camera", None),
+                    reid_match_camera=getattr(e, "reid_matched_camera", None),
                 )
             )
 

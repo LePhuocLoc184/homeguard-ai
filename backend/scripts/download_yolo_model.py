@@ -17,6 +17,11 @@ def main() -> int:
         default="yolo11s",
         help="YOLO11 variant (yolo11n for 1GB VPS, yolo11s for higher accuracy on 2GB+ VPS)",
     )
+    parser.add_argument(
+        "--pose",
+        action="store_true",
+        help="Export optional yolo11n-pose.onnx for offline Fall Pose screening (Phase 8)",
+    )
     parser.add_argument("--imgsz", type=int, default=640)
     parser.add_argument(
         "--models-dir",
@@ -25,18 +30,19 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    model_name = "yolo11n-pose" if args.pose else args.variant
     args.models_dir.mkdir(parents=True, exist_ok=True)
-    dest_onnx = args.models_dir / f"{args.variant}.onnx"
+    dest_onnx = args.models_dir / f"{model_name}.onnx"
     if dest_onnx.is_file():
         print(f"[SKIP] {dest_onnx} already exists ({dest_onnx.stat().st_size / (1024*1024):.1f} MB)")
         return 0
 
     from ultralytics import YOLO
 
-    pt_file = args.models_dir / f"{args.variant}.pt"
-    print(f"[LOAD] Downloading / loading {args.variant}.pt ...")
+    pt_file = args.models_dir / f"{model_name}.pt"
+    print(f"[LOAD] Downloading / loading {model_name}.pt ...")
     model = YOLO(str(pt_file))
-    print(f"[ONNX] Exporting {args.variant} to ONNX (imgsz={args.imgsz}) ...")
+    print(f"[ONNX] Exporting {model_name} to ONNX (imgsz={args.imgsz}) ...")
     exported = Path(model.export(format="onnx", imgsz=args.imgsz, simplify=True))
     if exported.resolve() != dest_onnx.resolve():
         shutil.move(str(exported), str(dest_onnx))

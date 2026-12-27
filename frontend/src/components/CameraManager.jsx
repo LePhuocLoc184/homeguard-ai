@@ -1342,7 +1342,7 @@ export default function CameraManager({
                       if (onToast) onToast('success', maintMins > 0 ? 'Đã tắt bảo trì camera.' : 'Đã bật bảo trì camera 60 phút.');
                       await onRefresh();
                     }}
-                    title="Chế độ Bảo trì 1 giờ (tạm tắt báo Telegram)"
+                    title="Chế độ Bảo trì 1 giờ (tạm tắt thông báo)"
                   >
                     <Wrench className="h-3.5 w-3.5" />
                     <span>{maintMins > 0 ? 'Tắt bảo trì' : 'Bảo trì 1h'}</span>

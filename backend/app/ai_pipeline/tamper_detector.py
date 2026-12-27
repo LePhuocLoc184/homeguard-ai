@@ -91,6 +91,73 @@ def evaluate_frame_diff(
     return changed_pct < float(threshold_pct), changed_pct
 
 
+def evaluate_illumination_jump(
+    prev_gray: Optional[np.ndarray],
+    curr_gray: Optional[np.ndarray],
+    roi_polygons: Optional[List[Dict[str, Any]]] = None,
+) -> Tuple[bool, str]:
+    """Illumination Guard (Phase 8): detect uniform IR switch / floodlight / headlight flash
+    where global luminance shifts strongly while structural Sobel edges remain stable.
+    """
+    if prev_gray is None or curr_gray is None or prev_gray.shape != curr_gray.shape:
+        return False, ""
+
+    mask = np.ones(curr_gray.shape, dtype=bool)
+    if roi_polygons:
+        h, w = curr_gray.shape[:2]
+        uint_mask = np.ones((h, w), dtype=np.uint8) * 255
+        for poly in roi_polygons:
+            zt = str(poly.get("zone_type", "")).lower()
+            if zt not in {"ignore", "privacy"}:
+                continue
+            pts_raw = poly.get("points") or []
+            if len(pts_raw) < 3:
+                continue
+            pts = np.array(
+                [[int(round(px * w)), int(round(py * h))] for px, py in pts_raw],
+                dtype=np.int32,
+            )
+            cv2.fillPoly(uint_mask, [pts], 0)
+        mask = uint_mask > 0
+
+    if int(np.count_nonzero(mask)) < 200:
+        return False, ""
+
+    p_f = prev_gray.astype(np.float32)
+    c_f = curr_gray.astype(np.float32)
+    mean_prev = float(np.mean(p_f[mask]))
+    mean_curr = float(np.mean(c_f[mask]))
+    lum_delta = abs(mean_curr - mean_prev)
+    if lum_delta < 16.0:
+        return False, ""
+
+    # Check affine residual (after removing global gain & offset) so new localized person silhouettes are NOT skipped
+    std_prev = max(float(np.std(p_f[mask])), 1.0)
+    std_curr = max(float(np.std(c_f[mask])), 1.0)
+    gain = min(2.4, max(0.4, std_curr / std_prev))
+    aligned_prev = (p_f - mean_prev) * gain + mean_curr
+    residual = np.abs(c_f - aligned_prev)[mask]
+    # Fraction of pixels deviating sharply (> 22 intensity levels) from uniform illumination shift
+    local_anomaly_pct = (float(np.count_nonzero(residual > 22.0)) / float(residual.size)) * 100.0
+    if local_anomaly_pct > 2.2:
+        return False, ""
+
+    # Verify structural edge stability
+    edge_prev = compute_edge_signature(prev_gray)
+    edge_curr = compute_edge_signature(curr_gray)
+    if float(np.linalg.norm(edge_prev)) > 1.0 and float(np.linalg.norm(edge_curr)) > 1.0:
+        edge_sim = _best_edge_correlation(edge_prev, edge_curr, max_shift=2)
+        if edge_sim < 0.78:
+            return False, ""
+    else:
+        edge_sim = 1.0
+
+    return (
+        True,
+        f"Đổi sáng toàn cảnh (ΔL={lum_delta:.1f}, cạnh giữ ổn định {edge_sim:.2f})",
+    )
+
+
 def _best_edge_correlation(edge_a: np.ndarray, edge_b: np.ndarray, max_shift: int = 4) -> float:
     """Normalized cosine similarity with slight +/- shift tolerance for wind vibration."""
     if edge_a.shape != edge_b.shape:

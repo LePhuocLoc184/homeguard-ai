@@ -39,7 +39,10 @@ class TelegramBotService:
 
     @property
     def is_configured(self) -> bool:
-        return bool(self._settings.telegram_bot_token.strip())
+        return bool(
+            self._settings.telegram_enabled
+            and self._settings.telegram_bot_token.strip()
+        )
 
     def _is_authorized(self, update: Update) -> bool:
         allowed = self._settings.allowed_chat_id_list
@@ -220,10 +223,13 @@ class TelegramBotService:
             return
 
         question = update.message.text.strip()
+        chat_key = f"tg:{update.effective_chat.id}" if update.effective_chat else "tg:default"
 
         def _ask():
             with db_session() as db:
-                return get_assistant_service().answer_question(db=db, question=question)
+                return get_assistant_service().answer_question(
+                    db=db, question=question, session_key=chat_key
+                )
 
         reply = await asyncio.to_thread(_ask)
 
@@ -433,6 +439,11 @@ class TelegramBotService:
 
     async def start(self) -> None:
         self._loop = asyncio.get_running_loop()
+        if not self._settings.telegram_enabled:
+            logger.info(
+                "Telegram bot disabled (TELEGRAM_ENABLED=false). Web-First Notification Center active."
+            )
+            return
         if not self.is_configured:
             logger.info(
                 "TELEGRAM_BOT_TOKEN is empty. Running without Telegram; alerts will be logged to console."
@@ -485,7 +496,7 @@ class TelegramBotService:
             self._app = None
 
     async def send_text(self, text: str) -> bool:
-        if not self._started or self._app is None:
+        if not self._settings.telegram_enabled or not self._started or self._app is None:
             logger.info("[CONSOLE NOTIFY] %s", text.replace("\n", " | "))
             return False
 
@@ -503,7 +514,7 @@ class TelegramBotService:
         return sent_any
 
     def send_text_sync(self, text: str) -> bool:
-        if self._loop is None or not self._started:
+        if not self._settings.telegram_enabled or self._loop is None or not self._started:
             logger.info("[CONSOLE NOTIFY] %s", text.replace("\n", " | "))
             return False
         future = asyncio.run_coroutine_threadsafe(self.send_text(text), self._loop)
@@ -518,7 +529,7 @@ class TelegramBotService:
             f"🌙 [NIGHT-WATCH CHECK {hhmm}] Nhà vẫn đang ở chế độ Ở NHÀ (HOME).\n"
             "Bạn có muốn chuyển sang chế độ NGỦ ĐÊM (NIGHT) để giám sát sân/cổng không?"
         )
-        if self._loop is None or not self._started or self._app is None:
+        if not self._settings.telegram_enabled or self._loop is None or not self._started or self._app is None:
             logger.info("[CONSOLE NIGHT-WATCH] %s", msg.replace("\n", " | "))
             return False
 
@@ -565,6 +576,8 @@ class TelegramBotService:
         is_fall_alert: bool = False,
         fall_reason: str = "",
         suspicious_flags: Optional[List[str]] = None,
+        risk_score: Optional[int] = None,
+        behavior_tag: str = "",
     ) -> bool:
         flags = suspicious_flags or []
         lines: List[str] = []
@@ -585,6 +598,9 @@ class TelegramBotService:
                 f"Thời gian: {html.escape(self._fmt_local(timestamp))}",
             ]
         )
+        if risk_score is not None:
+            btag_part = f" | Hành vi: <code>{html.escape(behavior_tag)}</code>" if behavior_tag and behavior_tag != "unknown" else ""
+            lines.append(f"Điểm rủi ro: <b>{risk_score}/100</b>{btag_part}")
         if flags:
             lines.append(f"Cờ nghi vấn: {html.escape(', '.join(flags))}")
         if is_fall_alert and fall_reason:
@@ -596,7 +612,7 @@ class TelegramBotService:
 
         caption = "\n".join(lines)[:1024]
 
-        if not self._started or self._app is None:
+        if not self._settings.telegram_enabled or not self._started or self._app is None:
             logger.info("[CONSOLE ALERT] %s | image=%s", caption.replace("\n", " | "), annotated_image_path)
             return False
 
@@ -653,15 +669,18 @@ class TelegramBotService:
         is_fall_alert: bool = False,
         fall_reason: str = "",
         suspicious_flags: Optional[List[str]] = None,
+        risk_score: Optional[int] = None,
+        behavior_tag: str = "",
     ) -> bool:
-        if self._loop is None or not self._started:
+        if not self._settings.telegram_enabled or self._loop is None or not self._started:
             logger.info(
-                "[CONSOLE ALERT] [%s] event=#%d camera=%s (%s) persons=%d fall=%s flags=%s ai=%s",
+                "[CONSOLE ALERT] [%s] event=#%d camera=%s (%s) persons=%d risk=%s fall=%s flags=%s ai=%s",
                 alert_level,
                 event_id,
                 camera_name,
                 camera_id,
                 person_count,
+                risk_score,
                 is_fall_alert,
                 suspicious_flags or [],
                 ai_description or notes,
@@ -683,6 +702,8 @@ class TelegramBotService:
                 is_fall_alert=is_fall_alert,
                 fall_reason=fall_reason,
                 suspicious_flags=suspicious_flags,
+                risk_score=risk_score,
+                behavior_tag=behavior_tag,
             ),
             self._loop,
         )

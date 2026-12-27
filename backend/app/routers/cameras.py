@@ -384,3 +384,22 @@ def get_camera_heatmap(
     if camera is None:
         raise HTTPException(status_code=404, detail=f"Camera '{camera_id}' not found")
     return camera_service.compute_camera_heatmap(db, camera, days=days)
+
+
+@router.get("/{camera_id}/suggested-ignore-zones")
+def get_suggested_ignore_zones(
+    camera_id: str,
+    days: int = Query(default=14, ge=1, le=60),
+    _user: User = Depends(require_auth),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Cluster 14-day overlapping false positives (IoU >= 0.5, >= 3 hits) for 1-click Zone Studio approval."""
+    from app.services.event_service import cluster_false_positive_zones
+
+    camera = camera_service.get_camera(db, camera_id)
+    if camera is None:
+        raise HTTPException(status_code=404, detail=f"Camera '{camera_id}' not found")
+    zones = cluster_false_positive_zones(
+        db=db, camera_id=camera_id, days=days, iou_threshold=0.50, min_occurrences=3
+    )
+    return {"camera_id": camera_id, "days": days, "zones": zones}
