@@ -1,0 +1,915 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  BookOpen,
+  Check,
+  CheckCircle2,
+  Copy,
+  Crosshair,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Lock,
+  Pentagon,
+  Play,
+  Printer,
+  Radio,
+  RefreshCw,
+  ShieldAlert,
+  Video,
+} from 'lucide-react';
+import Button from './ui/Button';
+import Badge from './ui/Badge';
+import Modal from './ui/Modal';
+import CameraBrandsGuideModal from './CameraBrandsGuideModal';
+import {
+  CAMERA_BRANDS,
+  CONNECTION_MODES,
+  buildCameraOutputs,
+  translateConnectionError,
+} from '../data/cameraBrands';
+import { formatDateTimeVN } from '../utils/datetime';
+
+const STEP_LABELS = [
+  { id: 1, title: 'Chọn hãng' },
+  { id: 2, title: 'Cấu hình' },
+  { id: 3, title: 'Kiểm tra' },
+  { id: 4, title: 'An toàn' },
+];
+
+export default function CameraSetupWizard({
+  cameras = [],
+  selectedCamera = null,
+  onSelectCamera,
+  connectionMode = 'ftp',
+  onChangeConnectionMode,
+  revealedSecrets = {},
+  onToggleRevealSecret,
+  onUnlockSecrets,
+  onRotateFriendlyFtp,
+  onRefresh,
+  lastConnectionEvent = null,
+  onOpenSimulator,
+  onOpenRoi,
+  onSetReference,
+  onDone,
+}) {
+  const [step, setStep] = useState(1);
+  const [brandId, setBrandId] = useState('dahua');
+  const [ip, setIp] = useState('192.168.1.100');
+  const [port, setPort] = useState(554);
+  const [channel, setChannel] = useState(1);
+  const [username, setUsername] = useState('admin');
+  const [password, setPassword] = useState('');
+  const [showRtspPass, setShowRtspPass] = useState(false);
+  const [hidePassInExport, setHidePassInExport] = useState(false);
+  const [copiedKey, setCopiedKey] = useState('');
+  const [guideOpen, setGuideOpen] = useState(false);
+
+  // Step 4 safety checklist & printable sign state
+  const [checks, setChecks] = useState({
+    staticIp: false,
+    privacyMask: false,
+    privacyNotice: false,
+  });
+  const [signModalOpen, setSignModalOpen] = useState(false);
+  const [signOwner, setSignOwner] = useState('Gia đình / Cửa hàng');
+  const [signPhone, setSignPhone] = useState('');
+
+  const wizardCam = selectedCamera || cameras[0] || null;
+  const wConn = wizardCam?.connection_info || null;
+  const wShow = wizardCam ? Boolean(revealedSecrets[wizardCam.id]) : false;
+  const browserOrigin =
+    typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8000';
+  const browserHost =
+    typeof window !== 'undefined' ? window.location.hostname : 'localhost';
+  const effectiveFtpHost = wConn?.ftp_public_host_is_local
+    ? browserHost
+    : wConn?.ftp_host || browserHost;
+  const tokenPreview =
+    wConn && wShow && wConn.secrets_unlocked ? wConn.ingest_token : '<INGEST_TOKEN>';
+
+  const activeBrand = useMemo(
+    () => CAMERA_BRANDS.find((b) => b.id === brandId) || CAMERA_BRANDS[0],
+    [brandId]
+  );
+
+  const outputs = useMemo(
+    () =>
+      buildCameraOutputs({
+        brandId,
+        connectionMode,
+        cameraId: wizardCam?.id || 'cam_cong_truoc',
+        ip,
+        port,
+        channel,
+        username,
+        password,
+        hidePassword: hidePassInExport,
+        origin: browserOrigin,
+        tokenPreview,
+      }),
+    [
+      brandId,
+      connectionMode,
+      wizardCam?.id,
+      ip,
+      port,
+      channel,
+      username,
+      password,
+      hidePassInExport,
+      browserOrigin,
+      tokenPreview,
+    ]
+  );
+
+  const handleCopy = async (key, val) => {
+    try {
+      await navigator.clipboard.writeText(String(val));
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(''), 1500);
+    } catch {
+      // clipboard unavailable
+    }
+  };
+
+  const handlePickBrand = (b) => {
+    setBrandId(b.id);
+    setPort(b.defaultPort || 554);
+    setUsername(b.defaultUser ?? 'admin');
+    if (onChangeConnectionMode && b.recommendedMode) {
+      onChangeConnectionMode(wizardCam?.id || null, b.recommendedMode);
+    }
+  };
+
+  // Live SSE / DB diagnostic status
+  const liveEvt =
+    wizardCam && lastConnectionEvent && lastConnectionEvent.camera_id === wizardCam.id
+      ? lastConnectionEvent
+      : null;
+  const liveStatusKey = liveEvt?.status || wizardCam?.last_ingest_status || 'never';
+  const liveDetail = liveEvt?.detail || wizardCam?.last_ingest_detail || '';
+  const liveFile = liveEvt?.file_name || wizardCam?.last_file_name || '';
+  const liveTime = liveEvt?.timestamp || wizardCam?.last_connection_test_at;
+  const nonImgCnt = liveEvt?.ignored_non_image_count ?? wizardCam?.ignored_non_image_count ?? 0;
+  const corruptCnt = liveEvt?.rejected_corrupt_count ?? wizardCam?.rejected_corrupt_count ?? 0;
+  const badTokCnt = liveEvt?.rejected_bad_token_count ?? wizardCam?.rejected_bad_token_count ?? 0;
+  const translated = translateConnectionError(liveStatusKey, liveDetail);
+
+  const CopyRow = ({ label, value, copyId, badgeText, badgeTone = 'neutral' }) => (
+    <div className="rounded-xl border border-line bg-canvas p-2.5 space-y-1">
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <div className="flex items-center gap-1.5">
+          <span className="text-[11px] font-semibold text-ink">{label}</span>
+          {badgeText && <Badge tone={badgeTone}>{badgeText}</Badge>}
+        </div>
+        <button
+          type="button"
+          onClick={() => handleCopy(copyId, value)}
+          className="inline-flex min-h-[34px] sm:min-h-[26px] items-center gap-1 rounded-lg border border-line bg-subtle px-2 text-[11px] font-medium text-ink hover:border-strong"
+        >
+          {copiedKey === copyId ? (
+            <>
+              <Check className="h-3 w-3 text-[#34D399]" />
+              <span>Đã chép</span>
+            </>
+          ) : (
+            <>
+              <Copy className="h-3 w-3" />
+              <span>Copy</span>
+            </>
+          )}
+        </button>
+      </div>
+      <code className="block break-all text-[11px] text-muted tabular-nums">{value}</code>
+    </div>
+  );
+
+  return (
+    <div className="space-y-4 text-xs">
+      {/* Top Wizard Header + Camera Picker + Guide Trigger */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-subtle p-2.5">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <span className="shrink-0 font-semibold text-ink">Camera:</span>
+          {cameras.length > 0 ? (
+            <select
+              value={wizardCam?.id || ''}
+              onChange={(e) => onSelectCamera && onSelectCamera(e.target.value)}
+              className="min-h-[40px] sm:min-h-[34px] min-w-0 flex-1 rounded-lg border border-line bg-surface px-2.5 text-xs font-medium text-ink"
+            >
+              {cameras.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} ({c.id})
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span className="truncate text-muted">Chế độ xem nháp (chưa tạo camera)</span>
+          )}
+        </div>
+        <Button
+          type="button"
+          size="xs"
+          variant="secondary"
+          onClick={() => setGuideOpen(true)}
+        >
+          <BookOpen className="h-3.5 w-3.5" />
+          <span>Hướng dẫn chi tiết 10 hãng</span>
+        </Button>
+      </div>
+
+      {/* 4-Step Progress Bar */}
+      <div className="grid grid-cols-4 gap-1.5">
+        {STEP_LABELS.map((s) => {
+          const active = step === s.id;
+          const done = step > s.id;
+          return (
+            <button
+              key={s.id}
+              type="button"
+              onClick={() => setStep(s.id)}
+              className={`flex min-h-[44px] sm:min-h-[38px] flex-col items-center justify-center rounded-xl border px-1.5 py-1 text-center transition-colors ${
+                active
+                  ? 'border-ink bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)] font-semibold'
+                  : done
+                    ? 'border-[#34D399]/60 bg-[#ECFDF5] text-[#065F46] dark:bg-[#34D399]/15 dark:text-[#6EE7B7] font-medium'
+                    : 'border-line bg-surface text-muted hover:text-ink'
+              }`}
+            >
+              <span className="text-[10px] opacity-80 tabular-nums">Bước {s.id}</span>
+              <span className="truncate max-w-full text-[11px]">{s.title}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* STEP 1: Pick Brand & Connection Mode */}
+      {step === 1 && (
+        <div className="space-y-4">
+          <div className="space-y-2">
+            <div className="font-semibold text-ink">1. Chọn hãng camera / thiết bị của bạn</div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+              {CAMERA_BRANDS.map((b) => {
+                const active = brandId === b.id;
+                return (
+                  <button
+                    key={b.id}
+                    type="button"
+                    onClick={() => handlePickBrand(b)}
+                    className={`flex min-h-[78px] flex-col justify-between rounded-xl border p-2.5 text-left transition ${
+                      active
+                        ? 'border-ink bg-elevated ring-1 ring-ink'
+                        : 'border-line bg-surface hover:border-strong hover:bg-subtle'
+                    }`}
+                  >
+                    <div className="space-y-0.5">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-semibold text-ink">{b.name}</span>
+                      </div>
+                      <div className="truncate text-[10px] text-muted">{b.subtitle}</div>
+                    </div>
+                    <div className="pt-1.5 space-y-1">
+                      <Badge
+                        tone={
+                          b.recommendedMode === 'ftp'
+                            ? 'green'
+                            : b.recommendedMode === 'http'
+                              ? 'indigo'
+                              : 'neutral'
+                        }
+                      >
+                        {b.recommendedBadge}
+                      </Badge>
+                      <p className="line-clamp-2 text-[10px] text-muted leading-snug">{b.summary}</p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <div className="font-semibold text-ink">2. Chọn kiểu kết nối về HomeGuard</div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {CONNECTION_MODES.map((m) => {
+                const active = connectionMode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() =>
+                      onChangeConnectionMode &&
+                      onChangeConnectionMode(wizardCam?.id || null, m.id)
+                    }
+                    className={`min-h-[48px] rounded-xl border p-2.5 text-left transition ${
+                      active
+                        ? 'border-ink bg-elevated text-ink'
+                        : 'border-line bg-surface text-muted hover:text-ink'
+                    }`}
+                  >
+                    <div className="font-semibold text-ink">{m.label}</div>
+                    <div className="text-[11px] text-muted">{m.desc}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* STEP 2: Enter Params & Client-Side Config Output */}
+      {step === 2 && (
+        <div className="space-y-3.5">
+          {brandId !== 'webcam' && brandId !== 'esp32' && (
+            <div className="rounded-xl border border-line bg-subtle p-3 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-ink">
+                  Thông số camera {activeBrand.name} (xử lý 100% trên trình duyệt)
+                </span>
+                {outputs.encodedCredsApplied && (
+                  <Badge tone="yellow">Đã tự mã hóa ký tự đặc biệt trong URL</Badge>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-[11px] text-muted">IP LAN của Camera / NVR</label>
+                  <input
+                    type="text"
+                    value={ip}
+                    onChange={(e) => setIp(e.target.value)}
+                    placeholder="192.168.1.100"
+                    className="min-h-[42px] sm:min-h-[36px] w-full rounded-lg border border-line bg-surface px-2.5 text-xs text-ink tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-muted">
+                    Cổng RTSP {activeBrand.altPorts ? '(554 hoặc 5554)' : ''}
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min="1"
+                      max="65535"
+                      value={port}
+                      onChange={(e) => setPort(Number(e.target.value))}
+                      className="min-h-[42px] sm:min-h-[36px] flex-1 rounded-lg border border-line bg-surface px-2.5 text-xs text-ink tabular-nums"
+                    />
+                    {activeBrand.altPorts &&
+                      activeBrand.altPorts.map((p) => (
+                        <button
+                          key={p}
+                          type="button"
+                          onClick={() => setPort(p)}
+                          className={`min-h-[42px] sm:min-h-[36px] rounded-lg border px-2.5 text-xs font-medium tabular-nums ${
+                            Number(port) === p
+                              ? 'border-ink bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)]'
+                              : 'border-line bg-surface text-ink'
+                          }`}
+                        >
+                          {p}
+                        </button>
+                      ))}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[11px] text-muted">
+                    Kênh (Channel) {brandId === 'hikvision' ? `• VD: D${channel} → ${channel}01` : ''}
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="64"
+                    value={channel}
+                    onChange={(e) => setChannel(Math.max(1, Number(e.target.value) || 1))}
+                    className="min-h-[42px] sm:min-h-[36px] w-full rounded-lg border border-line bg-surface px-2.5 text-xs text-ink tabular-nums"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[11px] text-muted">Tài khoản Camera</label>
+                  <input
+                    type="text"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder={activeBrand.defaultUser || 'admin'}
+                    className="min-h-[42px] sm:min-h-[36px] w-full rounded-lg border border-line bg-surface px-2.5 text-xs text-ink"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] text-muted">
+                  Mật khẩu / Safety Code (không gửi lên server, không lưu localStorage)
+                </label>
+                <div className="relative flex items-center">
+                  <input
+                    type={showRtspPass ? 'text' : 'password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Nhập mật khẩu để sinh RTSP URL..."
+                    autoComplete="off"
+                    className="min-h-[42px] sm:min-h-[36px] w-full rounded-lg border border-line bg-surface pl-2.5 pr-10 text-xs text-ink"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowRtspPass((v) => !v)}
+                    aria-label={showRtspPass ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                    className="absolute right-1 flex h-9 w-9 items-center justify-center text-muted hover:text-ink"
+                  >
+                    {showRtspPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+
+              {/* Brand-specific password warning */}
+              <div className="flex items-start gap-2 rounded-lg border border-[#FACC15]/60 bg-[#FEFCE8] px-2.5 py-2 text-[11px] text-[#854D0E] dark:bg-[#FACC15]/10 dark:text-[#FDE047]">
+                <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{activeBrand.passwordWarning}</span>
+              </div>
+            </div>
+          )}
+
+          {/* RTSP Stream Outputs */}
+          {(connectionMode === 'rtsp' || outputs.subUrl) && brandId !== 'esp32' && brandId !== 'webcam' && (
+            <div className="rounded-xl border border-line bg-subtle p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-ink">
+                  RTSP URL (Khuyên chọn codec H.264 cho Safari iOS & Bridge)
+                </span>
+                <label className="flex min-h-[32px] items-center gap-1.5 text-[11px] text-muted cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={hidePassInExport}
+                    onChange={(e) => setHidePassInExport(e.target.checked)}
+                  />
+                  <span>Ẩn mật khẩu khi chụp màn hình</span>
+                </label>
+              </div>
+
+              {outputs.subUrl && (
+                <CopyRow
+                  label="RTSP Sub-stream"
+                  value={outputs.subUrl}
+                  copyId="wiz-rtsp-sub"
+                  badgeText="Khuyên dùng AI nhẹ CPU"
+                  badgeTone="green"
+                />
+              )}
+              {outputs.mainUrl && (
+                <CopyRow
+                  label="RTSP Main-stream"
+                  value={outputs.mainUrl}
+                  copyId="wiz-rtsp-main"
+                  badgeText="Ảnh bằng chứng rõ nét"
+                  badgeTone="neutral"
+                />
+              )}
+              {outputs.rtspVariants.map((v, i) => (
+                <CopyRow
+                  key={i}
+                  label={v.label}
+                  value={v.url}
+                  copyId={`wiz-rtsp-var-${i}`}
+                />
+              ))}
+
+              <CopyRow
+                label="Lệnh chạy RTSP Bridge (PowerShell)"
+                value={outputs.rtspBridgeCmd}
+                copyId="wiz-rtsp-cmd"
+              />
+              <CopyRow
+                label="JSON mẫu cho simulator/rtsp_cameras.json (an toàn, không chứa mật khẩu)"
+                value={outputs.rtspBridgeJson}
+                copyId="wiz-rtsp-json"
+              />
+            </div>
+          )}
+
+          {/* FTP / FTPS Info Box (Sudo-gated secrets) */}
+          {connectionMode === 'ftp' && wConn && (
+            <div className="rounded-xl border border-line bg-subtle p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <span className="font-semibold text-ink">
+                  Thông số FTP / FTPS nhập vào {activeBrand.name}
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {wConn.secrets_unlocked ? (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      type="button"
+                      onClick={() => onToggleRevealSecret && onToggleRevealSecret(wizardCam.id)}
+                    >
+                      {wShow ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                      <span>{wShow ? 'Ẩn' : 'Hiện'}</span>
+                    </Button>
+                  ) : (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      type="button"
+                      onClick={() => onUnlockSecrets && onUnlockSecrets(wizardCam.id)}
+                    >
+                      <Lock className="h-3.5 w-3.5" />
+                      <span>Mở Sudo xem mật khẩu</span>
+                    </Button>
+                  )}
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    type="button"
+                    onClick={() => onRotateFriendlyFtp && onRotateFriendlyFtp(wizardCam.id)}
+                  >
+                    <KeyRound className="h-3.5 w-3.5" />
+                    <span>Tạo mật khẩu FTP an toàn</span>
+                  </Button>
+                </div>
+              </div>
+
+              {wConn.ftp_public_host_is_local && (
+                <div className="flex items-start gap-2 rounded-lg border border-[#FACC15]/60 bg-[#FEFCE8] px-2.5 py-2 text-[11px] text-[#854D0E] dark:bg-[#FACC15]/10 dark:text-[#FDE047]">
+                  <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    <code>FTP_PUBLIC_HOST</code> đang là <strong>{wConn.ftp_host || 'localhost'}</strong>. Hãy đổi sang IP LAN máy chủ (vd <strong>{browserHost}</strong>) hoặc IP VPN trong <code>.env</code> để Passive Mode không bị timeout.
+                  </span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {[
+                  ['FTP Host', effectiveFtpHost, 'wiz-ftp-host', effectiveFtpHost],
+                  ['Port (KHÔNG dùng SFTP 22)', String(wConn.ftp_port), 'wiz-ftp-port', String(wConn.ftp_port)],
+                  ['Username', wConn.ftp_username, 'wiz-ftp-user', wConn.ftp_username],
+                  [
+                    'Password',
+                    wShow && wConn.secrets_unlocked ? wConn.ftp_password : '••••••••••••',
+                    'wiz-ftp-pass',
+                    wConn.secrets_unlocked ? wConn.ftp_password : null,
+                  ],
+                  ['Thư mục gốc (hoặc /ftp_root/...)', wConn.ftp_directory || '/', 'wiz-ftp-dir', '/'],
+                  ['Passive Ports (PASV)', wConn.ftp_passive_ports, 'wiz-ftp-pasv', wConn.ftp_passive_ports],
+                ].map(([lbl, disp, cKey, cVal]) => (
+                  <div
+                    key={cKey}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-line bg-canvas px-2.5 py-1.5"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[10px] text-muted">{lbl}</div>
+                      <code className="block truncate text-[11px] text-ink tabular-nums">{disp}</code>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        cVal === null
+                          ? onUnlockSecrets && onUnlockSecrets(wizardCam.id)
+                          : handleCopy(cKey, cVal)
+                      }
+                      className="flex h-9 w-9 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-md text-muted hover:bg-subtle hover:text-ink"
+                      title="Copy"
+                    >
+                      {copiedKey === cKey ? (
+                        <Check className="h-3.5 w-3.5 text-[#34D399]" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  </div>
+                ))}
+              </div>
+              {activeBrand.ftpSteps && (
+                <p className="text-[11px] text-muted leading-relaxed">
+                  <strong>Thao tác trên {activeBrand.name}:</strong> {activeBrand.ftpSteps}
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* HTTP Push / ESP32-CAM */}
+          {(connectionMode === 'http' || brandId === 'esp32') && (
+            <div className="rounded-xl border border-line bg-subtle p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-ink">
+                  HTTP Push Endpoint (`POST /api/ingest/{wizardCam?.id || 'cam_id'}`)
+                </span>
+                {wizardCam && wConn && !wConn.secrets_unlocked && (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    type="button"
+                    onClick={() => onUnlockSecrets && onUnlockSecrets(wizardCam.id)}
+                  >
+                    <Lock className="h-3.5 w-3.5" />
+                    <span>Mở Sudo lấy Token thật</span>
+                  </Button>
+                )}
+              </div>
+              <CopyRow
+                label="cURL Multipart (Script / NVR)"
+                value={outputs.curlMultipart}
+                copyId="wiz-http-multi"
+              />
+              <CopyRow
+                label="cURL Raw JPEG (ESP32-CAM)"
+                value={outputs.curlBinary}
+                copyId="wiz-http-bin"
+              />
+            </div>
+          )}
+
+          {/* Webcam PC */}
+          {(connectionMode === 'webcam' || brandId === 'webcam') && (
+            <div className="rounded-xl border border-line bg-subtle p-3 space-y-2.5">
+              <div className="font-semibold text-ink">Giả lập qua Webcam Laptop / Điện thoại</div>
+              <CopyRow
+                label="Lệnh Python Simulator (Motion Gate)"
+                value={outputs.webcamCmd}
+                copyId="wiz-webcam-cmd"
+              />
+              {onOpenSimulator && (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => onOpenSimulator(wizardCam?.id || '')}
+                  className="w-full"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  <span>Mở Test Simulator trên trình duyệt</span>
+                </Button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* STEP 3: Test Connection & Vietnamese Error Translator */}
+      {step === 3 && (
+        <div className="space-y-3.5">
+          <div className="rounded-xl border border-line bg-subtle p-3 space-y-1.5">
+            <div className="flex items-center gap-1.5 font-semibold text-ink">
+              <Video className="h-4 w-4 text-muted" />
+              <span>Test nhanh bằng VLC / ONVIF Device Manager (trên máy LAN của bạn)</span>
+            </div>
+            <ol className="list-decimal space-y-1 pl-4 text-[11px] text-muted leading-relaxed">
+              <li>Đặt IP tĩnh (DHCP Reservation) trên Router cho camera để tránh đổi IP.</li>
+              <li>Nếu VLC báo lỗi sai URL, mở <strong>ONVIF Device Manager</strong> → <em>Live Video</em> để đọc chính xác RTSP URL của máy.</li>
+              <li>Mở <strong>VLC → Media → Open Network Stream</strong>, dán RTSP Sub-stream từ Bước 2 để kiểm tra lên hình trước.</li>
+            </ol>
+          </div>
+
+          <div className="rounded-xl border border-line bg-subtle p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-semibold text-ink">
+                <Radio className="h-4 w-4 text-[#34D399]" />
+                <span>Live Listener — Tín hiệu đẩy vào HomeGuard</span>
+              </div>
+              {onRefresh && (
+                <Button type="button" size="xs" variant="secondary" onClick={onRefresh}>
+                  <RefreshCw className="h-3 w-3" />
+                  <span>Làm mới chẩn đoán</span>
+                </Button>
+              )}
+            </div>
+
+            <div
+              className={`rounded-xl border p-2.5 text-xs space-y-1 ${
+                translated.tone === 'green'
+                  ? 'border-[#34D399]/50 bg-[#ECFDF5] text-[#065F46] dark:bg-[#34D399]/12 dark:text-[#6EE7B7]'
+                  : translated.tone === 'red'
+                    ? 'border-[#E95D3A]/45 bg-[#FEF2F2] text-[#991B1B] dark:bg-[#E95D3A]/15 dark:text-[#FCA5A5]'
+                    : translated.tone === 'yellow'
+                      ? 'border-[#FACC15]/60 bg-[#FEFCE8] text-[#854D0E] dark:bg-[#FACC15]/10 dark:text-[#FDE047]'
+                      : 'border-line bg-surface text-ink'
+              }`}
+            >
+              <div className="font-semibold">{translated.title}</div>
+              <p className="text-[11px] leading-relaxed opacity-95">{translated.fix}</p>
+            </div>
+
+            <div className="space-y-1 text-[11px] text-muted tabular-nums">
+              <div>
+                Tín hiệu gần nhất:{' '}
+                <strong className="text-ink">
+                  {liveTime ? formatDateTimeVN(liveTime) : 'Chưa ghi nhận'}
+                </strong>
+              </div>
+              {liveFile && (
+                <div>
+                  File mới nhất: <code className="break-all text-ink">{liveFile}</code>
+                </div>
+              )}
+              {liveDetail && (
+                <div className="break-words text-ink">Chi tiết hệ thống: {liveDetail}</div>
+              )}
+              <div className="flex flex-wrap gap-3 pt-0.5 text-[10px]">
+                <span>Bỏ qua non-image: <strong className="text-ink">{nonImgCnt}</strong></span>
+                <span>Ảnh lỗi: <strong className="text-ink">{corruptCnt}</strong></span>
+                <span>Sai token/pass: <strong className="text-ink">{badTokCnt}</strong></span>
+              </div>
+            </div>
+
+            {onOpenSimulator && wizardCam && (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => onOpenSimulator(wizardCam.id)}
+                className="w-full"
+              >
+                <Play className="h-3.5 w-3.5" />
+                <span>Mở Test Simulator gửi ảnh thử ngay</span>
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* STEP 4: Safety Checklist & Finish */}
+      {step === 4 && (
+        <div className="space-y-3.5">
+          <div className="rounded-xl border border-line bg-subtle p-3 space-y-2.5">
+            <div className="font-semibold text-ink">Xác nhận an toàn trước khi vận hành 24/7</div>
+
+            <label className="flex min-h-[40px] cursor-pointer items-start gap-2.5 text-xs text-ink">
+              <input
+                type="checkbox"
+                checked={checks.staticIp}
+                onChange={(e) => setChecks((c) => ({ ...c, staticIp: e.target.checked }))}
+                className="mt-0.5 h-4 w-4 shrink-0"
+              />
+              <span>
+                Đã đặt <strong>IP tĩnh (DHCP Reservation)</strong> cho camera và{' '}
+                <strong>KHÔNG mở cổng RTSP 554</strong> ra Internet công khai (nếu xem từ xa dùng Tailscale / WireGuard VPN hoặc FTPS).
+              </span>
+            </label>
+
+            <label className="flex min-h-[40px] cursor-pointer items-start gap-2.5 text-xs text-ink">
+              <input
+                type="checkbox"
+                checked={checks.privacyMask}
+                onChange={(e) => setChecks((c) => ({ ...c, privacyMask: e.target.checked }))}
+                className="mt-0.5 h-4 w-4 shrink-0"
+              />
+              <span>
+                Đã biết cách vào <strong>Zone Studio</strong> vẽ <strong>Privacy Mask (che đen vĩnh viễn)</strong> lên cửa sổ/cổng nhà hàng xóm hoặc góc riêng tư trước khi lưu ảnh.
+              </span>
+            </label>
+
+            <label className="flex min-h-[40px] cursor-pointer items-start gap-2.5 text-xs text-ink">
+              <input
+                type="checkbox"
+                checked={checks.privacyNotice}
+                onChange={(e) => setChecks((c) => ({ ...c, privacyNotice: e.target.checked }))}
+                className="mt-0.5 h-4 w-4 shrink-0"
+              />
+              <span>
+                <em>(Cho cửa hàng / nơi có nhân viên, người giúp việc)</em> Đã lưu ý thông báo rõ khu vực có camera an ninh theo quy định quyền riêng tư.
+              </span>
+            </label>
+          </div>
+
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => setSignModalOpen(true)}
+            className="w-full"
+          >
+            <Printer className="h-4 w-4" />
+            <span>In / tải mẫu biển cảnh báo camera AI (A4/A5)</span>
+          </Button>
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {onOpenRoi && wizardCam && (
+              <Button
+                type="button"
+                size="sm"
+                variant="primary"
+                onClick={() => onOpenRoi(wizardCam)}
+              >
+                <Pentagon className="h-3.5 w-3.5" />
+                <span>Mở Zone Studio</span>
+              </Button>
+            )}
+            {onSetReference && wizardCam && (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => onSetReference(wizardCam.id)}
+              >
+                <Crosshair className="h-3.5 w-3.5" />
+                <span>Đặt góc chuẩn</span>
+              </Button>
+            )}
+            {onDone && (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                className="sm:col-span-2"
+                onClick={onDone}
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                <span>Quay lại danh sách Camera</span>
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Footer Prev / Next */}
+      <div className="flex items-center justify-between gap-2 border-t border-line pt-3">
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          disabled={step <= 1}
+          onClick={() => setStep((s) => Math.max(1, s - 1))}
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          <span>Quay lại</span>
+        </Button>
+        <span className="text-[11px] text-muted tabular-nums">Bước {step} / 4</span>
+        <Button
+          type="button"
+          size="sm"
+          variant="primary"
+          disabled={step >= 4}
+          onClick={() => setStep((s) => Math.min(4, s + 1))}
+        >
+          <span>Tiếp tục</span>
+          <ArrowRight className="h-3.5 w-3.5" />
+        </Button>
+      </div>
+
+      <CameraBrandsGuideModal open={guideOpen} onClose={() => setGuideOpen(false)} />
+
+      {/* Printable Camera Privacy Notice Modal */}
+      {signModalOpen && (
+        <Modal
+          title="Mẫu biển thông báo Camera An ninh AI"
+          subtitle="Điền tên gia đình / cửa hàng và SĐT liên hệ rồi bấm In (hỗ trợ khổ A4 / A5)"
+          onClose={() => setSignModalOpen(false)}
+          maxWidth="max-w-lg"
+        >
+          <div className="no-print grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-muted">Tên cửa hàng / Gia đình</label>
+              <input
+                type="text"
+                value={signOwner}
+                onChange={(e) => setSignOwner(e.target.value)}
+                className="min-h-[40px] w-full rounded-xl border border-line bg-elevated px-3 text-xs text-ink"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-muted">SĐT liên hệ (tùy chọn)</label>
+              <input
+                type="text"
+                placeholder="VD: 09xx xxx xxx"
+                value={signPhone}
+                onChange={(e) => setSignPhone(e.target.value)}
+                className="min-h-[40px] w-full rounded-xl border border-line bg-elevated px-3 text-xs text-ink tabular-nums"
+              />
+            </div>
+          </div>
+
+          {/* Printable Sign Card */}
+          <div className="print-card rounded-2xl border-2 border-[#111827] bg-white p-6 text-center text-[#111827] space-y-3">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border-2 border-[#111827]">
+              <Video className="h-6 w-6" />
+            </div>
+            <div className="text-xs font-bold uppercase tracking-[0.12em]">
+              THÔNG BÁO AN NINH / SECURITY NOTICE
+            </div>
+            <h3 className="text-xl font-bold leading-snug">
+              KHU VỰC CÓ CAMERA GIÁM SÁT 24/7
+            </h3>
+            <p className="text-xs leading-relaxed text-[#374151]">
+              Nhằm đảm bảo an ninh tài sản và an toàn cho mọi người, khu vực này được trang bị hệ thống camera AI (HomeGuard AI). Hình ảnh chỉ phục vụ mục đích an ninh nội bộ.
+            </p>
+            <div className="border-t border-[#E5E7EB] pt-3 text-xs font-semibold">
+              Đơn vị quản lý: {signOwner || 'Gia đình / Cửa hàng'}
+              {signPhone ? ` • Liên hệ: ${signPhone}` : ''}
+            </div>
+          </div>
+
+          <div className="no-print flex justify-end gap-2">
+            <Button type="button" variant="secondary" onClick={() => setSignModalOpen(false)}>
+              Đóng
+            </Button>
+            <Button type="button" onClick={() => window.print()}>
+              <Printer className="h-4 w-4" />
+              <span>In biển cảnh báo</span>
+            </Button>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
