@@ -73,6 +73,7 @@ from app.services.crypto_service import (
 from app.services.escalation_service import dispatch_multichannel_escalation
 from app.services.event_service import decode_cursor, encode_cursor
 from app.services.retention_service import cleanup_old_events, cleanup_orphan_storage_files
+from app.services.security_utils import is_vapid_subject_valid
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -317,6 +318,7 @@ def get_system_health(
         "llm_called_manual": int(getattr(state, "llm_called_manual", 0) or 0) if state else 0,
         "encryption_ready": is_encryption_ready(),
         "ftps_enabled": settings.ftps_configured,
+        "vapid_subject_valid": is_vapid_subject_valid(settings.vapid_subject),
         "quality_7d": q_7d,
         "clock_drifted_cameras": drifted_cameras,
         **db_metrics,

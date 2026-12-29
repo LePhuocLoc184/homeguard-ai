@@ -37,6 +37,7 @@ from app.services.health_service import health_check_worker
 from app.services.notification_service import ensure_vapid_keys
 from app.services.retention_service import retention_worker
 from app.services.scheduler_service import schedule_worker
+from app.services.security_utils import validate_vapid_subject
 from app.services.sse_service import get_sse_hub
 from app.services.telegram_bot import get_telegram_service
 
@@ -58,6 +59,13 @@ async def lifespan(_app: FastAPI):
     init_db()
     with db_session() as _db:
         ensure_vapid_keys(_db)
+    try:
+        validate_vapid_subject(settings.vapid_subject)
+    except ValueError as exc:
+        logger.warning(
+            "VAPID_SUBJECT chưa hợp lệ cho Apple APNs (%s). Hãy cấu hình https://... hoặc mailto:user@domain.com thật.",
+            exc,
+        )
     get_sse_hub().bind_loop(asyncio.get_running_loop())
 
     ftp_manager = FTPServerManager()

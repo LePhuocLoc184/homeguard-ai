@@ -41,7 +41,7 @@ from app.services.notification_service import (
     notification_to_response,
     subscription_to_response,
 )
-from app.services.security_utils import validate_push_endpoint
+from app.services.security_utils import validate_push_endpoint, validate_web_push_keys
 from app.services.sse_service import get_sse_hub
 
 router = APIRouter(prefix="/api/notifications", tags=["notifications"])
@@ -216,9 +216,10 @@ def subscribe_push_device(
     db: Session = Depends(get_db),
 ) -> PushDeviceResponse:
     try:
-        clean_endpoint = validate_push_endpoint(payload.endpoint)
+        clean_endpoint = validate_push_endpoint(payload.endpoint, resolve_dns=True)
+        clean_p256dh, clean_auth = validate_web_push_keys(payload.p256dh, payload.auth)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
     existing = (
         db.query(PushSubscription)
@@ -228,8 +229,8 @@ def subscribe_push_device(
     now = datetime.now(timezone.utc)
     if existing is not None:
         existing.user_id = user.id
-        existing.p256dh = payload.p256dh.strip()
-        existing.auth = payload.auth.strip()
+        existing.p256dh = clean_p256dh
+        existing.auth = clean_auth
         if payload.device_label.strip():
             existing.device_label = payload.device_label.strip()
         existing.platform = payload.platform
@@ -245,8 +246,8 @@ def subscribe_push_device(
     sub = PushSubscription(
         user_id=user.id,
         endpoint=clean_endpoint,
-        p256dh=payload.p256dh.strip(),
-        auth=payload.auth.strip(),
+        p256dh=clean_p256dh,
+        auth=clean_auth,
         device_label=payload.device_label.strip() or f"{user.username} ({payload.platform})",
         platform=payload.platform,
         prefs_json=json.dumps(payload.prefs.model_dump()),

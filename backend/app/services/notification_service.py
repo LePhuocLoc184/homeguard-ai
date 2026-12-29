@@ -22,6 +22,13 @@ from app.services.auth_service import record_audit, sign_media_url
 from app.services.cache_service import get_hot_cache
 from app.services.crypto_service import decrypt_secret, encrypt_secret
 from app.services.event_service import record_false_positive_memory
+from app.services.security_utils import (
+    _is_public_global_ip,
+    mask_push_endpoint,
+    validate_push_endpoint,
+    validate_vapid_subject,
+    validate_web_push_keys,
+)
 from app.services.sse_service import get_sse_hub
 
 logger = logging.getLogger(__name__)
@@ -201,6 +208,34 @@ def _build_push_payload_bytes(
     return raw
 
 
+def _build_safe_push_session():
+    """Create an isolated requests.Session that disables HTTP redirects and checks peer IP."""
+    import ipaddress
+    import requests
+
+    sess = requests.Session()
+    sess.max_redirects = 0
+
+    def _reject_redirect_or_private_peer(resp, *args, **kwargs):
+        if resp.is_redirect or (300 <= getattr(resp, "status_code", 0) < 400):
+            raise requests.TooManyRedirects(
+                f"HTTP redirect ({resp.status_code}) bị chặn trên Web Push endpoint."
+            )
+        try:
+            sock = getattr(getattr(getattr(resp, "raw", None), "_connection", None), "sock", None)
+            if sock is not None:
+                peer_ip = str(sock.getpeername()[0]).split("%", 1)[0]
+                if not _is_public_global_ip(ipaddress.ip_address(peer_ip)):
+                    raise ValueError(f"Kết nối thực tế tới IP nội bộ ({peer_ip}) bị chặn.")
+        except ValueError:
+            raise
+        except Exception:
+            pass
+
+    sess.hooks["response"].append(_reject_redirect_or_private_peer)
+    return sess
+
+
 def send_push_to_subscription(
     *,
     endpoint: str,
@@ -210,40 +245,64 @@ def send_push_to_subscription(
     vapid_private_key: str,
     vapid_subject: str,
 ) -> Tuple[bool, int, str]:
-    """Send one W3C Web Push message using pywebpush; returns (ok, status_code, error_msg)."""
+    """Send one W3C Web Push message using pywebpush with SSRF/redirect & key guards."""
     from pywebpush import WebPushException, webpush  # lazy import
 
-    sub_info = {
-        "endpoint": endpoint,
-        "keys": {"p256dh": p256dh, "auth": auth},
-    }
-    claims = {"sub": vapid_subject or "mailto:admin@homeguard.local"}
+    try:
+        clean_endpoint = validate_push_endpoint(endpoint, resolve_dns=True)
+        clean_p256dh, clean_auth = validate_web_push_keys(p256dh, auth)
+    except ValueError as exc:
+        return False, 422, f"Subscription không hợp lệ/bị chặn: {exc}"
 
-    for attempt in range(2):
+    sub_info = {
+        "endpoint": clean_endpoint,
+        "keys": {"p256dh": clean_p256dh, "auth": clean_auth},
+    }
+    subj = (vapid_subject or "").strip() or "mailto:admin@homeguard.local"
+    try:
+        validate_vapid_subject(subj)
+    except ValueError as exc:
+        logger.warning("VAPID_SUBJECT không chuẩn (%s) — Apple APNs có thể trả 403 BadJwtToken.", exc)
+    claims = {"sub": subj}
+
+    sess = _build_safe_push_session()
+    try:
+        for attempt in range(2):
+            try:
+                resp = webpush(
+                    subscription_info=sub_info,
+                    data=payload_bytes,
+                    vapid_private_key=vapid_private_key,
+                    vapid_claims=claims,
+                    ttl=3600,
+                    timeout=8,
+                    requests_session=sess,
+                )
+                code = int(getattr(resp, "status_code", 201) or 201)
+                return True, code, ""
+            except WebPushException as exc:
+                status_code = int(getattr(getattr(exc, "response", None), "status_code", 0) or 0)
+                if status_code in (404, 410):
+                    return False, status_code, "Subscription expired (404/410 Gone)"
+                if 300 <= status_code < 400:
+                    return False, status_code, "HTTP redirect blocked by SSRF guard"
+                if attempt == 0 and (status_code == 0 or status_code >= 500):
+                    time.sleep(0.6)
+                    continue
+                return False, status_code, str(exc)[:160]
+            except Exception as exc:
+                msg = str(exc)[:160]
+                if "redirect" in msg.lower() or "IP nội bộ" in msg:
+                    return False, 400, msg
+                if attempt == 0:
+                    time.sleep(0.6)
+                    continue
+                return False, 0, msg
+    finally:
         try:
-            resp = webpush(
-                subscription_info=sub_info,
-                data=payload_bytes,
-                vapid_private_key=vapid_private_key,
-                vapid_claims=claims,
-                ttl=3600,
-                timeout=8,
-            )
-            code = int(getattr(resp, "status_code", 201) or 201)
-            return True, code, ""
-        except WebPushException as exc:
-            status_code = int(getattr(getattr(exc, "response", None), "status_code", 0) or 0)
-            if status_code in (404, 410):
-                return False, status_code, "Subscription expired (404/410 Gone)"
-            if attempt == 0 and (status_code == 0 or status_code >= 500):
-                time.sleep(0.6)
-                continue
-            return False, status_code, str(exc)[:200]
-        except Exception as exc:
-            if attempt == 0:
-                time.sleep(0.6)
-                continue
-            return False, 0, str(exc)[:200]
+            sess.close()
+        except Exception:
+            pass
     return False, 0, "Unknown push failure"
 
 
@@ -275,51 +334,84 @@ def dispatch_web_push_sync(
         now = datetime.now(timezone.utc)
         for sub in subs:
             try:
-                prefs = json.loads(sub.prefs_json or "{}")
-                if not isinstance(prefs, dict):
+                try:
+                    prefs = json.loads(sub.prefs_json or "{}")
+                    if not isinstance(prefs, dict):
+                        prefs = {}
+                except (ValueError, TypeError):
                     prefs = {}
-            except (ValueError, TypeError):
-                prefs = {}
 
-            if only_device_id is None and not should_deliver_to_device(prefs, category, severity):
-                continue
+                if only_device_id is None and not should_deliver_to_device(prefs, category, severity):
+                    continue
 
-            payload_bytes = _build_push_payload_bytes(
-                notification_id=notification_id,
-                title=title,
-                body=body,
-                category=category,
-                severity=severity,
-                deep_link=deep_link,
-                unread_count=unread_count,
-                event_id=event_id,
-                sound_enabled=bool(prefs.get("sound_enabled", False)),
-            )
-            ok, status_code, err_msg = send_push_to_subscription(
-                endpoint=sub.endpoint,
-                p256dh=sub.p256dh,
-                auth=sub.auth,
-                payload_bytes=payload_bytes,
-                vapid_private_key=vapid_priv,
-                vapid_subject=settings.vapid_subject,
-            )
-            if ok:
-                delivered += 1
-                sub.fail_count = 0
-                sub.last_success_at = now
-            else:
-                sub.fail_count = int(sub.fail_count or 0) + 1
-                if status_code in (404, 410) or sub.fail_count >= 12:
+                # Pre-validate keys & endpoint before dispatch (protects against corrupt legacy DB rows)
+                try:
+                    validate_web_push_keys(sub.p256dh, sub.auth)
+                    validate_push_endpoint(sub.endpoint, resolve_dns=True)
+                except ValueError as val_exc:
+                    sub.fail_count = int(sub.fail_count or 0) + 1
                     sub.is_active = False
-                    logger.info(
-                        "Deactivated stale push subscription #%d (%s): %s",
+                    db.add(sub)
+                    logger.warning(
+                        "Deactivated invalid push subscription #%d (%s, %s): %s",
                         sub.id,
                         sub.device_label,
-                        err_msg,
+                        mask_push_endpoint(sub.endpoint),
+                        val_exc,
                     )
+                    continue
+
+                payload_bytes = _build_push_payload_bytes(
+                    notification_id=notification_id,
+                    title=title,
+                    body=body,
+                    category=category,
+                    severity=severity,
+                    deep_link=deep_link,
+                    unread_count=unread_count,
+                    event_id=event_id,
+                    sound_enabled=bool(prefs.get("sound_enabled", False)),
+                )
+                ok, status_code, err_msg = send_push_to_subscription(
+                    endpoint=sub.endpoint,
+                    p256dh=sub.p256dh,
+                    auth=sub.auth,
+                    payload_bytes=payload_bytes,
+                    vapid_private_key=vapid_priv,
+                    vapid_subject=settings.vapid_subject,
+                )
+                if ok:
+                    delivered += 1
+                    sub.fail_count = 0
+                    sub.last_success_at = now
                 else:
-                    logger.warning("Push delivery failed for device #%d: %s", sub.id, err_msg)
-            db.add(sub)
+                    sub.fail_count = int(sub.fail_count or 0) + 1
+                    if status_code in (404, 410, 422) or sub.fail_count >= 12:
+                        sub.is_active = False
+                        logger.info(
+                            "Deactivated stale/invalid push subscription #%d (%s, %s): %s",
+                            sub.id,
+                            sub.device_label,
+                            mask_push_endpoint(sub.endpoint),
+                            err_msg,
+                        )
+                    else:
+                        logger.warning(
+                            "Push delivery failed for device #%d (%s): %s",
+                            sub.id,
+                            mask_push_endpoint(sub.endpoint),
+                            err_msg,
+                        )
+                db.add(sub)
+            except Exception as sub_exc:
+                sub.fail_count = int(sub.fail_count or 0) + 1
+                db.add(sub)
+                logger.exception(
+                    "Isolated Web Push error for device #%d (%s): %s",
+                    sub.id,
+                    mask_push_endpoint(sub.endpoint),
+                    sub_exc,
+                )
         db.commit()
     return delivered
 

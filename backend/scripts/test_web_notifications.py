@@ -7,7 +7,10 @@ Zero external network calls. Run inside container:
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
+import os
+import socket
 import sys
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -15,6 +18,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi.testclient import TestClient
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -41,12 +46,17 @@ from app.services.auth_service import (  # noqa: E402
     create_session_token,
 )
 from app.services.notification_service import (  # noqa: E402
+    _build_safe_push_session,
     create_notification,
     dispatch_web_push_sync,
     ensure_vapid_keys,
     get_unread_count,
 )
-from app.services.security_utils import validate_push_endpoint  # noqa: E402
+from app.services.security_utils import (  # noqa: E402
+    validate_push_endpoint,
+    validate_vapid_subject,
+    validate_web_push_keys,
+)
 from app.services.sse_service import get_sse_hub  # noqa: E402
 from app.services.telegram_bot import TelegramBotService  # noqa: E402
 
@@ -220,16 +230,32 @@ def main() -> int:
             assert aud_nw is not None and aud_sos is not None
         print("[PASS] 2. Inline Notification Actions (ack/snooze/nw_night/nw_skip/dismiss_sos) & audit_logs")
 
-        # 3. Web Push Endpoint SSRF Validator
+        # 3. Web Push Endpoint SSRF, DNS, Redirect, Keys & VAPID_SUBJECT Validators
+        def _mock_pub_dns(_host: str, *_args, **_kwargs):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("17.252.0.1", 443))]
+
         for bad_ep in (
             "http://fcm.googleapis.com/fcm/send/abc",
             "https://127.0.0.1/push/123",
             "https://169.254.169.254/latest/meta-data",
             "https://evil-attacker.example/hook",
+            "https://evilpush.apple.com/QMxTest",
+            "https://user:pass@fcm.googleapis.com/fcm/send/abc",
+            "https://fcm.googleapis.com:8443/fcm/send/abc",
         ):
             try:
-                validate_push_endpoint(bad_ep)
+                validate_push_endpoint(bad_ep, resolver=_mock_pub_dns)
                 raise AssertionError(f"Expected SSRF rejection for {bad_ep}")
+            except ValueError:
+                pass
+
+        for bad_ip in ("10.0.0.5", "169.254.169.254", "::ffff:127.0.0.1"):
+            try:
+                validate_push_endpoint(
+                    "https://fcm.googleapis.com/fcm/send/abc",
+                    resolver=lambda _h, ip=bad_ip: [(socket.AF_UNSPEC, socket.SOCK_STREAM, 6, "", (ip, 443))],
+                )
+                raise AssertionError(f"Expected DNS IP rejection for {bad_ip}")
             except ValueError:
                 pass
 
@@ -237,10 +263,80 @@ def main() -> int:
             "https://web.push.apple.com/QMxTestToken123456",
             "https://fcm.googleapis.com/fcm/send/eTestSub123",
             "https://updates.push.services.mozilla.com/wpush/v2/abc123",
-            "https://wns2-sg2p.notify.windows.com/w/?token=abc",
+            "https://wns2-bl2p.notify.windows.com/w/?token=abc",
         ):
-            assert validate_push_endpoint(good_ep) == good_ep
-        print("[PASS] 3. Push Endpoint SSRF Guard (HTTPS + Apple/FCM/Mozilla/Windows allowlist)")
+            assert validate_push_endpoint(good_ep, resolver=_mock_pub_dns) == good_ep
+
+        # Valid EC P-256 keypair + 16-byte auth
+        priv_ec = ec.generate_private_key(ec.SECP256R1())
+        pub_bytes = priv_ec.public_key().public_bytes(
+            serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint
+        )
+        valid_p256dh = base64.urlsafe_b64encode(pub_bytes).rstrip(b"=").decode("ascii")
+        valid_auth = base64.urlsafe_b64encode(os.urandom(16)).rstrip(b"=").decode("ascii")
+        assert validate_web_push_keys(valid_p256dh, valid_auth) == (valid_p256dh, valid_auth)
+
+        # Reject invalid p256dh / auth formats
+        bad_point = base64.urlsafe_b64encode(b"\x04" + b"\x00" * 64).rstrip(b"=").decode("ascii")
+        bad_prefix = base64.urlsafe_b64encode(b"\x02" + pub_bytes[1:]).rstrip(b"=").decode("ascii")
+        short_p256 = base64.urlsafe_b64encode(pub_bytes[:64]).rstrip(b"=").decode("ascii")
+        long_p256 = base64.urlsafe_b64encode(pub_bytes + b"\x00").rstrip(b"=").decode("ascii")
+        short_auth = base64.urlsafe_b64encode(b"a" * 15).rstrip(b"=").decode("ascii")
+        long_auth = base64.urlsafe_b64encode(b"a" * 17).rstrip(b"=").decode("ascii")
+        for b_p, b_a in (
+            (valid_p256dh.replace("-", "+").replace("_", "/"), valid_auth),
+            (short_p256, valid_auth),
+            (long_p256, valid_auth),
+            (bad_prefix, valid_auth),
+            (bad_point, valid_auth),
+            (valid_p256dh, short_auth),
+            (valid_p256dh, long_auth),
+        ):
+            try:
+                validate_web_push_keys(b_p, b_a)
+                raise AssertionError("Expected key rejection")
+            except ValueError:
+                pass
+
+        # Subscribe endpoint rejects invalid keys with 422
+        with patch("app.services.security_utils.socket.getaddrinfo", side_effect=_mock_pub_dns):
+            r_bad_sub = client.post(
+                "/api/notifications/push/subscribe",
+                json={
+                    "endpoint": "https://fcm.googleapis.com/fcm/send/badkeytest",
+                    "p256dh": bad_point,
+                    "auth": valid_auth,
+                    "platform": "desktop",
+                },
+                headers=hdrs,
+            )
+            assert r_bad_sub.status_code == 422, r_bad_sub.text
+
+        # Redirect hook blocks 302 -> internal IP
+        import requests as _req
+        safe_sess = _build_safe_push_session()
+        fake_302 = _req.Response()
+        fake_302.status_code = 302
+        fake_302.headers["Location"] = "http://127.0.0.1/secret"
+        try:
+            for hk in safe_sess.hooks["response"]:
+                hk(fake_302)
+            raise AssertionError("Expected redirect hook to block 302")
+        except _req.TooManyRedirects:
+            pass
+        finally:
+            safe_sess.close()
+
+        # VAPID_SUBJECT validation
+        for bad_subj in ("", "mailto:admin@homeguard.local", "https://homeguard.local"):
+            try:
+                validate_vapid_subject(bad_subj)
+                raise AssertionError(f"Expected VAPID_SUBJECT rejection for {bad_subj}")
+            except ValueError:
+                pass
+        assert validate_vapid_subject("https://loc.tail5ad172.ts.net") == "https://loc.tail5ad172.ts.net"
+        assert validate_vapid_subject("mailto:user@example.com") == "mailto:user@example.com"
+        print("[PASS] 3. Web Push SSRF/DNS/Redirect, EC P-256 Keys (65B/16B) & VAPID_SUBJECT Guards")
 
         # 4. TELEGRAM_ENABLED=false disables bot startup while keeping module intact
         tg = TelegramBotService()
@@ -260,45 +356,85 @@ def main() -> int:
         assert pub_data["telegram_enabled"] is False
         print("[PASS] 4. TELEGRAM_ENABLED=false disables polling & exposes telegram_ui_hidden + VAPID public key")
 
-        # 5. Web Push 410 Gone auto-deactivates subscription
+        # 5. Web Push 410 Gone auto-deactivates subscription & Error Isolation across corrupt rows
         with db_session() as db:
             ensure_vapid_keys(db)
             user_row = db.query(User).filter(User.is_active.is_(True)).first()
             sub = PushSubscription(
                 user_id=user_row.id,
                 endpoint=f"https://web.push.apple.com/test_410_{suffix}",
-                p256dh="BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U",
-                auth="tBHItJI5svbpez7KI4CCXg",
+                p256dh=valid_p256dh,
+                auth=valid_auth,
                 device_label="Test iPhone 410",
                 platform="ios_pwa",
                 is_active=True,
             )
-            db.add(sub)
+            sub_corrupt = PushSubscription(
+                user_id=user_row.id,
+                endpoint=f"https://fcm.googleapis.com/fcm/send/corrupt_{suffix}",
+                p256dh="not-a-valid-p256dh-key-0000",
+                auth="bad",
+                device_label="Legacy Corrupt Device",
+                platform="desktop",
+                is_active=True,
+            )
+            sub_good = PushSubscription(
+                user_id=user_row.id,
+                endpoint=f"https://fcm.googleapis.com/fcm/send/good_{suffix}",
+                p256dh=valid_p256dh,
+                auth=valid_auth,
+                device_label="Valid Push Device",
+                platform="desktop",
+                is_active=True,
+            )
+            db.add_all([sub, sub_corrupt, sub_good])
             db.commit()
             db.refresh(sub)
-            sub_id = sub.id
-            created_sub_ids.append(sub_id)
+            db.refresh(sub_corrupt)
+            db.refresh(sub_good)
+            sub_id, corrupt_id, good_id = sub.id, sub_corrupt.id, sub_good.id
+            created_sub_ids.extend([sub_id, corrupt_id, good_id])
 
         from pywebpush import WebPushException
 
         exc_410 = WebPushException("Gone", response=SimpleNamespace(status_code=410))
-        with patch("pywebpush.webpush", side_effect=exc_410):
-            delivered = dispatch_web_push_sync(
-                notification_id=n_fall_id,
-                title="Test 410",
-                body="Should deactivate",
-                category="fall",
-                severity="red",
-                deep_link="/?open=notifications",
-                unread_count=1,
-                only_device_id=sub_id,
-            )
-            assert delivered == 0
+        with patch("app.services.security_utils.socket.getaddrinfo", side_effect=_mock_pub_dns):
+            with patch("pywebpush.webpush", side_effect=exc_410):
+                delivered = dispatch_web_push_sync(
+                    notification_id=n_fall_id,
+                    title="Test 410",
+                    body="Should deactivate",
+                    category="fall",
+                    severity="red",
+                    deep_link="/?open=notifications",
+                    unread_count=1,
+                    only_device_id=sub_id,
+                )
+                assert delivered == 0
+
+            # Disable sub_id before testing broadcast isolation (corrupt_id + good_id)
+            with db_session() as db:
+                s_row = db.query(PushSubscription).filter(PushSubscription.id == sub_id).first()
+                assert s_row is not None and s_row.is_active is False
+
+            with patch("pywebpush.webpush", return_value=SimpleNamespace(status_code=201)):
+                delivered_iso = dispatch_web_push_sync(
+                    notification_id=n_fall_id,
+                    title="Test Isolation",
+                    body="Good device receives even with corrupt row in DB",
+                    category="fall",
+                    severity="red",
+                    deep_link="/?open=notifications",
+                    unread_count=1,
+                )
+                assert delivered_iso >= 1
 
         with db_session() as db:
-            sub_after = db.query(PushSubscription).filter(PushSubscription.id == sub_id).first()
-            assert sub_after is not None and sub_after.is_active is False
-        print("[PASS] 5. Web Push 410 Gone automatically deactivates stale subscription")
+            c_after = db.query(PushSubscription).filter(PushSubscription.id == corrupt_id).first()
+            g_after = db.query(PushSubscription).filter(PushSubscription.id == good_id).first()
+            assert c_after is not None and c_after.is_active is False
+            assert g_after is not None and g_after.is_active is True
+        print("[PASS] 5. Web Push 410 Gone & Error Isolation (corrupt DB row deactivated, valid devices delivered)")
 
     finally:
         with db_session() as db:

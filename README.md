@@ -1,5 +1,7 @@
 # HomeGuard AI (Phase 1–8.5 — Web-First & iPhone PWA)
 
+> **Trạng thái kiến trúc:** `Single-Household Ready` | **Multi-Tenant SaaS:** `Chưa bật RLS` *(dành cho 1 hộ gia đình hoặc 1 cửa hàng quen dùng chung trên 1 server).*
+
 Hệ thống giám sát an ninh gia đình thông minh chạy nhẹ 24/7 trên **Cloud VPS cấu hình thấp (1–2 vCPU, 1–2 GB RAM, không GPU)** theo kiến trúc **Event-Driven (Push)** qua **FTP/FTPS**, **HTTP Upload** hoặc **RTSP/Snapshot Bridge** tùy chọn. Tài liệu kiến trúc chi tiết nằm tại [docs/PROJECT_SNAPSHOT.md](docs/PROJECT_SNAPSHOT.md).
 
 ---
@@ -19,7 +21,7 @@ Hệ thống giám sát an ninh gia đình thông minh chạy nhẹ 24/7 trên *
 - **Web-First Notification Center & Web Push (iPhone PWA):**
   - Mặc định tắt & ẩn Telegram (`TELEGRAM_ENABLED=false`, `TELEGRAM_UI_HIDDEN=true`, giữ nguyên `telegram_bot.py` & cột DB để bật lại bất kỳ lúc nào).
   - Trung tâm Thông báo hợp nhất (`NotificationDrawer.jsx`) + `sw.js` + W3C Web Push (VAPID) + đồng bộ badge đỏ icon app (`setAppBadge`) + nút thao tác nhanh (`Đã xem`, `Tạm tắt 15p`, `Báo nhầm`, `Lưu sao`, `Bật Ban đêm`, `Tắt SOS`).
-- **Bảo mật & PostgreSQL 17 Dual-Role:** `homeguard_migrator` vs `homeguard_app` (**append-only `audit_logs`** nối chuỗi SHA-256), `scrypt`, HMAC HttpOnly Session Cookie, CSRF Double-Submit, TOTP 2FA + Recovery Codes, Sudo Re-Auth 5 phút, SSRF Guard, Fernet Secrets, CSP/HSTS & Signed Media URLs.
+- **Bảo mật & PostgreSQL 17 Dual-Role:** `homeguard_migrator` vs `homeguard_app` (**append-only `audit_logs`** nối chuỗi SHA-256), `scrypt`, HMAC HttpOnly Session Cookie, CSRF Double-Submit, TOTP 2FA + Recovery Codes, Sudo Re-Auth 5 phút, SSRF Guard (cho cả Webhook lẫn Web Push endpoint, kiểm tra khóa EC P-256 `p256dh`/`auth`, chặn redirect), Fernet Secrets, CSP/HSTS & Signed Media URLs.
 
 ---
 
@@ -130,7 +132,12 @@ Xem hướng dẫn từng hãng (Hikvision, Dahua, Imou/EZVIZ/Tapo, HTTP Push, R
    tailscale serve --bg 8000
    ```
    *(Hoặc dùng `cloudflared tunnel --url http://localhost:8000` để lấy URL `https://...` tạm thời.)*
-2. Thêm URL `https://<ten-may>.<tailnet>.ts.net` vào `ALLOWED_ORIGINS` (và `PUBLIC_BASE_URL` nếu cố định lâu dài) trong `.env`, chạy `docker compose up -d`.
+2. Cập nhật `.env` (ghi **URL thật, không giữ dấu `< >`**), ví dụ với Tailscale Serve `https://loc.tail5ad172.ts.net`:
+   - `PUBLIC_BASE_URL=https://loc.tail5ad172.ts.net`
+   - `ALLOWED_ORIGINS=https://loc.tail5ad172.ts.net,http://localhost:8000`
+   - `COOKIE_SECURE=true` (khi truy cập qua HTTPS)
+   - `VAPID_SUBJECT=https://loc.tail5ad172.ts.net` hoặc `mailto:ban@gmail.com` (**không** dùng `.local` vì Apple APNs có thể từ chối `403 BadJwtToken`).
+   Sau đó chạy `docker compose up -d`.
 3. Trên iPhone mở URL `https://...` bằng **Safari** → chạm **Chia sẻ (Share)** → **Thêm vào MH chính (Add to Home Screen)** → mở icon **HomeGuard** mới ngoài màn hình chính → vào biểu tượng **Chuông** → bánh răng **Cài đặt đẩy** → bấm **`Bật thông báo trên thiết bị này`** → **`Gửi thông báo thử`**.
 
 ---
@@ -172,6 +179,13 @@ Xem hướng dẫn từng hãng (Hikvision, Dahua, Imou/EZVIZ/Tapo, HTTP Push, R
   docker image prune -f
   ```
 - **Thu gọn file đĩa ảo WSL2 (`docker_data.vhdx`) trên Windows** khi `docker system df` đã giảm nhưng ổ `C:` chưa trống lại: thoát Docker Desktop hoàn toàn (`wsl --shutdown`), sau đó mở PowerShell Admin chạy `Optimize-VHD -Path "$env:LOCALAPPDATA\Docker\wsl\disk\docker_data.vhdx" -Mode Full` (hoặc `diskpart` → `compact vdisk`).
+
+---
+
+## Lưu ý bản quyền & Quyền riêng tư
+
+- **Giấy phép AI Model (`AGPL-3.0`):** Trọng số `yolo11n.onnx` / `yolo11s.onnx` (và `yolo11n-pose.onnx` nếu dùng) được export từ Ultralytics YOLO11 nên vẫn chịu ràng buộc giấy phép **`AGPL-3.0`** ngay cả khi container runtime chỉ dùng `onnxruntime` (không cài PyTorch). Phù hợp dùng nội bộ gia đình/cá nhân; nếu đóng gói bán thương mại dạng dịch vụ mạng mà không mở mã nguồn, cần cân nhắc giấy phép thương mại hoặc thay thế bằng model giấy phép mở (`Apache-2.0`/`MIT`). Các model khuôn mặt YuNet (`MIT`) / SFace (`Apache-2.0`) lấy từ `opencv/opencv_zoo`.
+- **Quyền riêng tư & Dữ liệu hình ảnh:** Khi lắp đặt tại **cửa hàng, nhà có người giúp việc hoặc nhân viên**, hãy thông báo rõ khu vực có camera giám sát và chỉ bật nhận diện khuôn mặt / lưu bằng chứng khi có sự đồng thuận hợp pháp; bật vùng **Privacy Mask (che đen vĩnh viễn)** ở Zone Studio cho khu vực riêng tư hoặc cửa sổ nhà hàng xóm.
 
 ---
 
