@@ -1,7 +1,7 @@
 import React from 'react';
 
 /**
- * Minimalist SegmentedControl with crisp subtle track and GPU-composited sliding white pill.
+ * Minimalist SegmentedControl with crisp subtle track and GPU-composited sliding pill.
  */
 export default function SegmentedControl({
   options,
@@ -10,6 +10,7 @@ export default function SegmentedControl({
   disabled = false,
   compactLabels = false,
   scrollable = false,
+  accent = false,
   className = '',
 }) {
   if (scrollable) {
@@ -30,9 +31,11 @@ export default function SegmentedControl({
               disabled={disabled || active}
               onClick={() => onChange(opt.id)}
               title={opt.label}
-              className={`flex min-h-[38px] sm:min-h-[30px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-[8px] border px-3 sm:px-2.5 py-1 text-xs font-medium transition-colors duration-150 ${
+              className={`pressable flex min-h-[40px] sm:min-h-[30px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-[8px] border px-3 sm:px-2.5 py-1 text-xs font-medium transition-colors duration-150 ${
                 active
-                  ? 'border-line bg-surface font-semibold text-ink shadow-sm'
+                  ? accent
+                    ? 'border-accent-border bg-accent-soft font-semibold text-accent-text shadow-[var(--shadow-sm)]'
+                    : 'border-line bg-surface font-semibold text-ink shadow-[var(--shadow-sm)]'
                   : 'border-transparent text-muted hover:text-ink'
               }`}
             >
@@ -63,10 +66,14 @@ export default function SegmentedControl({
       className={`relative grid items-center rounded-[10px] border border-line bg-subtle p-0.5 ${className}`}
       style={{ gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))` }}
     >
-      {/* Sliding white pill indicator (100% GPU transform) */}
+      {/* Sliding pill indicator (100% GPU transform) */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-y-0.5 left-0.5 rounded-[8px] border border-line bg-surface shadow-sm transition-transform duration-200 ease-out-expo"
+        className={`pointer-events-none absolute inset-y-0.5 left-0.5 rounded-[8px] border shadow-[var(--shadow-sm)] transition-transform duration-200 ease-out-expo ${
+          accent
+            ? 'border-accent-border bg-surface'
+            : 'border-line bg-surface'
+        }`}
         style={{
           width: `calc((100% - 4px) / ${count})`,
           transform: `translate3d(${activeIdx * 100}%, 0, 0)`,
@@ -85,8 +92,12 @@ export default function SegmentedControl({
             disabled={disabled || active}
             onClick={() => onChange(opt.id)}
             title={opt.label}
-            className={`relative z-10 flex min-h-[38px] sm:min-h-[30px] items-center justify-center gap-1.5 rounded-[8px] px-2 py-1 text-xs font-medium transition-colors duration-150 ${
-              active ? 'font-semibold text-ink' : 'text-muted hover:text-ink'
+            className={`relative z-10 flex min-h-[40px] sm:min-h-[30px] items-center justify-center gap-1.5 rounded-[8px] px-2 py-1 text-xs font-medium transition-colors duration-150 ${
+              active
+                ? accent
+                  ? 'font-semibold text-accent-text'
+                  : 'font-semibold text-ink'
+                : 'text-muted hover:text-ink'
             }`}
           >
             {opt.dotColor && (

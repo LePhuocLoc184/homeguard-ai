@@ -16,6 +16,7 @@ import { api } from '../api/client';
 import Card from './ui/Card';
 import Button from './ui/Button';
 import Badge from './ui/Badge';
+import { Input, Select } from './ui/Input';
 import ImageLightbox from './ui/ImageLightbox';
 
 const QUICK_CHIPS = [
@@ -171,10 +172,10 @@ export default function AssistantChat({
         </div>
 
         <div className="flex w-full sm:w-auto flex-wrap items-center gap-2">
-          <select
+          <Select
             value={cameraId}
             onChange={(e) => setCameraId(e.target.value)}
-            className="min-h-[40px] sm:min-h-[36px] min-w-0 flex-1 sm:flex-none rounded-[10px] border border-strong bg-surface px-3 py-1.5 text-xs text-ink"
+            className="min-w-0 flex-1 sm:w-56 sm:flex-none"
           >
             <option value="">Tự nhận diện camera trong câu hỏi</option>
             {cameras.map((c) => (
@@ -182,7 +183,7 @@ export default function AssistantChat({
                 Ưu tiên: {c.name}
               </option>
             ))}
-          </select>
+          </Select>
           <Button
             type="button"
             size="sm"
@@ -207,15 +208,15 @@ export default function AssistantChat({
             className={`flex gap-2.5 ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
           >
             {m.role === 'assistant' && (
-              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-line bg-surface text-ink">
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-accent-border bg-accent-soft text-accent-text">
                 <Bot className="h-4 w-4" />
               </div>
             )}
             <div
-              className={`min-w-0 max-w-[88%] sm:max-w-[80%] space-y-2.5 rounded-2xl px-3.5 py-2.5 text-sm break-words whitespace-pre-line ${
+              className={`min-w-0 max-w-[88%] sm:max-w-[80%] overflow-hidden space-y-2.5 rounded-2xl px-3.5 py-2.5 text-sm break-words whitespace-pre-line ${
                 m.role === 'user'
-                  ? 'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)]'
-                  : 'border border-line bg-surface text-ink'
+                  ? 'bg-accent text-accent-fg shadow-[var(--shadow-sm)]'
+                  : 'border border-line bg-surface text-ink shadow-[var(--shadow-sm)]'
               }`}
             >
               {m.toolsUsed?.length > 0 && (
@@ -497,7 +498,7 @@ export default function AssistantChat({
             type="button"
             disabled={loading}
             onClick={() => sendQuestion(chip.cmd)}
-            className="min-h-[38px] sm:min-h-[34px] shrink-0 whitespace-nowrap rounded-full border border-line bg-subtle px-3 py-1 text-xs font-medium text-ink transition-colors hover:border-strong hover:bg-elevated disabled:opacity-50"
+            className="pressable min-h-[40px] sm:min-h-[34px] shrink-0 whitespace-nowrap rounded-full border border-line bg-subtle px-3 py-1 text-xs font-medium text-ink transition-colors hover:border-accent-border hover:bg-accent-soft hover:text-accent-text disabled:opacity-50"
           >
             {chip.label}
           </button>
@@ -509,9 +510,9 @@ export default function AssistantChat({
           e.preventDefault();
           sendQuestion();
         }}
-        className="flex shrink-0 gap-2"
+        className="flex shrink-0 gap-2 pb-safe sm:pb-0"
       >
-        <input
+        <Input
           type="text"
           value={question}
           onChange={(e) => setQuestion(e.target.value)}
@@ -523,9 +524,9 @@ export default function AssistantChat({
             }, 250);
           }}
           placeholder="Hỏi tình trạng nhà, kiểm tra cam hoặc đổi chế độ..."
-          className="min-h-[44px] min-w-0 flex-1 rounded-[10px] border border-strong bg-surface px-3.5 py-2 text-sm text-ink placeholder:text-caption focus:border-ink focus:outline-none"
+          className="min-w-0 flex-1"
         />
-        <Button type="submit" className="min-h-[44px] min-w-[44px] shrink-0" disabled={loading || !question.trim()}>
+        <Button type="submit" size="icon" className="sm:w-auto sm:px-4 shrink-0" disabled={loading || !question.trim()}>
           <Send className="h-4 w-4" />
           <span className="hidden sm:inline">Gửi</span>
         </Button>

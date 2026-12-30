@@ -64,8 +64,8 @@ export default function HoldSosButton({
       onContextMenu={(e) => e.preventDefault()}
       title="Nhấn giữ 1.5 giây để kích hoạt SOS khẩn cấp"
       aria-label="Nhấn giữ 1.5 giây để kích hoạt SOS"
-      className={`relative inline-flex select-none touch-none items-center gap-1.5 rounded-[10px] border border-[#D94E2D]/70 bg-[#D94E2D] px-2.5 text-xs font-semibold text-white transition-transform active:scale-[0.98] disabled:opacity-50 ${
-        compact ? 'min-h-[40px] sm:min-h-[32px]' : 'min-h-[44px] sm:min-h-[36px] px-3'
+      className={`pressable relative inline-flex select-none touch-none items-center gap-1.5 rounded-[10px] border border-[var(--status-danger)] bg-[#DC2626] px-2.5 text-xs font-semibold text-white shadow-[var(--shadow-sm)] hover:bg-[#B91C1C] disabled:opacity-50 ${
+        compact ? 'min-h-[40px] sm:min-h-[34px]' : 'min-h-[44px] sm:min-h-[36px] px-3'
       } ${className}`}
     >
       <span className="relative flex h-5 w-5 items-center justify-center">

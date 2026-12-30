@@ -388,6 +388,7 @@ export default function AdminSystemView({
             ]}
             value={themePref}
             onChange={onChangeThemePref}
+            accent
             className="w-full sm:w-64"
           />
         </Card>

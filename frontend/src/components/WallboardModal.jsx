@@ -57,15 +57,15 @@ export default function WallboardModal({
     <div className="fixed inset-0 z-50 flex flex-col bg-[#0B0B0D] text-[#F4F4F6]">
       <header className="pt-safe flex min-h-[56px] flex-wrap items-center justify-between gap-2.5 border-b border-white/10 bg-[#121214] px-3.5 py-2 sm:px-6">
         <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-[8px] bg-[#F4F4F6] text-[#0B0B0D]">
+          <div className="flex h-8 w-8 items-center justify-center rounded-[8px] bg-accent text-accent-fg">
             <Shield className="h-4 w-4" strokeWidth={1.8} />
           </div>
           <span className="text-sm font-bold tracking-wide">HOMEGUARD WALLBOARD</span>
           <Badge tone={WALLBOARD_MODE_TONE[status?.house_mode] || 'neutral'}>
             {status?.house_mode?.toUpperCase()}
           </Badge>
-          <Badge tone={sseConnected ? 'green' : 'yellow'}>
-            <Radio className="h-3 w-3 animate-pulse motion-reduce:animate-none" />
+          <Badge tone={sseConnected ? 'safe' : 'warn'}>
+            <Radio className={`h-3 w-3 ${sseConnected ? 'anim-live-pulse' : ''}`} />
             <span>{sseConnected ? 'LIVE' : 'RECONNECTING'}</span>
           </Badge>
         </div>

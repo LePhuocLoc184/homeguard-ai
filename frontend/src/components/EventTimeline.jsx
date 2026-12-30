@@ -17,11 +17,14 @@ import {
   Filter,
   Sparkles,
   VideoOff,
+  MoreHorizontal,
 } from 'lucide-react';
 import { api } from '../api/client';
 import Card from './ui/Card';
 import Badge from './ui/Badge';
 import Button from './ui/Button';
+import { Input, Select } from './ui/Input';
+import DropdownMenu from './ui/DropdownMenu';
 import Modal from './ui/Modal';
 import { EventCardSkeleton } from './ui/Skeleton';
 import EmptyState from './ui/EmptyState';
@@ -86,8 +89,13 @@ export default function EventTimeline({
   const [lightboxIdx, setLightboxIdx] = useState(-1);
   const [burstIdx, setBurstIdx] = useState(0);
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
+  const [desktopFilterOpen, setDesktopFilterOpen] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [openCardMenuId, setOpenCardMenuId] = useState(null);
   const [confirmPermanentBulk, setConfirmPermanentBulk] = useState(false);
   const [brokenImgIds, setBrokenImgIds] = useState({});
+  const filterBtnRef = useRef(null);
+  const exportBtnRef = useRef(null);
 
   // Active Learning Face Enrollment Modal
   const [enrollEvent, setEnrollEvent] = useState(null);
@@ -403,6 +411,12 @@ export default function EventTimeline({
     return { raw: ev.raw_image_url, ann: ev.annotated_image_url };
   };
 
+  const activeFilterCount =
+    (cameraId ? 1 : 0) +
+    (alertLevel ? 1 : 0) +
+    (startDate ? 1 : 0) +
+    (endDate ? 1 : 0);
+
   return (
     <section className="space-y-4">
       {/* Print Header */}
@@ -413,113 +427,174 @@ export default function EventTimeline({
         </p>
       </div>
 
-      {/* Search & Filter Toolbar */}
-      <Card className="no-print space-y-3">
-        <div className="flex flex-wrap items-end justify-between gap-2.5">
-          <div className="flex min-w-0 flex-1 flex-wrap items-end gap-2.5">
-            <div className="min-w-0 w-full sm:min-w-[200px] sm:flex-1 sm:max-w-sm">
-              <label className="mb-1 block text-[11px] text-muted">
-                Tìm toàn văn (mô tả AI, camera, tên người, biển số)
-              </label>
-              <div className="relative">
-                <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
-                <input
-                  type="text"
-                  placeholder="VD: shipper, Cổng trước, 59A..."
-                  value={searchInput}
-                  onChange={(e) => setSearchInput(e.target.value)}
-                  className="min-h-[42px] sm:min-h-[36px] w-full rounded-xl border border-line bg-elevated pl-9 pr-9 py-1.5 text-xs text-ink"
-                />
-                {searchInput && (
-                  <button
-                    type="button"
-                    onClick={() => setSearchInput('')}
-                    aria-label="Xóa từ khóa"
-                    className="absolute right-1 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center text-muted hover:text-ink"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* Desktop inline filters */}
-            <div className="hidden md:flex flex-wrap items-end gap-2.5">
-              <div>
-                <label className="mb-1 block text-[11px] text-muted">Camera</label>
-                <select
-                  value={cameraId}
-                  onChange={(e) => setCameraId(e.target.value)}
-                  className="min-h-[36px] rounded-xl border border-line bg-elevated px-3 py-1.5 text-xs text-ink"
-                >
-                  <option value="">Tất cả camera</option>
-                  {cameras.map((cam) => (
-                    <option key={cam.id} value={cam.id}>
-                      {cam.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-[11px] text-muted">Mức độ</label>
-                <select
-                  value={alertLevel}
-                  onChange={(e) => setAlertLevel(e.target.value)}
-                  className="min-h-[36px] rounded-xl border border-line bg-elevated px-3 py-1.5 text-xs text-ink"
-                >
-                  <option value="">Tất cả</option>
-                  <option value="RED">RED</option>
-                  <option value="YELLOW">YELLOW</option>
-                  <option value="GREEN">GREEN</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-[11px] text-muted">Từ ngày</label>
-                <input
-                  type="date"
-                  value={startDate}
-                  onChange={(e) => setStartDate(e.target.value)}
-                  className="min-h-[36px] rounded-xl border border-line bg-elevated px-2.5 py-1.5 text-xs text-ink tabular-nums"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-[11px] text-muted">Đến ngày</label>
-                <input
-                  type="date"
-                  value={endDate}
-                  onChange={(e) => setEndDate(e.target.value)}
-                  className="min-h-[36px] rounded-xl border border-line bg-elevated px-2.5 py-1.5 text-xs text-ink tabular-nums"
-                />
-              </div>
-            </div>
+      {/* Unified 1-Toolbar + 1-Chip-Row Header */}
+      <Card padding="p-3.5 sm:p-4" className="no-print space-y-3 overflow-visible">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {/* Search Input */}
+          <div className="relative min-w-0 flex-1 basis-[220px] max-w-md">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
+            <Input
+              type="text"
+              placeholder="Tìm mô tả AI, camera, người quen, biển số..."
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              className="pl-9 pr-9"
+            />
+            {searchInput && (
+              <button
+                type="button"
+                onClick={() => setSearchInput('')}
+                aria-label="Xóa từ khóa"
+                className="absolute right-1 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center text-muted hover:text-ink"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Button
-              variant={cameraId || alertLevel || startDate || endDate ? 'primary' : 'secondary'}
-              size="sm"
-              className="md:hidden"
-              onClick={() => setFilterSheetOpen(true)}
-            >
-              <Filter className="h-3.5 w-3.5" />
-              <span>Bộ lọc</span>
-            </Button>
+          {/* Right Controls: Bộ lọc (Popover desktop / Sheet mobile) + View Switch + Xuất + Refresh */}
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Filter Trigger (mobile opens Bottom Sheet Modal, desktop opens Popover) */}
+            <div className="relative">
+              <Button
+                ref={filterBtnRef}
+                variant={activeFilterCount > 0 ? 'subtle' : 'secondary'}
+                size="sm"
+                onClick={() => {
+                  if (typeof window !== 'undefined' && window.innerWidth < 640) {
+                    setFilterSheetOpen(true);
+                  } else {
+                    setDesktopFilterOpen((v) => !v);
+                  }
+                }}
+              >
+                <Filter className={`h-3.5 w-3.5 ${activeFilterCount > 0 ? 'text-accent-text' : ''}`} />
+                <span>Bộ lọc</span>
+                {activeFilterCount > 0 && (
+                  <span className="flex h-4 min-w-[16px] items-center justify-center rounded-full bg-accent px-1 text-[10px] font-bold text-accent-fg tabular-nums">
+                    {activeFilterCount}
+                  </span>
+                )}
+              </Button>
 
-            <Button variant="secondary" size="sm" className="hidden sm:inline-flex" onClick={() => window.print()}>
-              <Printer className="h-3.5 w-3.5" />
-              <span>In / Xuất PDF</span>
-            </Button>
+              <DropdownMenu
+                open={desktopFilterOpen}
+                onClose={() => setDesktopFilterOpen(false)}
+                triggerRef={filterBtnRef}
+                widthClass="sm:w-80"
+                ariaLabel="Bộ lọc nâng cao"
+              >
+                <div className="space-y-3 p-1.5 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-ink">Bộ lọc chi tiết</span>
+                    {activeFilterCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCameraId('');
+                          setAlertLevel('');
+                          setStartDate('');
+                          setEndDate('');
+                        }}
+                        className="text-[11px] font-medium text-accent-text hover:underline"
+                      >
+                        Xóa lọc
+                      </button>
+                    )}
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-muted">Camera</label>
+                    <Select value={cameraId} onChange={(e) => setCameraId(e.target.value)}>
+                      <option value="">Tất cả camera</option>
+                      {cameras.map((cam) => (
+                        <option key={cam.id} value={cam.id}>
+                          {cam.name}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-muted">Mức độ</label>
+                    <Select value={alertLevel} onChange={(e) => setAlertLevel(e.target.value)}>
+                      <option value="">Tất cả</option>
+                      <option value="RED">RED</option>
+                      <option value="YELLOW">YELLOW</option>
+                      <option value="GREEN">GREEN</option>
+                    </Select>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-muted">Từ ngày</label>
+                      <Input
+                        type="date"
+                        value={startDate}
+                        onChange={(e) => setStartDate(e.target.value)}
+                        className="tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-muted">Đến ngày</label>
+                      <Input
+                        type="date"
+                        value={endDate}
+                        onChange={(e) => setEndDate(e.target.value)}
+                        className="tabular-nums"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </DropdownMenu>
+            </div>
 
-            <a
-              href={api.exportEventsCsvUrl({ cameraId, alertLevel, startDate, endDate })}
-              className="hidden sm:inline-flex min-h-[36px] items-center gap-1.5 rounded-[10px] border border-strong bg-surface px-3 py-1.5 text-xs font-medium text-ink hover:bg-subtle"
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span>CSV</span>
-            </a>
+            <SegmentedControl
+              options={VIEW_TABS}
+              value={viewMode}
+              onChange={setViewMode}
+              accent
+              className="w-48 sm:w-56"
+            />
+
+            {/* Export Menu (In / PDF + CSV) */}
+            <div className="relative">
+              <Button
+                ref={exportBtnRef}
+                variant="secondary"
+                size="sm"
+                onClick={() => setExportMenuOpen((v) => !v)}
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Xuất</span>
+                <ChevronDown className="h-3 w-3 text-muted" />
+              </Button>
+
+              <DropdownMenu
+                open={exportMenuOpen}
+                onClose={() => setExportMenuOpen(false)}
+                triggerRef={exportBtnRef}
+                widthClass="sm:w-44"
+                ariaLabel="Xuất dữ liệu sự kiện"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    window.print();
+                  }}
+                  className="flex min-h-[38px] w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-ink hover:bg-subtle"
+                >
+                  <Printer className="h-3.5 w-3.5 text-muted" />
+                  <span>In / Xuất PDF</span>
+                </button>
+                <a
+                  href={api.exportEventsCsvUrl({ cameraId, alertLevel, startDate, endDate })}
+                  onClick={() => setExportMenuOpen(false)}
+                  className="flex min-h-[38px] w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-ink hover:bg-subtle"
+                >
+                  <Download className="h-3.5 w-3.5 text-muted" />
+                  <span>Tải file CSV</span>
+                </a>
+              </DropdownMenu>
+            </div>
 
             <Button variant="secondary" size="sm" onClick={loadEvents} disabled={loading}>
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -528,25 +603,26 @@ export default function EventTimeline({
           </div>
         </div>
 
-        <div className="touch-scroll-x flex items-center gap-1.5 overflow-x-auto pt-1 sm:flex-wrap">
+        {/* Single Concise Quick Filter Chip Row */}
+        <div className="touch-scroll-x flex items-center gap-1.5 overflow-x-auto border-t border-line pt-2.5 sm:flex-wrap">
           {[
             ['', 'Tất cả'],
             ['unack', 'Chưa xử lý'],
-            ['starred', '⭐ Đã lưu sao'],
+            ['starred', 'Đã lưu sao'],
             ['fp', 'Báo nhầm'],
-            ['fall', '⚠️ Té ngã'],
-            ['trash', '🗑️ Thùng rác'],
+            ['fall', 'Té ngã'],
+            ['trash', 'Thùng rác'],
           ].map(([val, label]) => (
             <button
               key={val}
               type="button"
               onClick={() => setQuickFilter(val)}
-              className={`min-h-[36px] sm:min-h-[30px] shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+              className={`pressable min-h-[36px] sm:min-h-[30px] shrink-0 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
                 quickFilter === val
                   ? val === 'trash'
-                    ? 'border border-[#E95D3A]/50 bg-[#FEF2F2] text-[#991B1B] dark:bg-[#E95D3A]/20 dark:text-[#FCA5A5]'
-                    : 'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)]'
-                  : 'border border-line bg-surface text-muted hover:border-strong hover:text-ink'
+                    ? 'border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] font-semibold text-[var(--status-danger)]'
+                    : 'border-accent-border bg-accent-soft font-semibold text-accent-text'
+                  : 'border-line bg-surface text-muted hover:border-strong hover:text-ink'
               }`}
             >
               {label}
@@ -557,27 +633,11 @@ export default function EventTimeline({
             <button
               type="button"
               onClick={() => setHourFilter(null)}
-              className="inline-flex min-h-[36px] sm:min-h-[30px] shrink-0 whitespace-nowrap items-center gap-1 rounded-full border border-strong bg-elevated px-3 py-1 text-xs font-medium text-ink"
+              className="inline-flex min-h-[36px] sm:min-h-[30px] shrink-0 whitespace-nowrap items-center gap-1 rounded-full border border-accent-border bg-accent-soft px-3 py-1 text-xs font-medium text-accent-text"
             >
               <span>Khung {hourFilter}:00–{hourFilter}:59 hôm nay</span>
               <X className="h-3 w-3" />
             </button>
-          )}
-        </div>
-
-        <div className="pt-1 border-t border-line flex flex-wrap items-center justify-between gap-2">
-          <SegmentedControl
-            options={VIEW_TABS}
-            value={viewMode}
-            onChange={setViewMode}
-            scrollable
-            className="w-full sm:w-auto sm:max-w-sm"
-          />
-          {viewMode === 'incidents' && (
-            <Button variant="secondary" size="xs" onClick={loadIncidents} disabled={loadingIncidents}>
-              <RefreshCw className={`h-3 w-3 ${loadingIncidents ? 'animate-spin' : ''}`} />
-              <span>Làm mới sự cố ({incidents.length})</span>
-            </Button>
           )}
         </div>
       </Card>
@@ -757,19 +817,34 @@ export default function EventTimeline({
                 {group.items.map(({ ev, idx }) => {
                   const techOpen = Boolean(expandedTechIds[ev.id]);
                   const faceNames = (ev.matched_faces || []).map((f) => f.name).filter(Boolean);
+                  const isCrit = ev.alert_level === 'RED' || ev.fall_detected;
+                  const isWarn = ev.alert_level === 'YELLOW' && !ev.fall_detected;
+                  const leftBarColor = isCrit
+                    ? 'bg-[var(--status-danger)]'
+                    : isWarn
+                      ? 'bg-[var(--status-warn)]'
+                      : 'bg-[var(--status-safe)]';
+                  const cardMenuOpen = openCardMenuId === ev.id;
 
                   return (
                     <Card
                       key={ev.id}
-                      className="print-card flex flex-col gap-4 p-3.5 sm:flex-row sm:items-start transition-colors hover:border-strong"
+                      padding="p-3.5 sm:p-4"
+                      className="print-card relative flex flex-col gap-3.5 sm:flex-row sm:items-start overflow-visible transition-colors hover:border-strong"
                     >
-                      {/* Thumbnail preview */}
+                      {/* Thin 3px Left Severity Accent Bar */}
+                      <span
+                        aria-hidden="true"
+                        className={`hidden sm:block absolute left-0 top-3 bottom-3 w-[3px] rounded-r-full ${leftBarColor}`}
+                      />
+
+                      {/* Thumbnail 16:10 with z-10 minimal badges & safe VideoOff fallback */}
                       <div
                         onClick={() => {
                           setLightboxIdx(idx);
                           setBurstIdx(0);
                         }}
-                        className="group relative aspect-video w-full shrink-0 cursor-pointer overflow-hidden rounded-xl bg-[#0B0B0D] sm:w-64"
+                        className="group relative aspect-[16/10] w-full shrink-0 cursor-pointer overflow-hidden rounded-xl bg-subtle sm:w-56"
                       >
                         {(ev.thumbnail_url || ev.annotated_image_url) && !brokenImgIds[ev.id] ? (
                           <img
@@ -778,7 +853,7 @@ export default function EventTimeline({
                             loading="lazy"
                             decoding="async"
                             onError={() => setBrokenImgIds((p) => ({ ...p, [ev.id]: true }))}
-                            className="h-full w-full object-cover transition-transform duration-300 ease-out-expo group-hover:scale-[1.03]"
+                            className="h-full w-full object-cover transition-transform duration-300 ease-out-expo group-hover:scale-[1.02]"
                           />
                         ) : (
                           <div className="flex h-full w-full flex-col items-center justify-center gap-1 bg-subtle text-muted">
@@ -786,34 +861,20 @@ export default function EventTimeline({
                             <span className="text-[11px]">Không có ảnh</span>
                           </div>
                         )}
-                        <div className="absolute left-2 top-2 flex flex-wrap gap-1">
+                        <div className="relative z-10 pointer-events-none absolute left-2 top-2 flex flex-wrap gap-1">
                           <Badge tone={LEVEL_TONE[ev.alert_level] || 'green'}>
                             {ev.fall_detected ? 'TÉ NGÃ' : ev.alert_level}
                           </Badge>
                           {ev.burst_frames?.length > 1 && (
-                            <Badge tone="indigo" className="tabular-nums">
+                            <Badge tone="neutral" className="tabular-nums bg-black/65 text-white border-white/15">
                               Burst {ev.burst_frames.length}
                             </Badge>
                           )}
-                          {ev.package_detected && <Badge tone="indigo">📦 Hàng giao</Badge>}
-                          {ev.loitering_detected && <Badge tone="red">Lảng vảng</Badge>}
-                          {(ev.crossed_in > 0 || ev.crossed_out > 0) && (
-                            <Badge tone="indigo" className="tabular-nums">
-                              Vạch:{ev.crossed_in > 0 ? ` Vào ${ev.crossed_in}` : ''}
-                              {ev.crossed_out > 0 ? ` Ra ${ev.crossed_out}` : ''}
-                            </Badge>
+                          {(ev.suspicious_flags || []).some((fl) => fl.startsWith('tamper_')) && (
+                            <Badge tone="danger">Lệch / Che cam</Badge>
                           )}
                           {(ev.suspicious_flags || []).includes('package_missing') && (
-                            <Badge tone="red">MẤT KIỆN HÀNG</Badge>
-                          )}
-                          {(ev.suspicious_flags || []).some((fl) => fl.startsWith('tamper_')) && (
-                            <Badge tone="red">
-                              {(ev.suspicious_flags || []).includes('tamper_occluded')
-                                ? 'Che ống kính'
-                                : (ev.suspicious_flags || []).includes('tamper_blur')
-                                  ? 'Mờ ống kính'
-                                  : 'Lệch góc cam'}
-                            </Badge>
+                            <Badge tone="danger">Mất hàng</Badge>
                           )}
                         </div>
                         <input
@@ -821,64 +882,57 @@ export default function EventTimeline({
                           checked={selectedIds.includes(ev.id)}
                           onClick={(e) => e.stopPropagation()}
                           onChange={() => toggleSelect(ev.id)}
-                          className="no-print absolute bottom-2 left-2 h-4 w-4 rounded"
+                          className="no-print absolute bottom-2 left-2 z-10 h-4 w-4 rounded"
                         />
                       </div>
 
                       <div className="min-w-0 flex-1 space-y-2">
+                        {/* Tier 1: Camera + Time + Identity / Risk */}
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs">
                             <span className="font-semibold text-ink">
                               {ev.camera_name || ev.camera_id}
                             </span>
                             <span className="text-muted tabular-nums">
-                              {formatTimeVN(ev.created_at)}
+                              • {formatTimeVN(ev.created_at)}
                             </span>
                             {faceNames.length > 0 ? (
-                              <Badge tone="green">{faceNames.join(', ')}</Badge>
+                              <Badge tone="safe">{faceNames.join(', ')}</Badge>
                             ) : ev.person_count > 0 ? (
-                              <Badge tone="red">{ev.person_count} người (Chưa rõ)</Badge>
+                              <Badge tone="danger">{ev.person_count} người lạ</Badge>
                             ) : null}
                             {ev.risk_score !== null && ev.risk_score !== undefined && (
                               <Badge
-                                tone={ev.risk_score >= 70 ? 'red' : ev.risk_score >= 40 ? 'yellow' : 'green'}
-                                className="tabular-nums"
+                                tone={ev.risk_score >= 70 ? 'danger' : ev.risk_score >= 40 ? 'warn' : 'safe'}
                               >
-                                Risk {ev.risk_score}/100
+                                Risk {ev.risk_score}
                               </Badge>
-                            )}
-                            {ev.behavior_tag && BEHAVIOR_LABELS[ev.behavior_tag] && (
-                              <Badge tone="neutral">{BEHAVIOR_LABELS[ev.behavior_tag]}</Badge>
                             )}
                             {(ev.reid_match_camera || ev.reid_matched_camera) && ev.reid_match_score >= 0.72 && (
-                              <Badge tone="indigo" className="tabular-nums">
-                                🔗 Khả năng cùng đối tượng với {ev.reid_match_camera || ev.reid_matched_camera} ({Math.round(ev.reid_match_score * 100)}%)
+                              <Badge tone="brand">
+                                Re-ID {ev.reid_match_camera || ev.reid_matched_camera}
                               </Badge>
                             )}
-                            {ev.plate_hint && <Badge tone="yellow">🚗 {ev.plate_hint}</Badge>}
                           </div>
 
                           <div className="flex items-center gap-1">
-                            {ev.is_starred && <Badge tone="yellow">⭐ Đã lưu</Badge>}
+                            {ev.is_starred && <Badge tone="warn">Đã lưu</Badge>}
                             {ev.is_false_positive && <Badge tone="neutral">Báo nhầm</Badge>}
-                            {ev.acknowledged && <Badge tone="green">Đã xem</Badge>}
+                            {ev.acknowledged && <Badge tone="safe">Đã xem</Badge>}
                           </div>
                         </div>
 
-                        <p className="text-sm font-semibold text-ink leading-snug">
+                        {/* Tier 2: Prominent AI Description (2-line scannable) */}
+                        <p className="line-clamp-2 text-sm font-medium text-ink leading-snug">
                           {ev.ai_description ||
                             (ev.person_count > 0
                               ? `Phát hiện ${ev.person_count} người trong chế độ ${ev.house_mode.toUpperCase()}.`
                               : 'Không phát hiện người trong vùng giám sát.')}
                         </p>
-                        {ev.scene_reasoning_vi && (
-                          <p className="text-xs text-muted leading-relaxed">
-                            {ev.scene_reasoning_vi}
-                          </p>
-                        )}
 
-                        <div className="no-print flex flex-wrap items-center justify-between gap-2 pt-1">
-                          <div className="flex flex-wrap gap-1.5">
+                        {/* Tier 3: Streamlined Actions (An toàn, Lưu sao, Chi tiết, ... Overflow Menu) */}
+                        <div className="no-print flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             {quickFilter === 'trash' ? (
                               <>
                                 <Button
@@ -930,75 +984,105 @@ export default function EventTimeline({
                                   <Star className="h-3.5 w-3.5" />
                                   <span>{ev.is_starred ? 'Bỏ sao' : 'Lưu sao'}</span>
                                 </Button>
-                                <Button
-                                  size="xs"
-                                  variant="secondary"
-                                  onClick={() =>
-                                    runActionWithOptimisticUndo(
-                                      [ev.id],
-                                      ev.is_false_positive ? 'clear_fp' : 'false_positive',
-                                      ev.is_false_positive ? 'Đã bỏ nhãn Báo nhầm.' : 'Đã đánh dấu Báo nhầm.'
-                                    )
-                                  }
-                                >
-                                  <AlertOctagon className="h-3.5 w-3.5" />
-                                  <span>{ev.is_false_positive ? 'Hủy báo nhầm' : 'Báo nhầm'}</span>
-                                </Button>
-                                <Button
-                                  size="xs"
-                                  variant="secondary"
-                                  disabled={analyzingId === ev.id}
-                                  onClick={() => handleManualAnalyzeAi(ev)}
-                                  title="Gọi trực tiếp Vision LLM (model sâu nếu có) trên ảnh toàn cảnh + crop đối tượng"
-                                >
-                                  <Sparkles className={`h-3.5 w-3.5 ${analyzingId === ev.id ? 'animate-spin' : ''}`} />
-                                  <span>{analyzingId === ev.id ? 'Đang soi AI...' : 'Phân tích sâu bằng AI'}</span>
-                                </Button>
-                                {isAdmin && ev.suggested_face_id && ev.suggested_face_name && (
+
+                                <div className="relative">
                                   <Button
                                     size="xs"
-                                    variant="primary"
-                                    onClick={() => handleQuickSuggestEnroll(ev)}
-                                    title={`Khuôn mặt rõ nét sát ngưỡng (${ev.suggested_face_score ?? ''}) — bấm để duyệt thêm mẫu`}
+                                    variant="subtle"
+                                    aria-label="Thêm thao tác"
+                                    onClick={() =>
+                                      setOpenCardMenuId(cardMenuOpen ? null : ev.id)
+                                    }
                                   >
-                                    <UserPlus className="h-3.5 w-3.5" />
-                                    <span>Thêm mẫu cho {ev.suggested_face_name}</span>
+                                    <MoreHorizontal className="h-3.5 w-3.5" />
                                   </Button>
-                                )}
-                                {isAdmin && ev.person_count > 0 && (
-                                  <Button
-                                    size="xs"
-                                    variant="secondary"
-                                    onClick={() => openEnrollModal(ev)}
-                                  >
-                                    <UserPlus className="h-3.5 w-3.5 text-muted" />
-                                    <span>Thêm mặt</span>
-                                  </Button>
-                                )}
-                                {isAdmin && ev.suggested_ignore_zone && (
-                                  <Button
-                                    size="xs"
-                                    variant="secondary"
-                                    onClick={() => handleApplyIgnoreZone(ev)}
-                                  >
-                                    <Ban className="h-3.5 w-3.5 text-[#854D0E] dark:text-[#FACC15]" />
-                                    <span>Tạo vùng bỏ qua</span>
-                                  </Button>
-                                )}
-                                <Button
-                                  size="xs"
-                                  variant="ghost"
-                                  onClick={() =>
-                                    runActionWithOptimisticUndo(
-                                      [ev.id],
-                                      'soft_delete',
-                                      'Đã chuyển sự kiện vào Thùng rác (7 ngày).'
-                                    )
-                                  }
-                                  title="Chuyển vào Thùng rác"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5 text-muted hover:text-rose-400" />
-                                </Button>
+
+                                  {cardMenuOpen && (
+                                    <div className="anim-scale-in absolute bottom-full left-0 z-30 mb-1.5 w-52 rounded-xl border border-line bg-surface p-1.5 shadow-elevated space-y-0.5 text-xs">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setOpenCardMenuId(null);
+                                          runActionWithOptimisticUndo(
+                                            [ev.id],
+                                            ev.is_false_positive ? 'clear_fp' : 'false_positive',
+                                            ev.is_false_positive ? 'Đã bỏ nhãn Báo nhầm.' : 'Đã đánh dấu Báo nhầm.'
+                                          );
+                                        }}
+                                        className="flex min-h-[34px] w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-ink hover:bg-subtle"
+                                      >
+                                        <AlertOctagon className="h-3.5 w-3.5 text-muted" />
+                                        <span>{ev.is_false_positive ? 'Hủy báo nhầm' : 'Báo nhầm'}</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={analyzingId === ev.id}
+                                        onClick={() => {
+                                          setOpenCardMenuId(null);
+                                          handleManualAnalyzeAi(ev);
+                                        }}
+                                        className="flex min-h-[34px] w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-ink hover:bg-subtle disabled:opacity-50"
+                                      >
+                                        <Sparkles className="h-3.5 w-3.5 text-accent-text" />
+                                        <span>{analyzingId === ev.id ? 'Đang soi AI...' : 'Phân tích sâu bằng AI'}</span>
+                                      </button>
+                                      {isAdmin && ev.suggested_face_id && ev.suggested_face_name && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setOpenCardMenuId(null);
+                                            handleQuickSuggestEnroll(ev);
+                                          }}
+                                          className="flex min-h-[34px] w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium text-accent-text hover:bg-accent-soft"
+                                        >
+                                          <UserPlus className="h-3.5 w-3.5" />
+                                          <span>Thêm mẫu: {ev.suggested_face_name}</span>
+                                        </button>
+                                      )}
+                                      {isAdmin && ev.person_count > 0 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setOpenCardMenuId(null);
+                                            openEnrollModal(ev);
+                                          }}
+                                          className="flex min-h-[34px] w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-ink hover:bg-subtle"
+                                        >
+                                          <UserPlus className="h-3.5 w-3.5 text-muted" />
+                                          <span>Thêm mặt mới</span>
+                                        </button>
+                                      )}
+                                      {isAdmin && ev.suggested_ignore_zone && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setOpenCardMenuId(null);
+                                            handleApplyIgnoreZone(ev);
+                                          }}
+                                          className="flex min-h-[34px] w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-ink hover:bg-subtle"
+                                        >
+                                          <Ban className="h-3.5 w-3.5 text-[var(--status-warn)]" />
+                                          <span>Tạo vùng bỏ qua</span>
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setOpenCardMenuId(null);
+                                          runActionWithOptimisticUndo(
+                                            [ev.id],
+                                            'soft_delete',
+                                            'Đã chuyển sự kiện vào Thùng rác (7 ngày).'
+                                          );
+                                        }}
+                                        className="flex min-h-[34px] w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--status-danger)] hover:bg-[var(--status-danger-soft)]"
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                        <span>Chuyển vào Thùng rác</span>
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
                               </>
                             )}
                           </div>
@@ -1008,11 +1092,11 @@ export default function EventTimeline({
                             onClick={() =>
                               setExpandedTechIds((p) => ({ ...p, [ev.id]: !p[ev.id] }))
                             }
-                            className="inline-flex items-center gap-1 text-[11px] text-muted hover:text-ink"
+                            className="inline-flex min-h-[32px] items-center gap-1 rounded-lg px-2 text-[11px] font-medium text-muted hover:bg-subtle hover:text-ink"
                           >
-                            <span>Chi tiết kỹ thuật</span>
+                            <span>Chi tiết</span>
                             <ChevronDown
-                              className={`h-3.5 w-3.5 transition ${techOpen ? 'rotate-180' : ''}`}
+                              className={`h-3.5 w-3.5 transition-transform duration-150 ${techOpen ? 'rotate-180' : ''}`}
                             />
                           </button>
                         </div>

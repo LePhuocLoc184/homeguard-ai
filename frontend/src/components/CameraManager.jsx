@@ -375,10 +375,20 @@ export default function CameraManager({
       : cameras.filter((c) => (c.group_name || '').trim() === groupFilter);
 
   return (
-    <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+    <div
+      className={`grid grid-cols-1 gap-6 ${
+        isAdmin && formTab === 'connect'
+          ? ''
+          : 'xl:grid-cols-[minmax(0,1fr)_340px]'
+      }`}
+    >
       {isAdmin && (
-        <div className="lg:col-span-5">
-          <Card>
+        <div
+          className={`min-w-0 ${
+            formTab === 'connect' ? '' : 'xl:order-2'
+          }`}
+        >
+          <Card elevated>
             <form onSubmit={handleSubmit} className="space-y-3.5">
               <div className="flex items-center justify-between">
                 <h2 className="text-base font-semibold text-ink">
@@ -404,6 +414,7 @@ export default function CameraManager({
                 options={FORM_TABS}
                 value={formTab}
                 scrollable
+                accent
                 onChange={(nextTab) => {
                   if (nextTab === 'connect' && !editingId && cameras[0]) {
                     startEdit(cameras[0], 'connect');
@@ -948,7 +959,11 @@ export default function CameraManager({
         </div>
       )}
 
-      <div className={`${isAdmin ? 'lg:col-span-7' : 'lg:col-span-12'} space-y-4`}>
+      <div
+        className={`min-w-0 space-y-4 ${
+          isAdmin && formTab !== 'connect' ? 'xl:order-1' : ''
+        }`}
+      >
         {groupNames.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5">
             {['ALL', ...groupNames].map((grp) => {
@@ -958,9 +973,9 @@ export default function CameraManager({
                   key={grp}
                   type="button"
                   onClick={() => setGroupFilter(grp)}
-                  className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
+                  className={`pressable min-h-[34px] rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
                     active
-                      ? 'border-ink bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)]'
+                      ? 'border-accent-border bg-accent-soft font-semibold text-accent-text'
                       : 'border-line bg-surface text-muted hover:text-ink'
                   }`}
                 >
@@ -1116,10 +1131,10 @@ export default function CameraManager({
               </div>
 
               {conn && isAdmin && (
-                <div className="rounded-xl border border-line bg-elevated/70 p-3 text-xs space-y-2.5">
+                <div className="border-t border-line pt-3 text-xs space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 font-semibold text-ink">
-                      <Server className="h-3.5 w-3.5 text-muted" />
+                      <Server className="h-3.5 w-3.5 text-accent-text" />
                       <span>Thông số kết nối Camera (FTP & HTTP)</span>
                     </div>
                     <div className="flex items-center gap-1.5">

@@ -22,6 +22,9 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import Button from './ui/Button';
+import Badge from './ui/Badge';
+import Skeleton from './ui/Skeleton';
+import EmptyState from './ui/EmptyState';
 import SegmentedControl from './ui/SegmentedControl';
 import { formatDateTimeVN, formatTimeVN } from '../utils/datetime';
 import {
@@ -276,8 +279,8 @@ export default function NotificationDrawer({
         className="fixed inset-0 bg-black/40 backdrop-blur-[1px]"
       />
 
-      {/* Desktop Right Slide-Over (~420px) / Mobile Full-Height Bottom Sheet */}
-      <aside className="animate-sheet-up sm:animate-fade-slide-up relative z-10 mt-[max(1.5rem,env(safe-area-inset-top))] flex h-[calc(100dvh-max(1.5rem,env(safe-area-inset-top)))] w-full flex-col rounded-t-[20px] border-t border-line bg-surface shadow-elevated sm:mt-0 sm:h-full sm:w-[420px] sm:rounded-none sm:border-l sm:border-t-0">
+      {/* Desktop Right Slide-Over (~420px) / Mobile 92dvh Bottom Sheet */}
+      <aside className="anim-sheet-up sm:anim-drawer-in relative z-10 mt-auto flex h-[92dvh] max-h-[calc(100dvh-env(safe-area-inset-top))] w-full flex-col rounded-t-[22px] border-t border-line bg-surface shadow-elevated sm:mt-0 sm:h-full sm:max-h-none sm:w-[420px] sm:rounded-none sm:border-l sm:border-t-0">
         <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-strong sm:hidden" />
         {/* Header */}
         <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3 sm:py-3.5">
@@ -349,19 +352,24 @@ export default function NotificationDrawer({
                 value={tab}
                 onChange={setTab}
                 scrollable
+                accent
                 className="w-full"
               />
             </div>
 
             <div className="flex-1 overflow-y-auto overscroll-contain px-3 py-3 space-y-2.5 pb-safe">
               {loading ? (
-                <div className="py-12 text-center text-xs text-muted">
-                  Đang tải thông báo...
+                <div className="space-y-2.5 py-2">
+                  <Skeleton className="h-20 w-full" />
+                  <Skeleton className="h-20 w-full" />
+                  <Skeleton className="h-20 w-full" />
                 </div>
               ) : items.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-line bg-subtle px-4 py-10 text-center text-xs text-muted">
-                  Không có thông báo nào trong mục này.
-                </div>
+                <EmptyState
+                  icon={Bell}
+                  title="Không có thông báo"
+                  description="Chưa có thông báo nào trong mục này."
+                />
               ) : (
                 items.map((n) => {
                   const dot = SEVERITY_DOT[n.severity] || SEVERITY_DOT.info;
@@ -378,16 +386,16 @@ export default function NotificationDrawer({
                       onClick={() => handleMarkRead(n)}
                       className={`rounded-xl border p-3 transition-colors ${
                         isPinnedPrompt
-                          ? 'border-[#D94E2D]/60 bg-[#FEF2F2]/70 dark:bg-[#D94E2D]/12'
+                          ? 'border-[var(--status-danger-border)] bg-[var(--status-danger-soft)]'
                           : n.is_read
                             ? 'border-line bg-surface'
-                            : 'border-strong bg-subtle'
+                            : 'border-accent-border bg-accent-soft/50'
                       }`}
                     >
                       <div className="flex items-start gap-2.5">
                         <span
                           className="mt-1.5 h-2 w-2 shrink-0 rounded-full"
-                          style={{ backgroundColor: dot }}
+                          style={{ backgroundColor: !n.is_read ? 'var(--accent)' : dot }}
                         />
 
                         <div className="min-w-0 flex-1 space-y-1">
@@ -397,9 +405,7 @@ export default function NotificationDrawer({
                                 {catLabel}
                               </span>
                               {!n.is_read && (
-                                <span className="text-[10px] font-semibold text-[#D94E2D]">
-                                  Mới
-                                </span>
+                                <Badge tone="brand">Mới</Badge>
                               )}
                             </div>
                             <span className="text-[11px] text-muted tabular-nums">
@@ -407,7 +413,11 @@ export default function NotificationDrawer({
                             </span>
                           </div>
 
-                          <div className="text-xs font-semibold text-ink leading-snug">
+                          <div
+                            className={`text-xs leading-snug text-ink ${
+                              n.is_read ? 'font-medium' : 'font-semibold'
+                            }`}
+                          >
                             {n.title}
                           </div>
 
