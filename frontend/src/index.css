@@ -179,9 +179,30 @@ html {
   -webkit-text-size-adjust: 100%;
 }
 
-/* Senior-friendly accessible large font scale & bigger touch targets for `family` profile */
-html[data-font-scale="large"] {
+/* Senior-friendly 3-tier accessible font scale (16 / 18 / 20px) & bigger touch targets for `family` profile */
+html[data-ui-profile="family"][data-font-scale="normal"] {
+  font-size: 16px;
+}
+
+html[data-ui-profile="family"][data-font-scale="large"] {
+  font-size: 18px;
+}
+
+html[data-ui-profile="family"][data-font-scale="xlarge"] {
+  font-size: 20px;
+}
+
+html[data-ui-profile="admin"][data-font-scale="large"] {
+  font-size: 16px;
+}
+
+html[data-ui-profile="admin"][data-font-scale="xlarge"] {
   font-size: 17.5px;
+}
+
+html[data-ui-profile="family"] body {
+  font-size: 1rem;
+  line-height: 1.6;
 }
 
 html[data-ui-profile="family"] nav button,
@@ -190,7 +211,9 @@ html[data-ui-profile="family"] main .pressable {
 }
 
 html[data-ui-profile="family"][data-font-scale="large"] nav button,
-html[data-ui-profile="family"][data-font-scale="large"] main button.pressable {
+html[data-ui-profile="family"][data-font-scale="large"] main button.pressable,
+html[data-ui-profile="family"][data-font-scale="xlarge"] nav button,
+html[data-ui-profile="family"][data-font-scale="xlarge"] main button.pressable {
   min-height: 48px;
 }
 

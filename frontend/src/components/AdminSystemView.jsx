@@ -139,6 +139,7 @@ export default function AdminSystemView({
   onChangeUiProfile,
   fontScale = 'normal',
   onToggleFontScale,
+  onChangeFontScale,
 }) {
   const isAdmin = currentUser?.role === 'admin';
   const normalizeSubTab = useCallback(
@@ -576,8 +577,8 @@ export default function AdminSystemView({
             </div>
 
             <div className="grid grid-cols-1 gap-4 border-t border-line pt-4 sm:grid-cols-2">
-              {onToggleFontScale && (
-                <div className="flex items-center justify-between gap-3">
+              {(onChangeFontScale || onToggleFontScale) && (
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <div className="text-xs font-semibold text-ink">Cỡ chữ dễ đọc</div>
                     <div className="text-[11px] text-muted">
@@ -586,15 +587,18 @@ export default function AdminSystemView({
                   </div>
                   <SegmentedControl
                     options={[
-                      { id: 'normal', label: 'Chuẩn' },
-                      { id: 'large', label: 'Chữ lớn' },
+                      { id: 'normal', label: 'Vừa' },
+                      { id: 'large', label: 'To' },
+                      { id: 'xlarge', label: 'Rất to' },
                     ]}
                     value={fontScale}
                     onChange={(v) => {
-                      if (v !== fontScale) onToggleFontScale();
+                      if (v === fontScale) return;
+                      if (onChangeFontScale) onChangeFontScale(v);
+                      else if (onToggleFontScale) onToggleFontScale();
                     }}
                     accent
-                    className="w-44 shrink-0"
+                    className="w-52 shrink-0"
                   />
                 </div>
               )}

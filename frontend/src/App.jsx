@@ -165,6 +165,8 @@ export default function App() {
     setUiProfile,
     isFamilyMode,
     fontScale,
+    setFontScale,
+    cycleFontScale,
     toggleFontScale,
   } = useUiProfile(authState.user?.role);
 
@@ -219,7 +221,7 @@ export default function App() {
   const addToast = useCallback(
     (type, message, opts = {}) => {
       const id = Date.now() + Math.random();
-      const duration = opts.durationMs || (isFamilyMode ? 6500 : 4500);
+      const duration = opts.durationMs || (isFamilyMode ? 7000 : 4500);
       setToasts((prev) => [
         ...prev.slice(-3),
         {
@@ -835,19 +837,39 @@ export default function App() {
           {/* Right Clusters */}
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             {isFamilyMode ? (
-              <button
-                type="button"
-                onClick={toggleFontScale}
-                className={`pressable inline-flex min-h-[42px] sm:min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-[10px] border px-2.5 sm:px-3 text-xs font-semibold transition-colors ${
-                  fontScale === 'large'
-                    ? 'border-accent-border bg-accent-soft text-accent-text'
-                    : 'border-line bg-surface text-ink shadow-[var(--shadow-sm)] hover:border-accent-border'
-                }`}
-                title="Đổi cỡ chữ dễ đọc"
-              >
-                <Type className="h-3.5 w-3.5 shrink-0" />
-                <span>Chữ: {fontScale === 'large' ? 'To' : 'Vừa'}</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={toggleQuickTheme}
+                  aria-label="Đổi giao diện Sáng / Tối"
+                  title={darkMode ? 'Đang bật nền Tối — Bấm để sang Sáng' : 'Đang bật nền Sáng — Bấm để sang Tối'}
+                  className="pressable inline-flex min-h-[42px] sm:min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-[10px] border border-line bg-surface px-2.5 sm:px-3 text-xs font-semibold text-ink shadow-[var(--shadow-sm)] hover:border-accent-border hover:bg-subtle"
+                >
+                  {darkMode ? (
+                    <Sun className="h-3.5 w-3.5 shrink-0 text-[var(--status-warn)]" strokeWidth={1.9} />
+                  ) : (
+                    <Moon className="h-3.5 w-3.5 shrink-0 text-accent-text" strokeWidth={1.9} />
+                  )}
+                  <span className="hidden xs:inline sm:inline">
+                    {darkMode ? 'Nền tối' : 'Nền sáng'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={cycleFontScale}
+                  className={`pressable inline-flex min-h-[42px] sm:min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-[10px] border px-2.5 sm:px-3 text-xs font-semibold transition-colors ${
+                    fontScale !== 'normal'
+                      ? 'border-accent-border bg-accent-soft text-accent-text'
+                      : 'border-line bg-surface text-ink shadow-[var(--shadow-sm)] hover:border-accent-border'
+                  }`}
+                  title="Đổi cỡ chữ (Vừa / To / Rất to)"
+                >
+                  <Type className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    Chữ: {fontScale === 'xlarge' ? 'Rất to' : fontScale === 'large' ? 'To' : 'Vừa'}
+                  </span>
+                </button>
+              </>
             ) : (
               <>
                 {/* Cluster 2: Unified Mode Switcher Popover */}
@@ -1105,12 +1127,14 @@ export default function App() {
                   {!isFamilyMode && (
                     <button
                       type="button"
-                      onClick={toggleFontScale}
+                      onClick={cycleFontScale}
                       className="flex min-h-[38px] w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs text-ink hover:bg-subtle"
                     >
                       <span className="flex items-center gap-2">
                         <Type className="h-3.5 w-3.5 text-muted" />
-                        <span>Cỡ chữ: {fontScale === 'large' ? 'To' : 'Vừa'}</span>
+                        <span>
+                          Cỡ chữ: {fontScale === 'xlarge' ? 'Rất to' : fontScale === 'large' ? 'To' : 'Vừa'}
+                        </span>
                       </span>
                     </button>
                   )}
@@ -1274,7 +1298,8 @@ export default function App() {
           );
         })()}
 
-        <main className="w-full min-w-0 flex-1 md:min-h-0 md:overflow-y-auto overflow-x-hidden scroll-smooth px-3.5 py-4 sm:px-5 sm:py-6 lg:px-7">
+        <main className="w-full min-w-0 flex-1 md:min-h-0 md:overflow-y-auto overflow-x-hidden scroll-smooth px-4 py-4 sm:px-6 sm:py-6 lg:px-8">
+          <div className={isFamilyMode ? 'mx-auto w-full max-w-5xl' : 'w-full'}>
           {activeTab !== 'overview' && (
             <h1 className="mb-4 sm:mb-5 text-xl sm:text-2xl font-semibold tracking-[-0.02em] text-ink">
               {visibleNavItems.find((n) => n.id === activeTab)?.label ||
@@ -1316,21 +1341,26 @@ export default function App() {
                 onQuickActionEvent={async (eventId, action) => {
                   const prev = recentEvents;
                   setRecentEvents((list) =>
-                    list.map((e) =>
-                      e.id === eventId
-                        ? {
-                            ...e,
-                            acknowledged: true,
-                            is_false_positive: action === 'false_positive' ? true : e.is_false_positive,
-                          }
-                        : e
-                    )
+                    list.map((e) => {
+                      if (e.id !== eventId) return e;
+                      if (action === 'star') return { ...e, is_starred: true };
+                      if (action === 'unstar') return { ...e, is_starred: false };
+                      if (action === 'false_positive') {
+                        return { ...e, acknowledged: true, is_false_positive: true };
+                      }
+                      return { ...e, acknowledged: true };
+                    })
                   );
                   try {
                     await api.bulkEvents([eventId], action);
+                    const msgMap = {
+                      false_positive: 'Đã đánh dấu báo nhầm.',
+                      star: 'Đã lưu sự kiện quan trọng.',
+                      unstar: 'Đã bỏ lưu sự kiện.',
+                    };
                     addToast(
                       'success',
-                      action === 'false_positive' ? 'Đã đánh dấu báo nhầm.' : 'Đã xác nhận an toàn.',
+                      msgMap[action] || 'Đã xác nhận an toàn.',
                       action === 'false_positive'
                         ? {
                             actionLabel: 'Hoàn tác',
@@ -1461,15 +1491,17 @@ export default function App() {
                   onChangeUiProfile={setUiProfile}
                   fontScale={fontScale}
                   onToggleFontScale={toggleFontScale}
+                  onChangeFontScale={setFontScale}
                 />
               )}
             </Suspense>
             </div>
           </ErrorBoundary>
+          </div>
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation (>= 44px touch targets; 3 big tabs for `family`, 5 tabs for `admin`) */}
+      {/* Mobile Bottom Navigation (>= 44px touch targets; 3 big tabs >= 56px for `family`, 5 tabs for `admin`) */}
       <nav className="glass-chrome pb-safe fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-line pt-1.5 md:hidden">
         {mobileNavList.map((item) => {
           const Icon = item.icon;
@@ -1479,14 +1511,19 @@ export default function App() {
               key={item.id}
               type="button"
               onClick={() => handleNavigate(item.id)}
-              className="pressable relative flex min-h-[44px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px]"
+              className={`pressable relative flex min-w-0 flex-1 flex-col items-center justify-center rounded-xl px-1 ${
+                isFamilyMode ? 'min-h-[56px] gap-1 py-1.5 text-xs' : 'min-h-[44px] gap-0.5 py-1 text-[10px]'
+              }`}
             >
               <span
-                className={`flex h-6 w-10 items-center justify-center rounded-full transition-colors ${
-                  active ? 'bg-accent-soft text-accent-text' : 'text-muted'
-                }`}
+                className={`flex items-center justify-center rounded-full transition-colors ${
+                  isFamilyMode ? 'h-7 w-12' : 'h-6 w-10'
+                } ${active ? 'bg-accent-soft text-accent-text' : 'text-muted'}`}
               >
-                <Icon className="h-4 w-4" strokeWidth={active ? 2.1 : 1.75} />
+                <Icon
+                  className={isFamilyMode ? 'h-5 w-5' : 'h-4 w-4'}
+                  strokeWidth={active ? 2.15 : 1.75}
+                />
               </span>
               <span
                 className={`whitespace-nowrap ${

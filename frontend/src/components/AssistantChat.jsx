@@ -33,9 +33,9 @@ const QUICK_CHIPS_ADMIN = [
 
 const QUICK_CHIPS_FAMILY = [
   { label: 'Nhà đang ổn không?', cmd: 'Nhà đang ổn không?' },
-  { label: 'Hôm nay ai về nhà?', cmd: 'Hôm nay ai về nhà?' },
-  { label: 'Tối nay bật ngủ đêm', cmd: '/night' },
-  { label: 'Có gì lạ không?', cmd: 'Hôm nay có gì lạ hay cảnh báo đáng chú ý không?' },
+  { label: 'Hôm nay có gì lạ?', cmd: 'Hôm nay có gì lạ hay cảnh báo đáng chú ý không?' },
+  { label: 'Ai vừa về nhà?', cmd: 'Hôm nay ai vừa về nhà?' },
+  { label: 'Bật chế độ Ngủ đêm', cmd: '/night' },
 ];
 
 function makeSessionId() {
@@ -230,7 +230,9 @@ export default function AssistantChat({
               </div>
             )}
             <div
-              className={`min-w-0 max-w-[88%] sm:max-w-[80%] overflow-hidden space-y-2.5 rounded-2xl px-3.5 py-2.5 text-sm break-words whitespace-pre-line ${
+              className={`min-w-0 max-w-[88%] sm:max-w-[80%] overflow-hidden space-y-2.5 rounded-2xl px-3.5 py-2.5 break-words whitespace-pre-line ${
+                uiProfile === 'family' ? 'text-[15px] sm:text-base leading-relaxed' : 'text-sm'
+              } ${
                 m.role === 'user'
                   ? 'bg-accent text-accent-fg shadow-[var(--shadow-sm)]'
                   : 'border border-line bg-surface text-ink shadow-[var(--shadow-sm)]'
@@ -547,13 +549,19 @@ export default function AssistantChat({
           placeholder="Hỏi tình trạng nhà, kiểm tra cam hoặc đổi chế độ..."
           className="min-w-0 flex-1"
         />
-        <Button type="submit" size="icon" className="sm:w-auto sm:px-4 shrink-0" disabled={loading || !question.trim()}>
+        <Button
+          type="submit"
+          size={uiProfile === 'family' ? 'lg' : 'icon'}
+          className={uiProfile === 'family' ? 'min-h-[48px] px-4 shrink-0' : 'sm:w-auto sm:px-4 shrink-0'}
+          disabled={loading || !question.trim()}
+        >
           <Send className="h-4 w-4" />
-          <span className="hidden sm:inline">Gửi</span>
+          <span className={uiProfile === 'family' ? 'inline' : 'hidden sm:inline'}>Gửi</span>
         </Button>
       </form>
 
       <ImageLightbox
+        uiProfile={uiProfile}
         open={lightboxIdx >= 0}
         slides={lightboxSlides}
         index={Math.max(0, lightboxIdx)}

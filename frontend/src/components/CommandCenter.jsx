@@ -32,13 +32,19 @@ import AnimatedNumber from './ui/AnimatedNumber';
 import SegmentedControl from './ui/SegmentedControl';
 import HoldSosButton from './ui/HoldSosButton';
 import ImageLightbox from './ui/ImageLightbox';
+import FamilyEventCard from './ui/FamilyEventCard';
 import {
   formatTimeVN,
   getVNDateKey,
   parseServerDate,
   remainingMinutesFromUtc,
 } from '../utils/datetime';
-import { formatFriendlyEvent, getAlertLabel, getModeLabel } from '../data/uiLabels';
+import {
+  formatFriendlyEvent,
+  formatFriendlyTimestamp,
+  getAlertLabel,
+  getModeLabel,
+} from '../data/uiLabels';
 
 function formatRelativeAge(isoStr, nowMs) {
   const dt = parseServerDate(isoStr);
@@ -141,8 +147,7 @@ export default function CommandCenter({
   const [brokenImgUrls, setBrokenImgUrls] = useState({});
   const [openCamMenuId, setOpenCamMenuId] = useState(null);
   const [camActionBusyId, setCamActionBusyId] = useState(null);
-  const [familyLightboxSlides, setFamilyLightboxSlides] = useState([]);
-  const [familyLightboxIdx, setFamilyLightboxIdx] = useState(-1);
+  const [familyLightboxTarget, setFamilyLightboxTarget] = useState(null);
 
   const nowMs = Date.now();
   const todayStr = getVNDateKey(new Date());
@@ -322,6 +327,13 @@ export default function CommandCenter({
       { id: 'night', label: 'Ngủ đêm', icon: MoonStar },
     ];
     const currentMode = status?.house_mode || 'home';
+    const isSingleCam = cameras.length === 1;
+    const activeEventLightbox =
+      familyLightboxTarget?.kind === 'event'
+        ? familyLatest[familyLightboxTarget.idx] || null
+        : null;
+    const activeCameraLightbox =
+      familyLightboxTarget?.kind === 'camera' ? familyLightboxTarget.cam || null : null;
 
     return (
       <div className="space-y-6">
@@ -350,20 +362,23 @@ export default function CommandCenter({
                   <ShieldCheck className="h-6 w-6" />
                 )}
               </div>
-              <div>
+              <div className="min-w-0">
                 <h1 className="text-lg sm:text-xl font-bold text-ink leading-snug">
                   {hasAlerts
                     ? `Có ${attentionEvents.length} việc cần xem ngay`
                     : `Nhà đang an toàn · ${onlineCams}/${activeCams} camera đều ổn`}
                 </h1>
-                <p className="mt-1 text-xs sm:text-sm text-secondary capitalize">
-                  {formatFullDateVN(new Date())} • Cập nhật lúc {formatTimeVN(new Date().toISOString())}
+                <p className="mt-1 text-sm text-secondary capitalize">
+                  {formatFullDateVN(new Date())} • Cập nhật lúc {formatTimeVN(new Date().toISOString()).slice(0, 5)}
+                </p>
+                <p className="mt-1 text-xs font-medium text-secondary">
+                  Chế độ hiện tại: <strong className="text-ink">{getModeLabel(currentMode, 'family')}</strong>
                 </p>
               </div>
             </div>
 
             {hasAlerts && (
-              <Button size="lg" variant="primary" onClick={() => onNavigate('timeline')}>
+              <Button size="lg" variant="primary" className="shrink-0" onClick={() => onNavigate('timeline')}>
                 <span>Mở Nhật ký ngay</span>
                 <ArrowRight className="h-4 w-4" />
               </Button>
@@ -371,7 +386,7 @@ export default function CommandCenter({
           </div>
         </Card>
 
-        {/* 2. Three Large Equal Mode Buttons (>= 52px) */}
+        {/* 2. Three Calm Equal Mode Buttons (>= 56px) */}
         <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
           {familyModes.map((m) => {
             const Icon = m.icon;
@@ -380,10 +395,11 @@ export default function CommandCenter({
               <button
                 key={m.id}
                 type="button"
+                aria-pressed={active}
                 onClick={() => onSetModeWithOptions && onSetModeWithOptions(m.id)}
-                className={`pressable flex min-h-[56px] flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2 rounded-2xl border px-3 py-2.5 text-sm font-semibold transition-colors ${
+                className={`pressable flex min-h-[56px] flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2 rounded-2xl border px-3 py-2.5 text-sm sm:text-base font-semibold transition-colors ${
                   active
-                    ? 'border-accent bg-accent text-accent-fg shadow-[var(--shadow-md)]'
+                    ? 'border-accent bg-accent-soft text-accent-text ring-2 ring-accent/25 shadow-[var(--shadow-sm)]'
                     : 'border-line bg-surface text-ink shadow-[var(--shadow-sm)] hover:border-accent-border hover:bg-subtle'
                 }`}
               >
@@ -394,9 +410,12 @@ export default function CommandCenter({
           })}
         </div>
 
-        {/* 3. Large Readable Cameras (1 col mobile / 2 col desktop) */}
+        {/* 3. Balanced Readable Cameras (centered max-w-2xl if 1 cam, 2-col grid if >= 2) */}
         <section className="space-y-3">
-          <h2 className="text-base sm:text-lg font-semibold text-ink">Camera trong nhà</h2>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-base sm:text-lg font-semibold text-ink">Camera nhà mình</h2>
+            <span className="text-xs text-muted">Bấm vào ảnh để phóng to</span>
+          </div>
           {cameras.length === 0 ? (
             <EmptyState
               icon={Camera}
@@ -404,58 +423,88 @@ export default function CommandCenter({
               description="Nhờ quản trị viên kết nối camera để xem hình tại đây."
             />
           ) : (
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              {cameras.map((cam) => (
-                <Card
-                  key={cam.id}
-                  padding="p-0"
-                  interactive
-                  onClick={() => onNavigate('timeline', { cameraId: cam.id })}
-                  className="overflow-hidden rounded-2xl"
-                >
-                  <div className="relative aspect-video bg-subtle">
-                    {cam.last_snapshot_url && brokenImgUrls[cam.id] !== cam.last_snapshot_url ? (
-                      <img
-                        src={cam.last_snapshot_url}
-                        alt={cam.name}
-                        loading="lazy"
-                        onError={() =>
-                          setBrokenImgUrls((prev) => ({
-                            ...prev,
-                            [cam.id]: cam.last_snapshot_url,
-                          }))
-                        }
-                        className="h-full w-full object-cover"
-                      />
-                    ) : (
-                      <div className="flex h-full flex-col items-center justify-center gap-1.5 text-muted">
-                        <VideoOff className="h-6 w-6 opacity-70" />
-                        <span className="text-sm">Chưa có ảnh mới</span>
+            <div
+              className={
+                isSingleCam
+                  ? 'max-w-2xl'
+                  : 'grid grid-cols-1 gap-4 md:grid-cols-2'
+              }
+            >
+              {cameras.map((cam) => {
+                const hasSnap = Boolean(cam.last_snapshot_url && brokenImgUrls[cam.id] !== cam.last_snapshot_url);
+                const ageInfo = formatRelativeAge(cam.last_seen_at, nowMs);
+                return (
+                  <Card
+                    key={cam.id}
+                    padding="p-0"
+                    className="overflow-hidden rounded-2xl"
+                  >
+                    <button
+                      type="button"
+                      disabled={!hasSnap}
+                      onClick={() => hasSnap && setFamilyLightboxTarget({ kind: 'camera', cam })}
+                      aria-label={`Phóng to ảnh camera ${cam.name}`}
+                      className={`group relative block w-full overflow-hidden bg-subtle text-left ${
+                        isSingleCam ? 'aspect-video max-h-[360px]' : 'aspect-video'
+                      } ${hasSnap ? 'cursor-zoom-in' : 'cursor-default'}`}
+                    >
+                      {hasSnap ? (
+                        <>
+                          <img
+                            src={cam.last_snapshot_url}
+                            alt={cam.name}
+                            loading="lazy"
+                            onError={() =>
+                              setBrokenImgUrls((prev) => ({
+                                ...prev,
+                                [cam.id]: cam.last_snapshot_url,
+                              }))
+                            }
+                            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
+                          />
+                          <span className="pointer-events-none absolute right-2.5 bottom-2.5 inline-flex items-center gap-1 rounded-full bg-black/65 px-2.5 py-1 text-xs font-medium text-white backdrop-blur-sm">
+                            <ZoomIn className="h-3.5 w-3.5" />
+                            <span>Phóng to</span>
+                          </span>
+                        </>
+                      ) : (
+                        <div className="flex h-full flex-col items-center justify-center gap-1.5 text-muted">
+                          <VideoOff className="h-6 w-6 opacity-70" />
+                          <span className="text-sm">Chưa có ảnh mới</span>
+                        </div>
+                      )}
+                    </button>
+                    <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3.5">
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-base font-semibold text-ink">{cam.name}</div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-secondary">
+                          <span
+                            className={`font-medium ${
+                              cam.is_offline ? 'text-[var(--status-danger)]' : 'text-[var(--status-safe)]'
+                            }`}
+                          >
+                            {cam.is_offline ? 'Đang mất kết nối' : 'Đang xem ổn'}
+                          </span>
+                          <span className="text-muted">• {ageInfo.label}</span>
+                        </div>
                       </div>
-                    )}
-                  </div>
-                  <div className="flex items-center justify-between gap-3 p-4">
-                    <div className="min-w-0">
-                      <div className="truncate text-base font-semibold text-ink">{cam.name}</div>
-                      <div
-                        className={`text-sm font-medium ${
-                          cam.is_offline ? 'text-[var(--status-danger)]' : 'text-[var(--status-safe)]'
-                        }`}
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => onNavigate('timeline', { cameraId: cam.id })}
                       >
-                        {cam.is_offline ? 'Đang mất kết nối' : 'Đang xem ổn'}
-                      </div>
+                        <span>Xem nhật ký</span>
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </Button>
                     </div>
-                    <Badge dot tone={cam.is_offline ? 'danger' : 'safe'}>
-                      {cam.is_offline ? 'Mất kết nối' : 'Ổn định'}
-                    </Badge>
-                  </div>
-                </Card>
-              ))}
+                  </Card>
+                );
+              })}
             </div>
           )}
         </section>
 
-        {/* 4. Recent Friendly Events (3-5 latest, 2 large buttons: Ổn rồi / Xem ảnh to) */}
+        {/* 4. Recent Friendly Events (3-5 latest, unified FamilyEventCard) */}
         <section className="space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-base sm:text-lg font-semibold text-ink">Việc mới vừa diễn ra</h2>
@@ -473,75 +522,24 @@ export default function CommandCenter({
             />
           ) : (
             <div className="space-y-3">
-              {familyLatest.map((ev) => {
+              {familyLatest.map((ev, idx) => {
                 const imgSrc = ev.annotated_image_url || ev.thumbnail_url || ev.raw_image_url;
                 return (
-                  <Card key={ev.id} padding="p-4" className="space-y-3">
-                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-                      {imgSrc && brokenImgUrls[`ev-${ev.id}`] !== imgSrc ? (
-                        <img
-                          src={imgSrc}
-                          alt={ev.camera_name || 'Ảnh sự kiện'}
-                          loading="lazy"
-                          onError={() =>
-                            setBrokenImgUrls((prev) => ({ ...prev, [`ev-${ev.id}`]: imgSrc }))
-                          }
-                          className="aspect-video w-full sm:w-44 shrink-0 rounded-xl border border-line object-cover bg-subtle"
-                        />
-                      ) : (
-                        <div className="flex aspect-video w-full sm:w-44 shrink-0 items-center justify-center rounded-xl border border-line bg-subtle text-muted">
-                          <VideoOff className="h-5 w-5 opacity-70" />
-                        </div>
-                      )}
-                      <div className="min-w-0 flex-1 space-y-1.5">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Badge
-                            dot
-                            tone={ev.alert_level === 'RED' || ev.fall_detected ? 'danger' : ev.alert_level === 'YELLOW' ? 'warn' : 'safe'}
-                          >
-                            {getAlertLabel(ev.alert_level, ev.fall_detected, 'family')}
-                          </Badge>
-                          <span className="text-xs text-muted tabular-nums">
-                            {formatTimeVN(ev.created_at).slice(0, 5)}
-                          </span>
-                        </div>
-                        <p className="text-base font-semibold text-ink leading-snug">
-                          {formatFriendlyEvent(ev, 'family')}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <Button
-                        size="lg"
-                        variant={ev.acknowledged ? 'subtle' : 'success'}
-                        disabled={ev.acknowledged}
-                        onClick={() => onQuickActionEvent && onQuickActionEvent(ev.id, 'ack')}
-                      >
-                        <CheckCircle2 className="h-4 w-4" />
-                        <span>{ev.acknowledged ? 'Đã yên tâm' : 'Ổn rồi'}</span>
-                      </Button>
-                      <Button
-                        size="lg"
-                        variant="secondary"
-                        disabled={!imgSrc}
-                        onClick={() => {
-                          if (!imgSrc) return;
-                          setFamilyLightboxSlides([
-                            {
-                              src: imgSrc,
-                              title: ev.camera_name || 'Camera',
-                              subtitle: formatFriendlyEvent(ev, 'family'),
-                            },
-                          ]);
-                          setFamilyLightboxIdx(0);
-                        }}
-                      >
-                        <ZoomIn className="h-4 w-4" />
-                        <span>Xem ảnh to</span>
-                      </Button>
-                    </div>
-                  </Card>
+                  <FamilyEventCard
+                    key={ev.id}
+                    event={ev}
+                    broken={Boolean(imgSrc && brokenImgUrls[`ev-${ev.id}`] === imgSrc)}
+                    onImageError={() =>
+                      imgSrc && setBrokenImgUrls((prev) => ({ ...prev, [`ev-${ev.id}`]: imgSrc }))
+                    }
+                    onAck={(item) => onQuickActionEvent && onQuickActionEvent(item.id, 'ack')}
+                    onZoom={() => setFamilyLightboxTarget({ kind: 'event', idx })}
+                    showStarAction
+                    onToggleStar={(item) =>
+                      onQuickActionEvent &&
+                      onQuickActionEvent(item.id, item.is_starred ? 'unstar' : 'star')
+                    }
+                  />
                 );
               })}
             </div>
@@ -564,11 +562,68 @@ export default function CommandCenter({
         )}
 
         <ImageLightbox
-          open={familyLightboxIdx >= 0}
-          slides={familyLightboxSlides}
-          index={Math.max(0, familyLightboxIdx)}
-          onIndexChange={setFamilyLightboxIdx}
-          onClose={() => setFamilyLightboxIdx(-1)}
+          uiProfile="family"
+          event={activeEventLightbox}
+          pair={
+            activeEventLightbox
+              ? {
+                  raw: activeEventLightbox.raw_image_url,
+                  ann: activeEventLightbox.annotated_image_url,
+                }
+              : undefined
+          }
+          hasPrev={
+            familyLightboxTarget?.kind === 'event' && familyLightboxTarget.idx > 0
+          }
+          hasNext={
+            familyLightboxTarget?.kind === 'event' &&
+            familyLightboxTarget.idx < familyLatest.length - 1
+          }
+          onPrev={() =>
+            setFamilyLightboxTarget((prev) =>
+              prev?.kind === 'event' && prev.idx > 0
+                ? { kind: 'event', idx: prev.idx - 1 }
+                : prev
+            )
+          }
+          onNext={() =>
+            setFamilyLightboxTarget((prev) =>
+              prev?.kind === 'event' && prev.idx < familyLatest.length - 1
+                ? { kind: 'event', idx: prev.idx + 1 }
+                : prev
+            )
+          }
+          onAck={
+            activeEventLightbox
+              ? () => onQuickActionEvent && onQuickActionEvent(activeEventLightbox.id, 'ack')
+              : undefined
+          }
+          onToggleStar={
+            activeEventLightbox
+              ? () =>
+                  onQuickActionEvent &&
+                  onQuickActionEvent(
+                    activeEventLightbox.id,
+                    activeEventLightbox.is_starred ? 'unstar' : 'star'
+                  )
+              : undefined
+          }
+          open={Boolean(activeCameraLightbox?.last_snapshot_url)}
+          slides={
+            activeCameraLightbox
+              ? [
+                  {
+                    src: activeCameraLightbox.last_snapshot_url,
+                    title: activeCameraLightbox.name || 'Camera',
+                    subtitle: `${
+                      activeCameraLightbox.is_offline ? 'Đang mất kết nối' : 'Đang xem ổn'
+                    } • ${formatFriendlyTimestamp(activeCameraLightbox.last_seen_at)}`,
+                  },
+                ]
+              : []
+          }
+          index={0}
+          onClose={() => setFamilyLightboxTarget(null)}
         />
       </div>
     );

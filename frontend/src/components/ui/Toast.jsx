@@ -56,9 +56,10 @@ export default function ToastContainer({ toasts, onDismiss }) {
                 type="button"
                 onClick={() => onDismiss(t.id)}
                 aria-label="Đóng thông báo"
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md opacity-75 hover:opacity-100"
+                className="pressable inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-lg bg-white/10 px-2.5 text-[11px] font-semibold text-white/95 hover:bg-white/20"
               >
                 <X className="h-3.5 w-3.5" />
+                <span>Đóng</span>
               </button>
             </div>
             <div

@@ -327,6 +327,55 @@ try {
       }
       await mCtx.close();
     }
+
+    // Flow G: Family Mode (390x844 & 1366x768) — Xem ảnh to + Nhật ký counts & zero overflow
+    if (authed) {
+      for (const vp of [
+        { name: 'family-1366x768', width: 1366, height: 768, mobile: false },
+        { name: 'family-390x844', width: 390, height: 844, mobile: true },
+      ]) {
+        const fCtx = await browser.newContext({ viewport: { width: vp.width, height: vp.height } });
+        const fPage = await fCtx.newPage();
+        await fPage.addInitScript(() => {
+          localStorage.setItem('hg_ui_profile', 'family');
+          localStorage.setItem('hg_timeline_filters_v6', JSON.stringify({ quickFilter: 'trash', cameraId: 'nonexistent' }));
+        });
+        await fPage.goto(BASE_URL, { waitUntil: 'networkidle', timeout: 25000 });
+        await loginIfNeeded(fPage);
+        await fPage.waitForTimeout(300);
+
+        const metricsHome = await collectLayoutMetrics(fPage, vp.mobile);
+        if (metricsHome.overflowPx > 1 || metricsHome.rightClip) {
+          hasFailure = true;
+          console.error(`[FAIL ${vp.name}] home layout issue:`, metricsHome);
+        }
+        await fPage.screenshot({ path: path.join(OUT_DIR, `${vp.name}-home.png`) });
+
+        const zoomBtn = fPage.locator('button:has-text("Xem ảnh to")').first();
+        if (await zoomBtn.isVisible().catch(() => false)) {
+          await zoomBtn.click();
+          await fPage.waitForTimeout(250);
+          const lightboxVisible = await fPage.locator('[role="dialog"]').first().isVisible();
+          if (!lightboxVisible) {
+            hasFailure = true;
+            console.error(`[E2E FAIL ${vp.name}] Xem ảnh to did not open Lightbox dialog`);
+          }
+          await fPage.screenshot({ path: path.join(OUT_DIR, `${vp.name}-lightbox.png`) });
+          await fPage.keyboard.press('Escape');
+        }
+
+        if (await navigateTab(fPage, 'Nhật ký', vp.mobile)) {
+          await fPage.waitForTimeout(400);
+          const metricsLog = await collectLayoutMetrics(fPage, vp.mobile);
+          if (metricsLog.overflowPx > 1 || metricsLog.rightClip) {
+            hasFailure = true;
+            console.error(`[FAIL ${vp.name}] timeline layout issue:`, metricsLog);
+          }
+          await fPage.screenshot({ path: path.join(OUT_DIR, `${vp.name}-timeline.png`) });
+        }
+        await fCtx.close();
+      }
+    }
   }
 } finally {
   await browser.close();

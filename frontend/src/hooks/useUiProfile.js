@@ -3,6 +3,8 @@ import { useState, useEffect, useCallback } from 'react';
 const PROFILE_STORAGE_KEY = 'hg_ui_profile';
 const FONT_SCALE_STORAGE_KEY = 'hg_font_scale';
 
+const VALID_SCALES = ['normal', 'large', 'xlarge'];
+
 function readStoredProfile(userRole) {
   try {
     const raw = localStorage.getItem(PROFILE_STORAGE_KEY);
@@ -17,7 +19,7 @@ function readStoredProfile(userRole) {
 function readStoredFontScale() {
   try {
     const raw = localStorage.getItem(FONT_SCALE_STORAGE_KEY);
-    return raw === 'large' ? 'large' : 'normal';
+    return VALID_SCALES.includes(raw) ? raw : 'normal';
   } catch {
     return 'normal';
   }
@@ -68,7 +70,7 @@ export default function useUiProfile(userRole) {
   );
 
   const setFontScale = useCallback((next) => {
-    const safe = next === 'large' ? 'large' : 'normal';
+    const safe = VALID_SCALES.includes(next) ? next : 'normal';
     setFontScaleState(safe);
     try {
       localStorage.setItem(FONT_SCALE_STORAGE_KEY, safe);
@@ -77,9 +79,15 @@ export default function useUiProfile(userRole) {
     }
   }, []);
 
-  const toggleFontScale = useCallback(() => {
-    setFontScale(fontScale === 'large' ? 'normal' : 'large');
+  const cycleFontScale = useCallback(() => {
+    const idx = VALID_SCALES.indexOf(fontScale);
+    const next = VALID_SCALES[(idx + 1) % VALID_SCALES.length];
+    setFontScale(next);
   }, [fontScale, setFontScale]);
+
+  const toggleFontScale = useCallback(() => {
+    cycleFontScale();
+  }, [cycleFontScale]);
 
   return {
     uiProfile,
@@ -87,6 +95,7 @@ export default function useUiProfile(userRole) {
     isFamilyMode: uiProfile === 'family',
     fontScale,
     setFontScale,
+    cycleFontScale,
     toggleFontScale,
   };
 }

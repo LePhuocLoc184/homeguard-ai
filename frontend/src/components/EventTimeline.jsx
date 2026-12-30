@@ -31,6 +31,7 @@ import { EventCardSkeleton } from './ui/Skeleton';
 import EmptyState from './ui/EmptyState';
 import ConfirmDialog from './ui/ConfirmDialog';
 import ImageLightbox from './ui/ImageLightbox';
+import FamilyEventCard from './ui/FamilyEventCard';
 import SegmentedControl from './ui/SegmentedControl';
 import {
   formatDateTimeVN,
@@ -98,6 +99,11 @@ export default function EventTimeline({
   const [openCardMenuId, setOpenCardMenuId] = useState(null);
   const [confirmPermanentBulk, setConfirmPermanentBulk] = useState(false);
   const [brokenImgIds, setBrokenImgIds] = useState({});
+  const [familyTab, setFamilyTab] = useState('all');
+  const [familyCameraId, setFamilyCameraId] = useState(() =>
+    uiProfile === 'family' ? initialCameraId || '' : ''
+  );
+  const [loadError, setLoadError] = useState('');
   const filterBtnRef = useRef(null);
   const exportBtnRef = useRef(null);
 
@@ -112,7 +118,10 @@ export default function EventTimeline({
   const abortRef = useRef(null);
 
   useEffect(() => {
-    if (initialCameraId !== undefined && initialCameraId !== '') setCameraId(initialCameraId);
+    if (initialCameraId !== undefined && initialCameraId !== '') {
+      setCameraId(initialCameraId);
+      setFamilyCameraId(initialCameraId);
+    }
   }, [initialCameraId]);
 
   useEffect(() => {
@@ -134,6 +143,7 @@ export default function EventTimeline({
   }, [searchInput]);
 
   useEffect(() => {
+    if (uiProfile === 'family') return;
     try {
       localStorage.setItem(
         FILTER_STORAGE_KEY,
@@ -142,10 +152,17 @@ export default function EventTimeline({
     } catch {
       // ignore storage quota errors
     }
-  }, [cameraId, alertLevel, quickFilter]);
+  }, [cameraId, alertLevel, quickFilter, uiProfile]);
 
-  const buildFilterArgs = useCallback(
-    () => ({
+  const buildFilterArgs = useCallback(() => {
+    if (uiProfile === 'family') {
+      return {
+        cameraId: familyCameraId || undefined,
+        onlyDeleted: false,
+        limit: 100,
+      };
+    }
+    return {
       cameraId: cameraId || undefined,
       alertLevel: alertLevel || undefined,
       startDate: startDate || undefined,
@@ -158,9 +175,18 @@ export default function EventTimeline({
       fallOnly: quickFilter === 'fall',
       onlyDeleted: quickFilter === 'trash',
       limit: 40,
-    }),
-    [cameraId, alertLevel, startDate, endDate, debouncedQuery, hourFilter, quickFilter]
-  );
+    };
+  }, [
+    uiProfile,
+    familyCameraId,
+    cameraId,
+    alertLevel,
+    startDate,
+    endDate,
+    debouncedQuery,
+    hourFilter,
+    quickFilter,
+  ]);
 
   const loadEvents = useCallback(async () => {
     if (abortRef.current) abortRef.current.abort();
@@ -168,6 +194,7 @@ export default function EventTimeline({
     abortRef.current = ctrl;
 
     setLoading(true);
+    setLoadError('');
     try {
       const data = await api.listEvents({ ...buildFilterArgs(), signal: ctrl.signal });
       setEvents(data.items || []);
@@ -176,7 +203,10 @@ export default function EventTimeline({
       setHasMore(Boolean(data.has_more));
       setSelectedIds([]);
     } catch (err) {
-      if (err.name !== 'AbortError' && onToast) onToast('error', err.message);
+      if (err.name !== 'AbortError') {
+        setLoadError(err.message || 'Không tải được nhật ký sự kiện.');
+        if (onToast) onToast('error', err.message);
+      }
     } finally {
       if (!ctrl.signal.aborted) setLoading(false);
     }
@@ -284,7 +314,48 @@ export default function EventTimeline({
     }
   };
 
-  const selectedEvent = lightboxIdx >= 0 ? events[lightboxIdx] || null : null;
+  const isFamilyNeedReview = useCallback(
+    (ev) =>
+      ev.alert_level === 'RED' ||
+      ev.alert_level === 'YELLOW' ||
+      Boolean(ev.fall_detected) ||
+      !ev.acknowledged,
+    []
+  );
+
+  const familyCounts = useMemo(
+    () => ({
+      all: Math.max(total, events.length),
+      need_review: events.filter(isFamilyNeedReview).length,
+      starred: events.filter((ev) => Boolean(ev.is_starred)).length,
+    }),
+    [events, total, isFamilyNeedReview]
+  );
+
+  const familyFilteredEvents = useMemo(() => {
+    if (familyTab === 'need_review') return events.filter(isFamilyNeedReview);
+    if (familyTab === 'starred') return events.filter((ev) => Boolean(ev.is_starred));
+    return events;
+  }, [events, familyTab, isFamilyNeedReview]);
+
+  const familyGroupedEvents = useMemo(() => {
+    const groups = [];
+    let currentLabel = null;
+    familyFilteredEvents.forEach((ev, idx) => {
+      const lbl = getDateGroupLabelVN(ev.created_at);
+      if (lbl !== currentLabel) {
+        currentLabel = lbl;
+        groups.push({ label: lbl, items: [] });
+      }
+      groups[groups.length - 1].items.push({ ev, idx });
+    });
+    return groups;
+  }, [familyFilteredEvents]);
+
+  const selectedEvent =
+    lightboxIdx >= 0
+      ? (uiProfile === 'family' ? familyFilteredEvents[lightboxIdx] : events[lightboxIdx]) || null
+      : null;
 
   const groupedEvents = useMemo(() => {
     const groups = [];
@@ -421,154 +492,282 @@ export default function EventTimeline({
     (startDate ? 1 : 0) +
     (endDate ? 1 : 0);
 
-  // Family Mode simplified 3-chip filter & 2-button large card layout
+  // Family Mode: isolated state (ignores admin localStorage filters), calm tabs + counts & unified FamilyEventCard
   if (uiProfile === 'family') {
+    const activeCamObj = familyCameraId
+      ? cameras.find((c) => c.id === familyCameraId)
+      : null;
+    const familyTabs = [
+      { id: 'all', label: 'Tất cả', count: familyCounts.all },
+      { id: 'need_review', label: 'Cần xem', count: familyCounts.need_review },
+      { id: 'starred', label: 'Đã lưu', count: familyCounts.starred },
+    ];
+    const emptyConfig =
+      familyTab === 'need_review'
+        ? {
+            title: 'Không có việc nào cần xem thêm',
+            description: 'Mọi sự việc gần đây đều đã được kiểm tra.',
+          }
+        : familyTab === 'starred'
+          ? {
+              title: 'Chưa lưu sự việc nào',
+              description: 'Bấm "Lưu lại" trên các thẻ sự việc quan trọng để xem nhanh tại đây.',
+            }
+          : {
+              title: activeCamObj
+                ? `Camera "${activeCamObj.name}" chưa có sự việc nào`
+                : 'Chưa có sự việc nào được ghi lại',
+              description: activeCamObj
+                ? 'Thử bấm "Xem tất cả camera" hoặc làm mới lại danh sách.'
+                : 'Nhà cửa đang bình thường.',
+            };
+
     return (
-      <section className="space-y-4">
-        <div className="grid grid-cols-3 gap-2">
-          {[
-            ['', 'Tất cả'],
-            ['unack', 'Cần xem'],
-            ['starred', 'Đã lưu'],
-          ].map(([val, label]) => {
-            const active = quickFilter === val;
-            return (
-              <button
-                key={val}
-                type="button"
-                onClick={() => setQuickFilter(val)}
-                className={`pressable min-h-[48px] rounded-xl border px-3 py-2 text-sm font-semibold transition-colors ${
-                  active
-                    ? 'border-accent bg-accent text-accent-fg shadow-[var(--shadow-sm)]'
-                    : 'border-line bg-surface text-ink hover:bg-subtle'
-                }`}
-              >
-                {label}
-              </button>
-            );
-          })}
+      <section className="space-y-5">
+        {/* Top Controls: Calm Segmented Tabs + Reload + Optional Camera Reset */}
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div
+            role="tablist"
+            aria-label="Lọc nhật ký gia đình"
+            className="grid w-full max-w-xl grid-cols-3 gap-1.5 rounded-2xl border border-line bg-subtle p-1.5"
+          >
+            {familyTabs.map((t) => {
+              const active = familyTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => {
+                    setLightboxIdx(-1);
+                    setFamilyTab(t.id);
+                  }}
+                  className={`pressable flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-sm font-semibold transition-all ${
+                    active
+                      ? 'bg-surface text-accent-text shadow-[var(--shadow-sm)] ring-1 ring-accent-border'
+                      : 'text-secondary hover:text-ink'
+                  }`}
+                >
+                  <span className="truncate">{t.label}</span>
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-xs tabular-nums ${
+                      active ? 'bg-accent-soft text-accent-text' : 'bg-surface/70 text-muted'
+                    }`}
+                  >
+                    {t.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <Button
+            size="md"
+            variant="secondary"
+            loading={loading}
+            onClick={loadEvents}
+            className="shrink-0 self-start sm:self-auto"
+          >
+            <RefreshCw className="h-4 w-4" />
+            <span>Làm mới</span>
+          </Button>
         </div>
+
+        {/* Camera filter pill (if user came from a camera card or has >= 2 cameras) */}
+        {(familyCameraId || cameras.length > 1) && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setLightboxIdx(-1);
+                setFamilyCameraId('');
+              }}
+              className={`pressable min-h-[40px] rounded-full border px-3.5 py-1.5 text-xs sm:text-sm font-medium transition-colors ${
+                !familyCameraId
+                  ? 'border-accent bg-accent-soft text-accent-text'
+                  : 'border-line bg-surface text-secondary hover:text-ink'
+              }`}
+            >
+              Tất cả camera
+            </button>
+            {cameras.map((cam) => {
+              const active = familyCameraId === cam.id;
+              return (
+                <button
+                  key={cam.id}
+                  type="button"
+                  onClick={() => {
+                    setLightboxIdx(-1);
+                    setFamilyCameraId(active ? '' : cam.id);
+                  }}
+                  className={`pressable min-h-[40px] rounded-full border px-3.5 py-1.5 text-xs sm:text-sm font-medium transition-colors ${
+                    active
+                      ? 'border-accent bg-accent-soft text-accent-text'
+                      : 'border-line bg-surface text-secondary hover:text-ink'
+                  }`}
+                >
+                  {cam.name}
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {loading ? (
           <div className="space-y-3">
             <EventCardSkeleton />
             <EventCardSkeleton />
+            <EventCardSkeleton />
           </div>
-        ) : groupedEvents.length === 0 ? (
+        ) : loadError ? (
+          <Card className="border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] p-5 space-y-3">
+            <div className="flex items-start gap-3">
+              <AlertOctagon className="h-6 w-6 shrink-0 text-[var(--status-danger)]" />
+              <div>
+                <div className="text-base font-bold text-[var(--status-danger)]">
+                  Không tải được nhật ký sự kiện
+                </div>
+                <p className="mt-1 text-sm text-secondary">{loadError}</p>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button size="lg" variant="primary" onClick={loadEvents}>
+                <RefreshCw className="h-4 w-4" />
+                <span>Thử lại</span>
+              </Button>
+            </div>
+          </Card>
+        ) : familyGroupedEvents.length === 0 ? (
           <EmptyState
             icon={CheckCircle2}
-            title="Không có sự việc nào"
-            description="Nhà cửa đang bình thường."
+            title={emptyConfig.title}
+            description={emptyConfig.description}
+            action={
+              <div className="flex flex-wrap justify-center gap-2">
+                {familyCameraId && (
+                  <Button
+                    size="md"
+                    variant="secondary"
+                    onClick={() => setFamilyCameraId('')}
+                  >
+                    <span>Xem tất cả camera</span>
+                  </Button>
+                )}
+                {familyTab !== 'all' && (
+                  <Button
+                    size="md"
+                    variant="secondary"
+                    onClick={() => setFamilyTab('all')}
+                  >
+                    <span>Xem tất cả sự việc</span>
+                  </Button>
+                )}
+                <Button size="md" variant="primary" onClick={loadEvents}>
+                  <RefreshCw className="h-4 w-4" />
+                  <span>Tải lại</span>
+                </Button>
+              </div>
+            }
           />
         ) : (
-          <div className="space-y-5">
-            {groupedEvents.map((group) => (
+          <div className="space-y-6">
+            {familyGroupedEvents.map((group) => (
               <div key={group.label} className="space-y-3">
-                <div className="text-xs font-bold uppercase tracking-wider text-muted">
-                  {group.label} ({group.items.length})
+                <div className="flex items-center justify-between border-b border-line pb-1.5">
+                  <span className="text-xs font-bold uppercase tracking-wider text-muted">
+                    {group.label}
+                  </span>
+                  <span className="text-xs font-medium text-muted tabular-nums">
+                    {group.items.length} sự việc
+                  </span>
                 </div>
                 <div className="space-y-3">
                   {group.items.map(({ ev, idx }) => {
-                    const imgSrc = ev.thumbnail_url || ev.annotated_image_url;
+                    const imgSrc = ev.annotated_image_url || ev.thumbnail_url || ev.raw_image_url;
                     return (
-                      <Card key={ev.id} padding="p-4" className="space-y-3">
-                        <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-                          <div
-                            onClick={() => {
-                              setLightboxIdx(idx);
-                              setBurstIdx(0);
-                            }}
-                            className="aspect-video w-full sm:w-56 shrink-0 cursor-pointer overflow-hidden rounded-xl border border-line bg-subtle"
-                          >
-                            {imgSrc && !brokenImgIds[ev.id] ? (
-                              <img
-                                src={imgSrc}
-                                alt={ev.camera_name || `Sự kiện ${ev.id}`}
-                                loading="lazy"
-                                onError={() => setBrokenImgIds((p) => ({ ...p, [ev.id]: true }))}
-                                className="h-full w-full object-cover"
-                              />
-                            ) : (
-                              <div className="flex h-full w-full flex-col items-center justify-center gap-1 text-muted">
-                                <VideoOff className="h-6 w-6 opacity-70" />
-                                <span className="text-xs">Không có ảnh</span>
-                              </div>
-                            )}
-                          </div>
-                          <div className="min-w-0 flex-1 space-y-1.5">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <Badge
-                                dot
-                                tone={
-                                  ev.alert_level === 'RED' || ev.fall_detected
-                                    ? 'danger'
-                                    : ev.alert_level === 'YELLOW'
-                                      ? 'warn'
-                                      : 'safe'
-                                }
-                              >
-                                {getAlertLabel(ev.alert_level, ev.fall_detected, 'family')}
-                              </Badge>
-                              <span className="text-xs font-medium text-muted tabular-nums">
-                                {ev.camera_name || ev.camera_id} • {formatTimeVN(ev.created_at).slice(0, 5)}
-                              </span>
-                            </div>
-                            <p className="text-base font-semibold text-ink leading-snug">
-                              {formatFriendlyEvent(ev, 'family')}
-                            </p>
-                          </div>
-                        </div>
-                        <div className="grid grid-cols-2 gap-2.5">
-                          <Button
-                            size="lg"
-                            variant={ev.acknowledged ? 'subtle' : 'success'}
-                            disabled={ev.acknowledged}
-                            onClick={() =>
-                              runActionWithOptimisticUndo([ev.id], 'ack', 'Đã đánh dấu Ổn rồi.')
-                            }
-                          >
-                            <CheckCircle2 className="h-4 w-4" />
-                            <span>{ev.acknowledged ? 'Đã yên tâm' : 'Ổn rồi'}</span>
-                          </Button>
-                          <Button
-                            size="lg"
-                            variant="secondary"
-                            onClick={() => {
-                              setLightboxIdx(idx);
-                              setBurstIdx(0);
-                            }}
-                          >
-                            <ZoomIn className="h-4 w-4" />
-                            <span>Xem ảnh to</span>
-                          </Button>
-                        </div>
-                      </Card>
+                      <FamilyEventCard
+                        key={ev.id}
+                        event={ev}
+                        broken={Boolean(imgSrc && brokenImgIds[ev.id])}
+                        onImageError={() =>
+                          setBrokenImgIds((p) => ({ ...p, [ev.id]: true }))
+                        }
+                        onAck={(item) =>
+                          runActionWithOptimisticUndo([item.id], 'ack', 'Đã đánh dấu Ổn rồi.')
+                        }
+                        onZoom={() => {
+                          setLightboxIdx(idx);
+                          setBurstIdx(0);
+                        }}
+                        showStarAction
+                        onToggleStar={(item) =>
+                          runActionWithOptimisticUndo(
+                            [item.id],
+                            item.is_starred ? 'unstar' : 'star',
+                            item.is_starred ? 'Đã bỏ lưu sự kiện.' : 'Đã lưu sự kiện quan trọng.'
+                          )
+                        }
+                      />
                     );
                   })}
                 </div>
               </div>
             ))}
+
+            {hasMore && (
+              <div className="flex justify-center pt-2">
+                <Button
+                  size="lg"
+                  variant="secondary"
+                  loading={loadingMore}
+                  onClick={loadMoreEvents}
+                >
+                  <span>Xem thêm sự việc cũ hơn</span>
+                </Button>
+              </div>
+            )}
           </div>
         )}
 
         <ImageLightbox
-          open={Boolean(selectedEvent)}
-          slides={events.map((item) => {
-            const imgs =
-              item.id === selectedEvent?.id
-                ? getPairImages(item)
-                : { raw: item.raw_image_url, ann: item.annotated_image_url };
-            return {
-              src: imgs.ann || imgs.raw || item.thumbnail_url,
-              title: `${item.camera_name || item.camera_id} • ${formatTimeVN(item.created_at).slice(0, 5)}`,
-              subtitle: formatFriendlyEvent(item, 'family'),
-            };
-          })}
-          index={Math.max(0, lightboxIdx)}
-          onIndexChange={(nextIdx) => {
-            setLightboxIdx(nextIdx);
-            setBurstIdx(0);
+          uiProfile="family"
+          event={selectedEvent}
+          pair={selectedEvent ? getPairImages(selectedEvent) : undefined}
+          hasPrev={lightboxIdx > 0}
+          hasNext={lightboxIdx >= 0 && lightboxIdx < familyFilteredEvents.length - 1}
+          onPrev={() => {
+            if (lightboxIdx > 0) {
+              setLightboxIdx(lightboxIdx - 1);
+              setBurstIdx(0);
+            }
           }}
+          onNext={() => {
+            if (lightboxIdx < familyFilteredEvents.length - 1) {
+              setLightboxIdx(lightboxIdx + 1);
+              setBurstIdx(0);
+            }
+          }}
+          onAck={
+            selectedEvent
+              ? () =>
+                  runActionWithOptimisticUndo(
+                    [selectedEvent.id],
+                    'ack',
+                    'Đã đánh dấu Ổn rồi.'
+                  )
+              : undefined
+          }
+          onToggleStar={
+            selectedEvent
+              ? () =>
+                  runActionWithOptimisticUndo(
+                    [selectedEvent.id],
+                    selectedEvent.is_starred ? 'unstar' : 'star',
+                    selectedEvent.is_starred ? 'Đã bỏ lưu sự kiện.' : 'Đã lưu sự kiện quan trọng.'
+                  )
+              : undefined
+          }
           onClose={() => setLightboxIdx(-1)}
         />
       </section>
