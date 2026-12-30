@@ -42,7 +42,7 @@ homeguard-ai/
 │   ├── public/           # sw.js, manifest.webmanifest, theme-init.js, icons/*.png
 │   └── src/              # App.jsx, NotificationDrawer, AssistantChat, CommandCenter, EventTimeline, CameraManager...
 ├── deploy/               # Caddyfile.example & postgres/init-roles.sh
-├── docs/                 # PROJECT_SNAPSHOT.md & CAMERA_SETUP_GUIDE.md
+├── docs/                 # PROJECT_SNAPSHOT.md, CAMERA_SETUP_GUIDE.md, SECURITY_AUDIT_2026.md, THIRD_PARTY_NOTICES.md
 ├── simulator/            # send_test.py (webcam/folder) & rtsp_bridge.py
 ├── Dockerfile
 └── docker-compose.yml
@@ -193,4 +193,6 @@ Xem hướng dẫn từng hãng (Hikvision, Dahua, Imou/EZVIZ/Tapo, HTTP Push, R
 
 - **Tuyệt đối không commit lên Git:** `.env`, `data/`, `storage/`, `ftp_root/`, `.venv/`, `frontend/node_modules/`, `frontend/dist/`, `*.db`, `*.pt`, `*.onnx`, `*.hgbackup`.
 - **Tài liệu kỹ thuật chi tiết (Schema, API, ENV, Design System, Changelog):** [docs/PROJECT_SNAPSHOT.md](docs/PROJECT_SNAPSHOT.md)
-- **Hướng dẫn kết nối đa camera:** [docs/CAMERA_SETUP_GUIDE.md](docs/CAMERA_SETUP_GUIDE.md)
+- **Hướng dẫn kết nối đa camera (10 hãng VN, FTP/FTPS, RTSP Bridge):** [docs/CAMERA_SETUP_GUIDE.md](docs/CAMERA_SETUP_GUIDE.md)
+- **Kiểm toán bảo mật (Frigate 2025–2026 & OWASP):** [docs/SECURITY_AUDIT_2026.md](docs/SECURITY_AUDIT_2026.md)
+- **Kiểm kê giấy phép mã nguồn mở & AI Model:** [docs/THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md)

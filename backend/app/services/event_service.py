@@ -25,6 +25,15 @@ from app.services.auth_service import sign_media_url
 from app.services.camera_service import storage_url_to_path, to_storage_url
 
 
+def _existing_storage_url(raw_path: Optional[str]) -> Optional[str]:
+    if not raw_path:
+        return None
+    p = storage_url_to_path(raw_path)
+    if p is not None and p.is_file():
+        return sign_media_url(to_storage_url(raw_path))
+    return None
+
+
 def _safe_json_list(raw: Optional[str]) -> list:
     try:
         val = json.loads(raw or "[]")
@@ -314,11 +323,10 @@ def to_event_response(event: Event) -> EventResponse:
         person_count=event.person_count,
         detections=_safe_json_list(event.detections_json),
         matched_faces=_safe_json_list(event.matched_faces_json),
-        raw_image_url=sign_media_url(to_storage_url(event.raw_image_path)) or "",
-        annotated_image_url=sign_media_url(to_storage_url(event.annotated_image_path)) or "",
-        thumbnail_url=sign_media_url(to_storage_url(event.thumbnail_path))
-        if event.thumbnail_path
-        else None,
+        raw_image_url=_existing_storage_url(event.raw_image_path) or "",
+        annotated_image_url=_existing_storage_url(event.annotated_image_path) or "",
+        thumbnail_url=_existing_storage_url(event.thumbnail_path)
+        or _existing_storage_url(event.annotated_image_path),
         telegram_sent=event.telegram_sent,
         acknowledged=event.acknowledged,
         acknowledged_at=ensure_utc_dt(event.acknowledged_at),

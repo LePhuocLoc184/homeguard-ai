@@ -16,6 +16,7 @@ import {
   Printer,
   Filter,
   Sparkles,
+  VideoOff,
 } from 'lucide-react';
 import { api } from '../api/client';
 import Card from './ui/Card';
@@ -86,6 +87,7 @@ export default function EventTimeline({
   const [burstIdx, setBurstIdx] = useState(0);
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   const [confirmPermanentBulk, setConfirmPermanentBulk] = useState(false);
+  const [brokenImgIds, setBrokenImgIds] = useState({});
 
   // Active Learning Face Enrollment Modal
   const [enrollEvent, setEnrollEvent] = useState(null);
@@ -656,12 +658,22 @@ export default function EventTimeline({
                           key={step.event_id}
                           className="flex gap-2.5 rounded-xl border border-line bg-subtle p-2.5 text-xs"
                         >
-                          <img
-                            src={step.thumbnail_url || step.annotated_image_url}
-                            alt={`Event ${step.event_id}`}
-                            loading="lazy"
-                            className="h-14 w-20 shrink-0 rounded-lg border border-line bg-black object-cover"
-                          />
+                          {(step.thumbnail_url || step.annotated_image_url) &&
+                          !brokenImgIds[`inc-${step.event_id}`] ? (
+                            <img
+                              src={step.thumbnail_url || step.annotated_image_url}
+                              alt={`Event ${step.event_id}`}
+                              loading="lazy"
+                              onError={() =>
+                                setBrokenImgIds((p) => ({ ...p, [`inc-${step.event_id}`]: true }))
+                              }
+                              className="h-14 w-20 shrink-0 rounded-lg border border-line bg-black object-cover"
+                            />
+                          ) : (
+                            <div className="flex h-14 w-20 shrink-0 items-center justify-center rounded-lg border border-line bg-surface text-muted">
+                              <VideoOff className="h-4 w-4 opacity-70" />
+                            </div>
+                          )}
                           <div className="min-w-0 flex-1 space-y-0.5">
                             <div className="flex items-center justify-between gap-1">
                               <span className="truncate font-semibold text-ink">{step.camera_name}</span>
@@ -757,15 +769,23 @@ export default function EventTimeline({
                           setLightboxIdx(idx);
                           setBurstIdx(0);
                         }}
-                        className="group relative aspect-video w-full shrink-0 cursor-pointer overflow-hidden rounded-xl bg-black sm:w-64"
+                        className="group relative aspect-video w-full shrink-0 cursor-pointer overflow-hidden rounded-xl bg-[#0B0B0D] sm:w-64"
                       >
-                        <img
-                          src={ev.thumbnail_url || ev.annotated_image_url}
-                          alt={`Event ${ev.id}`}
-                          loading="lazy"
-                          decoding="async"
-                          className="h-full w-full object-cover transition-transform duration-300 ease-out-expo group-hover:scale-[1.03]"
-                        />
+                        {(ev.thumbnail_url || ev.annotated_image_url) && !brokenImgIds[ev.id] ? (
+                          <img
+                            src={ev.thumbnail_url || ev.annotated_image_url}
+                            alt={`Event ${ev.id}`}
+                            loading="lazy"
+                            decoding="async"
+                            onError={() => setBrokenImgIds((p) => ({ ...p, [ev.id]: true }))}
+                            className="h-full w-full object-cover transition-transform duration-300 ease-out-expo group-hover:scale-[1.03]"
+                          />
+                        ) : (
+                          <div className="flex h-full w-full flex-col items-center justify-center gap-1 bg-subtle text-muted">
+                            <VideoOff className="h-5 w-5 opacity-70" />
+                            <span className="text-[11px]">Không có ảnh</span>
+                          </div>
+                        )}
                         <div className="absolute left-2 top-2 flex flex-wrap gap-1">
                           <Badge tone={LEVEL_TONE[ev.alert_level] || 'green'}>
                             {ev.fall_detected ? 'TÉ NGÃ' : ev.alert_level}

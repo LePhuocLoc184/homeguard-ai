@@ -29,7 +29,7 @@ import {
   buildCameraOutputs,
   translateConnectionError,
 } from '../data/cameraBrands';
-import { formatDateTimeVN } from '../utils/datetime';
+import { formatDateTimeVN, parseServerDate } from '../utils/datetime';
 
 const STEP_LABELS = [
   { id: 1, title: 'Chọn hãng' },
@@ -84,9 +84,41 @@ export default function CameraSetupWizard({
     typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8000';
   const browserHost =
     typeof window !== 'undefined' ? window.location.hostname : 'localhost';
-  const effectiveFtpHost = wConn?.ftp_public_host_is_local
-    ? browserHost
-    : wConn?.ftp_host || browserHost;
+  const browserPort =
+    typeof window !== 'undefined' && window.location.port ? `:${window.location.port}` : '';
+  const browserProto =
+    typeof window !== 'undefined' ? window.location.protocol : 'http:';
+
+  const [serverHostMode, setServerHostMode] = useState(() =>
+    browserHost.endsWith('.ts.net')
+      ? 'tailscale'
+      : browserHost === 'localhost' || browserHost === '127.0.0.1'
+        ? 'localhost'
+        : 'lan'
+  );
+  const [customServerHost, setCustomServerHost] = useState(() => {
+    if (browserHost && browserHost !== 'localhost' && browserHost !== '127.0.0.1') {
+      return browserHost;
+    }
+    return '192.168.1.50';
+  });
+
+  const effectiveServerHost =
+    serverHostMode === 'localhost'
+      ? 'localhost'
+      : (customServerHost || '').trim() || browserHost || 'localhost';
+
+  const effectiveServerOrigin =
+    serverHostMode === 'tailscale'
+      ? `https://${effectiveServerHost}`
+      : serverHostMode === 'localhost'
+        ? `${browserProto}//localhost${browserPort || ':8000'}`
+        : `http://${effectiveServerHost}${browserPort || ':8000'}`;
+
+  const effectiveFtpHost =
+    serverHostMode === 'localhost'
+      ? wConn?.ftp_host || 'localhost'
+      : effectiveServerHost;
   const tokenPreview =
     wConn && wShow && wConn.secrets_unlocked ? wConn.ingest_token : '<INGEST_TOKEN>';
 
@@ -107,7 +139,7 @@ export default function CameraSetupWizard({
         username,
         password,
         hidePassword: hidePassInExport,
-        origin: browserOrigin,
+        origin: effectiveServerOrigin,
         tokenPreview,
       }),
     [
@@ -120,7 +152,7 @@ export default function CameraSetupWizard({
       username,
       password,
       hidePassInExport,
-      browserOrigin,
+      effectiveServerOrigin,
       tokenPreview,
     ]
   );
@@ -144,7 +176,7 @@ export default function CameraSetupWizard({
     }
   };
 
-  // Live SSE / DB diagnostic status
+  // Live SSE / DB diagnostic status (respects real timestamp staleness & offline state)
   const liveEvt =
     wizardCam && lastConnectionEvent && lastConnectionEvent.camera_id === wizardCam.id
       ? lastConnectionEvent
@@ -152,11 +184,31 @@ export default function CameraSetupWizard({
   const liveStatusKey = liveEvt?.status || wizardCam?.last_ingest_status || 'never';
   const liveDetail = liveEvt?.detail || wizardCam?.last_ingest_detail || '';
   const liveFile = liveEvt?.file_name || wizardCam?.last_file_name || '';
-  const liveTime = liveEvt?.timestamp || wizardCam?.last_connection_test_at;
+  const liveTime = liveEvt?.timestamp || wizardCam?.last_connection_test_at || wizardCam?.last_snapshot_at;
   const nonImgCnt = liveEvt?.ignored_non_image_count ?? wizardCam?.ignored_non_image_count ?? 0;
   const corruptCnt = liveEvt?.rejected_corrupt_count ?? wizardCam?.rejected_corrupt_count ?? 0;
   const badTokCnt = liveEvt?.rejected_bad_token_count ?? wizardCam?.rejected_bad_token_count ?? 0;
-  const translated = translateConnectionError(liveStatusKey, liveDetail);
+
+  const liveDt = parseServerDate(liveTime);
+  const liveAgeMinutes = liveDt ? Math.max(0, Math.floor((Date.now() - liveDt.getTime()) / 60000)) : null;
+
+  const inferLatestSource = () => {
+    const src = (liveEvt?.source || '').toUpperCase();
+    if (src) return src;
+    const f = (liveFile || '').toLowerCase();
+    if (f.startsWith('webcam') || f.includes('webcam')) return 'WEBCAM';
+    if (f.startsWith('rtsp') || wizardCam?.connection_mode === 'rtsp') return 'RTSP';
+    if (wizardCam?.connection_mode === 'http') return 'HTTP';
+    if (wizardCam?.connection_mode === 'webcam') return 'WEBCAM';
+    if (wizardCam?.connection_mode === 'ftp') return 'FTP';
+    return '';
+  };
+  const latestSource = inferLatestSource();
+  const translated = translateConnectionError(liveStatusKey, liveDetail, {
+    isOffline: Boolean(wizardCam?.is_offline),
+    ageMinutes: liveAgeMinutes,
+    latestSource,
+  });
 
   const CopyRow = ({ label, value, copyId, badgeText, badgeTone = 'neutral' }) => (
     <div className="rounded-xl border border-line bg-canvas p-2.5 space-y-1">
@@ -322,6 +374,63 @@ export default function CameraSetupWizard({
       {/* STEP 2: Enter Params & Client-Side Config Output */}
       {step === 2 && (
         <div className="space-y-3.5">
+          {/* Quick Server Address Selector (IP LAN / localhost / Tailscale) */}
+          <div className="rounded-xl border border-line bg-subtle p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-ink">Địa chỉ máy chủ HomeGuard (cho Camera / Script gọi về)</span>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  ['lan', 'IP LAN'],
+                  ['localhost', 'localhost'],
+                  ['tailscale', 'Tailscale'],
+                ].map(([mId, mLbl]) => (
+                  <button
+                    key={mId}
+                    type="button"
+                    onClick={() => {
+                      setServerHostMode(mId);
+                      if (mId === 'tailscale' && !customServerHost.endsWith('.ts.net')) {
+                        setCustomServerHost('loc.tail5ad172.ts.net');
+                      } else if (mId === 'lan' && customServerHost.endsWith('.ts.net')) {
+                        setCustomServerHost(
+                          browserHost && browserHost !== 'localhost' && !browserHost.endsWith('.ts.net')
+                            ? browserHost
+                            : '192.168.1.50'
+                        );
+                      }
+                    }}
+                    className={`min-h-[34px] sm:min-h-[28px] rounded-lg border px-2.5 text-[11px] font-medium ${
+                      serverHostMode === mId
+                        ? 'border-ink bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)]'
+                        : 'border-line bg-surface text-ink'
+                    }`}
+                  >
+                    {mLbl}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {serverHostMode !== 'localhost' && (
+              <input
+                type="text"
+                value={customServerHost}
+                onChange={(e) => setCustomServerHost(e.target.value)}
+                placeholder={serverHostMode === 'tailscale' ? 'vd: loc.tail5ad172.ts.net' : 'vd: 192.168.1.50'}
+                className="min-h-[40px] sm:min-h-[34px] w-full rounded-lg border border-line bg-surface px-2.5 text-xs text-ink tabular-nums"
+              />
+            )}
+
+            {wConn?.ftp_public_host_is_local && (
+              <div className="flex items-start gap-2 rounded-lg border border-[#FACC15]/60 bg-[#FEFCE8] px-2.5 py-2 text-[11px] text-[#854D0E] dark:bg-[#FACC15]/10 dark:text-[#FDE047]">
+                <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>
+                  <code>FTP_PUBLIC_HOST</code> trong <code>.env</code> đang là <strong>{wConn.ftp_host || 'localhost'}:2121</strong> — chỉ chạy được nếu camera/simulator nằm trên cùng máy tính này. Camera thật trong LAN/WAN cần đổi <code>FTP_PUBLIC_HOST</code> sang IP LAN hoặc Tailscale IP rồi restart Docker.
+                </span>
+              </div>
+            )}
+          </div>
+
           {brandId !== 'webcam' && brandId !== 'esp32' && (
             <div className="rounded-xl border border-line bg-subtle p-3 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -609,14 +718,19 @@ export default function CameraSetupWizard({
                 )}
               </div>
               <CopyRow
-                label="cURL Multipart (Script / NVR)"
+                label="cURL Multipart (Linux / macOS / Bash)"
                 value={outputs.curlMultipart}
                 copyId="wiz-http-multi"
               />
               <CopyRow
-                label="cURL Raw JPEG (ESP32-CAM)"
+                label="cURL Raw JPEG (ESP32-CAM / Bash)"
                 value={outputs.curlBinary}
                 copyId="wiz-http-bin"
+              />
+              <CopyRow
+                label="curl.exe (Windows PowerShell — tránh lỗi alias curl)"
+                value={outputs.curlWindowsPs}
+                copyId="wiz-http-winps"
               />
             </div>
           )}
@@ -691,11 +805,15 @@ export default function CameraSetupWizard({
             </div>
 
             <div className="space-y-1 text-[11px] text-muted tabular-nums">
-              <div>
-                Tín hiệu gần nhất:{' '}
-                <strong className="text-ink">
-                  {liveTime ? formatDateTimeVN(liveTime) : 'Chưa ghi nhận'}
-                </strong>
+              <div className="flex flex-wrap items-center gap-2">
+                <span>
+                  Tín hiệu gần nhất:{' '}
+                  <strong className="text-ink">
+                    {liveTime ? formatDateTimeVN(liveTime) : 'Chưa ghi nhận'}
+                    {liveAgeMinutes !== null ? ` (${liveAgeMinutes} phút trước)` : ''}
+                  </strong>
+                </span>
+                {latestSource && <Badge tone="neutral">Nguồn gần nhất: {latestSource}</Badge>}
               </div>
               {liveFile && (
                 <div>

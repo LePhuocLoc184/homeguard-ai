@@ -1000,7 +1000,10 @@ export default function CommandCenter({
                       alt={`Event ${ev.id}`}
                       loading="lazy"
                       decoding="async"
-                      className="h-14 w-20 shrink-0 rounded-lg border border-line object-cover bg-[#0B0B0D]"
+                      onError={(e) => {
+                        e.currentTarget.style.display = 'none';
+                      }}
+                      className="h-14 w-20 shrink-0 rounded-lg border border-line object-cover bg-subtle"
                     />
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center justify-between gap-1.5">
@@ -1066,7 +1069,10 @@ export default function CommandCenter({
                             alt={`Event ${ev.id}`}
                             loading="lazy"
                             decoding="async"
-                            className="h-11 w-16 shrink-0 rounded-lg border border-line object-cover bg-[#0B0B0D]"
+                            onError={(e) => {
+                              e.currentTarget.style.display = 'none';
+                            }}
+                            className="h-11 w-16 shrink-0 rounded-lg border border-line object-cover bg-subtle"
                           />
                           <div className="min-w-0 max-w-md">
                             <div className="line-clamp-2 font-medium text-ink">
