@@ -786,3 +786,48 @@ class NotificationActionResponse(BaseModel):
     message_vi: str
     notification: NotificationResponse
     unread_count: int
+
+
+class StorageSummaryResponse(BaseModel):
+    events_total: int = 0
+    events_active: int = 0
+    events_trashed: int = 0
+    events_starred: int = 0
+    notifications_total: int = 0
+    notifications_unread: int = 0
+    notifications_read: int = 0
+    audit_logs_count: int = 0
+    storage_files_count: int = 0
+    storage_bytes: int = 0
+    storage_mb: float = 0.0
+
+
+class EventPurgeRequest(BaseModel):
+    mode: str = Field(..., pattern=r"^(trash|older_than_days|all)$")
+    older_than_days: int = Field(default=30, ge=1, le=3650)
+    include_starred: bool = False
+    dry_run: bool = True
+
+
+class EventPurgeResponse(BaseModel):
+    dry_run: bool
+    mode: str
+    matched_events: int
+    deleted_events: int
+    deleted_files: int
+    estimated_freed_mb: float
+    preserved_starred: int
+
+
+class NotificationClearRequest(BaseModel):
+    mode: str = Field(..., pattern=r"^(read|older_than_days|all)$")
+    older_than_days: int = Field(default=7, ge=1, le=3650)
+    dry_run: bool = True
+
+
+class NotificationClearResponse(BaseModel):
+    dry_run: bool
+    mode: str
+    matched_count: int
+    deleted_count: int
+    unread_count: int

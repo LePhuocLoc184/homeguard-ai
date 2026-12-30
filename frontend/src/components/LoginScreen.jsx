@@ -1,7 +1,10 @@
-import React, { useState } from 'react';
-import { Shield, Lock, UserPlus, LogIn, KeyRound } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Shield, Lock, UserPlus, LogIn, KeyRound, Sun, Moon } from 'lucide-react';
 import { api } from '../api/client';
+import { applyThemePreference, getStoredThemePreference, resolveTheme } from '../utils/theme';
 import Button from './ui/Button';
+import Card from './ui/Card';
+import { Input, FieldLabel } from './ui/Input';
 
 export default function LoginScreen({ needsSetup, onSuccess }) {
   const [username, setUsername] = useState(needsSetup ? 'admin' : '');
@@ -11,6 +14,16 @@ export default function LoginScreen({ needsSetup, onSuccess }) {
   const [otpCode, setOtpCode] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [isDark, setIsDark] = useState(() => resolveTheme(getStoredThemePreference()) === 'dark');
+
+  useEffect(() => {
+    setIsDark(resolveTheme(getStoredThemePreference()) === 'dark');
+  }, []);
+
+  const toggleTheme = () => {
+    const next = isDark ? 'light' : 'dark';
+    setIsDark(applyThemePreference(next) === 'dark');
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -44,14 +57,40 @@ export default function LoginScreen({ needsSetup, onSuccess }) {
   };
 
   return (
-    <div className="pt-safe pb-safe flex min-h-dvh items-center justify-center bg-subtle px-4 py-8">
-      <div className="animate-fade-slide-up w-full max-w-md rounded-2xl border border-line bg-surface p-5 sm:p-6 shadow-elevated space-y-5">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)]">
-            <Shield className="h-5 w-5" strokeWidth={1.8} />
+    <div className="pt-safe pb-safe relative flex min-h-dvh items-center justify-center overflow-hidden bg-canvas px-4 py-8">
+      {/* Subtle minimalist grid + soft top Electric Indigo ambient glow */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 opacity-[0.4] dark:opacity-[0.18]"
+        style={{
+          backgroundImage:
+            'radial-gradient(var(--border-strong) 1px, transparent 1px)',
+          backgroundSize: '24px 24px',
+        }}
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -top-36 left-1/2 h-80 w-[34rem] -translate-x-1/2 rounded-full blur-3xl opacity-20 dark:opacity-15"
+        style={{ backgroundColor: 'var(--accent)' }}
+      />
+
+      {/* Corner Light/Dark toggle */}
+      <button
+        type="button"
+        onClick={toggleTheme}
+        aria-label="Đổi giao diện Sáng / Tối"
+        className="pressable fixed right-4 top-[max(1rem,env(safe-area-inset-top))] z-10 flex h-10 w-10 items-center justify-center rounded-xl border border-line bg-surface text-muted shadow-[var(--shadow-sm)] hover:border-accent-border hover:text-ink"
+      >
+        {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+      </button>
+
+      <Card elevated padding="p-6 sm:p-7" className="anim-scale-in relative z-10 w-full max-w-md space-y-5">
+        <div className="flex items-center gap-3.5">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-accent text-accent-fg shadow-[var(--shadow-sm)]">
+            <Shield className="h-5 w-5" strokeWidth={1.9} />
           </div>
           <div>
-            <h1 className="text-lg font-semibold text-ink">HomeGuard AI</h1>
+            <h1 className="text-lg font-semibold tracking-tight text-ink">HomeGuard AI</h1>
             <p className="text-xs text-muted">
               {needsSetup
                 ? 'Khởi tạo tài khoản Quản trị (Admin) đầu tiên'
@@ -63,92 +102,90 @@ export default function LoginScreen({ needsSetup, onSuccess }) {
         </div>
 
         {needsSetup && (
-          <div className="rounded-[10px] border border-[#FACC15]/60 bg-[#FEFCE8] px-3.5 py-2.5 text-xs text-[#854D0E] dark:bg-[#FACC15]/15 dark:text-[#FDE047] leading-relaxed">
+          <div className="rounded-xl border border-[var(--status-warn-border)] bg-[var(--status-warn-soft)] px-3.5 py-2.5 text-xs text-[var(--status-warn)] leading-relaxed">
             Lần chạy đầu tiên: Hãy tạo tài khoản Admin (tối thiểu 8 ký tự). Trang này sẽ tự khóa sau khi khởi tạo xong.
           </div>
         )}
 
         {error && (
-          <div className="animate-fade-slide-up rounded-[10px] border border-[#E95D3A]/45 bg-[#FEF2F2] px-3.5 py-2.5 text-xs text-[#991B1B] dark:bg-[#E95D3A]/15 dark:text-[#FCA5A5]">
+          <div className="anim-slide-up rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] px-3.5 py-2.5 text-xs font-medium text-[var(--status-danger)]">
             {error}
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-3.5">
+        <form onSubmit={handleSubmit} className="space-y-4">
           {!step2fa ? (
-            <div key="step-login" className="animate-fade-slide-up space-y-3.5">
+            <div key="step-login" className="anim-slide-up space-y-3.5">
               <div>
-                <label className="mb-1 block text-xs font-medium text-secondary">
-                  Tên đăng nhập
-                </label>
-                <input
+                <FieldLabel htmlFor="hg-username">Tên đăng nhập</FieldLabel>
+                <Input
+                  id="hg-username"
                   type="text"
                   required
                   autoFocus
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder="admin"
-                  className="w-full rounded-[10px] border border-strong bg-surface px-3.5 py-2.5 text-sm text-ink focus:border-ink focus:outline-none"
                 />
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-medium text-secondary">
+                <FieldLabel htmlFor="hg-password">
                   Mật khẩu {needsSetup ? '(tối thiểu 8 ký tự)' : ''}
-                </label>
-                <input
+                </FieldLabel>
+                <Input
+                  id="hg-password"
                   type="password"
                   required
                   minLength={needsSetup ? 8 : 1}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
-                  className="w-full rounded-[10px] border border-strong bg-surface px-3.5 py-2.5 text-sm text-ink focus:border-ink focus:outline-none"
                 />
               </div>
 
               {needsSetup && (
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-secondary">
-                    Nhập lại mật khẩu
-                  </label>
-                  <input
+                  <FieldLabel htmlFor="hg-confirm">Nhập lại mật khẩu</FieldLabel>
+                  <Input
+                    id="hg-confirm"
                     type="password"
                     required
                     minLength={8}
                     value={confirmPass}
                     onChange={(e) => setConfirmPass(e.target.value)}
                     placeholder="••••••••"
-                    className="w-full rounded-[10px] border border-strong bg-surface px-3.5 py-2.5 text-sm text-ink focus:border-ink focus:outline-none"
                   />
                 </div>
               )}
             </div>
           ) : (
-            <div key="step-2fa" className="animate-fade-slide-up">
-              <label className="mb-1 block text-xs font-medium text-secondary">
+            <div key="step-2fa" className="anim-slide-up">
+              <FieldLabel htmlFor="hg-otp">
                 Mã Authenticator (6 số) hoặc Recovery Code (XXXX-XXXX)
-              </label>
-              <input
+              </FieldLabel>
+              <Input
+                id="hg-otp"
                 type="text"
                 required
                 autoFocus
                 value={otpCode}
                 onChange={(e) => setOtpCode(e.target.value)}
                 placeholder="123456"
-                className="w-full rounded-[10px] border border-strong bg-surface px-3.5 py-2.5 text-center text-base font-semibold tracking-widest text-ink tabular-nums focus:border-ink focus:outline-none"
+                className="text-center font-semibold tracking-widest tabular-nums"
               />
             </div>
           )}
 
-          <Button type="submit" disabled={loading} className="w-full py-2.5">
-            {needsSetup ? (
-              <UserPlus className="h-4 w-4" />
-            ) : step2fa ? (
-              <KeyRound className="h-4 w-4" />
-            ) : (
-              <LogIn className="h-4 w-4" />
-            )}
+          <Button type="submit" loading={loading} size="lg" className="w-full">
+            {!loading &&
+              (needsSetup ? (
+                <UserPlus className="h-4 w-4" />
+              ) : step2fa ? (
+                <KeyRound className="h-4 w-4" />
+              ) : (
+                <LogIn className="h-4 w-4" />
+              ))}
             <span>
               {loading
                 ? 'Đang xác thực...'
@@ -168,7 +205,7 @@ export default function LoginScreen({ needsSetup, onSuccess }) {
                 setOtpCode('');
                 setError('');
               }}
-              className="w-full py-1 text-center text-xs text-muted hover:text-ink"
+              className="w-full py-1.5 text-center text-xs font-medium text-accent-text hover:underline"
             >
               Quay lại nhập tài khoản khác
             </button>
@@ -179,7 +216,7 @@ export default function LoginScreen({ needsSetup, onSuccess }) {
           <Lock className="h-3 w-3 shrink-0" />
           <span>2FA TOTP • scrypt • CSRF Double-Submit • Hash-Chained Audit</span>
         </div>
-      </div>
+      </Card>
     </div>
   );
 }

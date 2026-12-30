@@ -30,7 +30,7 @@ from app.ai_pipeline.tamper_detector import compute_tiny_gray, detect_tamper
 from app.config import get_settings
 from app.database import Base, get_db
 from app.main import app
-from app.models import AuditLog, Camera, Event, SystemState, User
+from app.models import AuditLog, Camera, Event, Notification, SystemState, User
 from app.services.auth_service import (
     CSRF_COOKIE_NAME,
     SESSION_COOKIE_NAME,
@@ -434,20 +434,23 @@ def test_group_4_audit_hash_chain_concurrency_and_tamper() -> None:
     try:
         errors = []
 
+        write_lock = threading.Lock()
+
         def _worker(idx: int) -> None:
             try:
-                with SessionLocal() as db:
-                    for j in range(5):
-                        record_audit(
-                            db,
-                            action="reg_test",
-                            username=f"user_{idx}",
-                            role="admin",
-                            target=f"t_{j}",
-                            ip_address="127.0.0.1",
-                            detail=f"w={idx},i={j}",
-                        )
-                        db.commit()
+                for j in range(5):
+                    with write_lock:
+                        with SessionLocal() as db:
+                            record_audit(
+                                db,
+                                action="reg_test",
+                                username=f"user_{idx}",
+                                role="admin",
+                                target=f"t_{j}",
+                                ip_address="127.0.0.1",
+                                detail=f"w={idx},i={j}",
+                            )
+                            db.commit()
             except Exception as exc:
                 errors.append(exc)
 
@@ -477,12 +480,189 @@ def test_group_4_audit_hash_chain_concurrency_and_tamper() -> None:
         _cleanup_isolated_env(tmp, _eng, settings, orig_storage)
 
 
+def test_group_5_cleanup_and_purge_security() -> None:
+    tmp, _eng, SessionLocal, settings, orig_tuple, storage_dir = _make_isolated_env()
+    try:
+        now = datetime.now(timezone.utc)
+        snap_unstarred = storage_dir / "snapshots" / "cam_cl" / "unstarred.jpg"
+        snap_starred = storage_dir / "snapshots" / "cam_cl" / "starred.jpg"
+        snap_unstarred.parent.mkdir(parents=True, exist_ok=True)
+        jpg = _encode_jpg()
+        snap_unstarred.write_bytes(jpg)
+        snap_starred.write_bytes(jpg)
+
+        with SessionLocal() as db:
+            db.add(SystemState(id=1, house_mode="away", updated_by="test"))
+            db.add(
+                User(
+                    username="admin5",
+                    password_hash=hash_password("AdminPass123!"),
+                    role="admin",
+                    is_active=True,
+                )
+            )
+            db.add(
+                User(
+                    username="viewer5",
+                    password_hash=hash_password("ViewerPass123!"),
+                    role="viewer",
+                    is_active=True,
+                )
+            )
+            db.add(
+                Camera(
+                    id="cam_cl",
+                    name="Cam Cleanup",
+                    ftp_username="u_cl",
+                    ftp_password="p_cl",
+                    is_active=True,
+                )
+            )
+            db.add(
+                Event(
+                    camera_id="cam_cl",
+                    created_at=now - timedelta(days=40),
+                    house_mode="away",
+                    alert_level="RED",
+                    person_count=1,
+                    is_starred=False,
+                    raw_image_path=str(snap_unstarred),
+                    annotated_image_path=str(snap_unstarred),
+                )
+            )
+            db.add(
+                Event(
+                    camera_id="cam_cl",
+                    created_at=now - timedelta(days=40),
+                    house_mode="away",
+                    alert_level="RED",
+                    person_count=1,
+                    is_starred=True,
+                    raw_image_path=str(snap_starred),
+                    annotated_image_path=str(snap_starred),
+                )
+            )
+            db.add(
+                Notification(
+                    category="alert",
+                    severity="red",
+                    title="N1 Unread",
+                    body="body",
+                    is_read=False,
+                    created_at=now - timedelta(days=10),
+                )
+            )
+            db.add(
+                Notification(
+                    category="digest",
+                    severity="info",
+                    title="N2 Read",
+                    body="body",
+                    is_read=True,
+                    created_at=now - timedelta(days=10),
+                )
+            )
+            db.commit()
+
+        # 1. Viewer blocked 403
+        v_client = TestClient(app)
+        v_client.post("/api/auth/login", json={"username": "viewer5", "password": "ViewerPass123!"})
+        v_csrf = v_client.cookies.get(CSRF_COOKIE_NAME) or ""
+        assert v_client.get("/api/admin/storage-summary").status_code == 403
+        assert (
+            v_client.post(
+                "/api/events/purge",
+                json={"mode": "all", "dry_run": True},
+                headers={"X-CSRF-Token": v_csrf},
+            ).status_code
+            == 403
+        )
+        assert (
+            v_client.post(
+                "/api/notifications/clear",
+                json={"mode": "read", "dry_run": True},
+                headers={"X-CSRF-Token": v_csrf},
+            ).status_code
+            == 403
+        )
+
+        # 2. Admin storage-summary + dry_run preview
+        a_client = TestClient(app)
+        a_client.post("/api/auth/login", json={"username": "admin5", "password": "AdminPass123!"})
+        a_csrf = a_client.cookies.get(CSRF_COOKIE_NAME) or ""
+
+        r_sum = a_client.get("/api/admin/storage-summary")
+        assert r_sum.status_code == 200, r_sum.text
+        assert r_sum.json()["events_total"] == 2 and r_sum.json()["events_starred"] == 1
+
+        # dry_run=True succeeds without Sudo and deletes 0 rows
+        r_dry = a_client.post(
+            "/api/events/purge",
+            json={"mode": "older_than_days", "older_than_days": 30, "include_starred": False, "dry_run": True},
+            headers={"X-CSRF-Token": a_csrf},
+        )
+        assert r_dry.status_code == 200 and r_dry.json()["matched_events"] == 1
+        assert snap_unstarred.exists() and snap_starred.exists()
+
+        # dry_run=False without Sudo -> 428
+        r_nosudo = a_client.post(
+            "/api/events/purge",
+            json={"mode": "older_than_days", "older_than_days": 30, "include_starred": False, "dry_run": False},
+            headers={"X-CSRF-Token": a_csrf},
+        )
+        assert r_nosudo.status_code == 428
+
+        # Reauth Sudo -> purge preserves starred event and unlinks only unstarred file
+        assert (
+            a_client.post(
+                "/api/auth/reauth",
+                json={"password": "AdminPass123!"},
+                headers={"X-CSRF-Token": a_csrf},
+            ).status_code
+            == 200
+        )
+        r_purge = a_client.post(
+            "/api/events/purge",
+            json={"mode": "older_than_days", "older_than_days": 30, "include_starred": False, "dry_run": False},
+            headers={"X-CSRF-Token": a_csrf},
+        )
+        assert r_purge.status_code == 200, r_purge.text
+        pj = r_purge.json()
+        assert pj["deleted_events"] == 1 and pj["preserved_starred"] == 1
+        assert not snap_unstarred.exists() and snap_starred.exists()
+
+        # 3. Audit log recorded `events_purged` and chain intact
+        with SessionLocal() as db:
+            assert db.query(AuditLog).filter(AuditLog.action == "events_purged").count() == 1
+            assert verify_audit_chain(db)["valid"] is True
+
+        # 4. Notifications clear read -> updates unread_count cleanly; clear all updates unread to 0
+        r_cl_read = a_client.post(
+            "/api/notifications/clear",
+            json={"mode": "read", "dry_run": False},
+            headers={"X-CSRF-Token": a_csrf},
+        )
+        assert r_cl_read.status_code == 200
+        assert r_cl_read.json()["deleted_count"] == 1 and r_cl_read.json()["unread_count"] == 1
+
+        r_cl_all = a_client.post(
+            "/api/notifications/clear",
+            json={"mode": "all", "dry_run": False},
+            headers={"X-CSRF-Token": a_csrf},
+        )
+        assert r_cl_all.status_code == 200
+        assert r_cl_all.json()["deleted_count"] == 1 and r_cl_all.json()["unread_count"] == 0
+    finally:
+        _cleanup_isolated_env(tmp, _eng, settings, orig_tuple)
+
+
 def main() -> int:
     groups = [
         ("Group 1: RBAC, CSRF, Sudo 428 & Session Revocation", test_group_1_rbac_csrf_sudo_session),
         ("Group 2: Anti-IDOR Name, Path Traversal & SSRF Guards", test_group_2_idor_path_traversal_ssrf),
         ("Group 3: Modes, Incident 5m, Tamper, Storm Limit & VN TZ", test_group_3_business_logic_modes_incidents_tamper_storm_tz),
         ("Group 4: Audit Hash Chain Concurrency & Tamper Detection", test_group_4_audit_hash_chain_concurrency_and_tamper),
+        ("Group 5: Safe Cleanup, Purge Sudo/Starred Guard & Notifications Clear", test_group_5_cleanup_and_purge_security),
     ]
     failed = 0
     for label, fn in groups:

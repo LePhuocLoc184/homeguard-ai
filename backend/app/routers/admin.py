@@ -42,12 +42,13 @@ from app.ai_pipeline.face_recognizer import get_face_engine
 from app.ai_pipeline.pose_estimator import get_pose_estimator
 from app.config import PROJECT_ROOT, get_settings
 from app.database import engine, get_avg_query_latency_ms, get_db
-from app.models import ApiToken, AuditLog, Camera, Event, KnownFace, SystemState, User
+from app.models import ApiToken, AuditLog, Camera, Event, KnownFace, Notification, SystemState, User
 from app.schemas import (
     ApiTokenCreateRequest,
     ApiTokenResponse,
     AuditLogListResponse,
     AuditLogResponse,
+    StorageSummaryResponse,
     UserCreateRequest,
     UserResponse,
     UserUpdateRequest,
@@ -324,6 +325,51 @@ def get_system_health(
         **db_metrics,
         **_get_memory_stats(),
     }
+
+
+@router.get("/storage-summary", response_model=StorageSummaryResponse)
+def get_storage_summary(
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> StorageSummaryResponse:
+    """Summarize DB record counts (events, notifications, read-only audit_logs) and storage disk usage."""
+    events_total = int(db.query(Event).count())
+    events_trashed = int(db.query(Event).filter(Event.deleted_at.is_not(None)).count())
+    events_active = events_total - events_trashed
+    events_starred = int(db.query(Event).filter(Event.is_starred.is_(True)).count())
+    notifications_total = int(db.query(Notification).count())
+    notifications_unread = int(
+        db.query(Notification).filter(Notification.is_read.is_(False)).count()
+    )
+    notifications_read = notifications_total - notifications_unread
+    audit_logs_count = int(db.query(AuditLog).count())
+
+    settings = get_settings()
+    storage_root = settings.storage_dir.resolve()
+    files_cnt = 0
+    total_bytes = 0
+    if storage_root.exists():
+        for item in storage_root.rglob("*"):
+            if item.is_file():
+                files_cnt += 1
+                try:
+                    total_bytes += item.stat().st_size
+                except OSError:
+                    pass
+
+    return StorageSummaryResponse(
+        events_total=events_total,
+        events_active=events_active,
+        events_trashed=events_trashed,
+        events_starred=events_starred,
+        notifications_total=notifications_total,
+        notifications_unread=notifications_unread,
+        notifications_read=notifications_read,
+        audit_logs_count=audit_logs_count,
+        storage_files_count=files_cnt,
+        storage_bytes=total_bytes,
+        storage_mb=round(total_bytes / (1024 * 1024), 2),
+    )
 
 
 @router.post("/cleanup")

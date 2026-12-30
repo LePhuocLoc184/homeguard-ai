@@ -8,15 +8,15 @@ const ICONS = {
 };
 
 const STYLES = {
-  success: 'border-[#34D399]/50 bg-[#065F46] text-white',
-  error: 'border-[#E95D3A]/60 bg-[#991B1B] text-white',
-  info: 'border-strong bg-[#111827] text-white dark:bg-[#1A1A1E]',
+  success: 'border-[var(--status-safe-border)] bg-[#065F46] text-white',
+  error: 'border-[var(--status-danger-border)] bg-[#991B1B] text-white',
+  info: 'border-strong bg-[#111827] text-white dark:bg-[#1A1A1F]',
 };
 
 const PROGRESS_COLORS = {
-  success: 'bg-[#34D399]',
-  error: 'bg-[#FBB089]',
-  info: 'bg-white/60',
+  success: 'bg-[#4ADE80]',
+  error: 'bg-[#FBBF24]',
+  info: 'bg-[#818CF8]',
 };
 
 export default function ToastContainer({ toasts, onDismiss }) {
@@ -45,7 +45,7 @@ export default function ToastContainer({ toasts, onDismiss }) {
                       t.onAction();
                       onDismiss(t.id);
                     }}
-                    className="inline-flex items-center gap-1 rounded-md bg-white/15 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-white/25"
+                    className="pressable inline-flex items-center gap-1 rounded-md bg-white/15 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-white/25"
                   >
                     <Undo2 className="h-3 w-3" />
                     <span>{t.actionLabel}</span>

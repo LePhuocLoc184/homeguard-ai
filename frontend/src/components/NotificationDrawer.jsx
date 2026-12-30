@@ -22,7 +22,12 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import Button from './ui/Button';
+import Badge from './ui/Badge';
+import Skeleton from './ui/Skeleton';
+import EmptyState from './ui/EmptyState';
 import SegmentedControl from './ui/SegmentedControl';
+import DropdownMenu from './ui/DropdownMenu';
+import ConfirmDialog from './ui/ConfirmDialog';
 import { formatDateTimeVN, formatTimeVN } from '../utils/datetime';
 import {
   detectDeviceContext,
@@ -84,7 +89,8 @@ const PREF_ITEMS = [
 export default function NotificationDrawer({
   open,
   onClose,
-  unreadCount,
+  isAdmin = false,
+  unreadCount = 0,
   onUnreadChange,
   onNavigateDeepLink,
   onToast,
@@ -97,7 +103,11 @@ export default function NotificationDrawer({
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [actingId, setActingId] = useState('');
+  const [clearingBusy, setClearingBusy] = useState(false);
+  const [cleanupMenuOpen, setCleanupMenuOpen] = useState(false);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [brokenThumbs, setBrokenThumbs] = useState({});
+  const cleanupBtnRef = React.useRef(null);
 
   // Push settings state
   const [pushInfo, setPushInfo] = useState(null);
@@ -164,6 +174,41 @@ export default function NotificationDrawer({
       if (onToast) onToast('success', 'Đã đánh dấu đọc hết thông báo.');
     } catch (err) {
       if (onToast) onToast('error', err.message);
+    }
+  };
+
+  const handleDeleteOne = async (n) => {
+    try {
+      const res = await api.deleteNotification(n.id);
+      setItems((prev) => prev.filter((x) => x.id !== n.id));
+      if (onUnreadChange && res?.unread_count !== undefined) {
+        onUnreadChange(res.unread_count);
+      }
+    } catch (err) {
+      if (onToast) onToast('error', err.message);
+    }
+  };
+
+  const handleBulkClear = async (mode, olderThanDays = 7) => {
+    setConfirmClearAll(false);
+    setClearingBusy(true);
+    try {
+      const res = await api.clearNotifications({
+        mode,
+        older_than_days: olderThanDays,
+        dry_run: false,
+      });
+      if (onUnreadChange && res?.unread_count !== undefined) {
+        onUnreadChange(res.unread_count);
+      }
+      await loadNotifications(null, false);
+      if (onToast) {
+        onToast('success', `Đã dọn ${res.deleted_count || 0} thông báo.`);
+      }
+    } catch (err) {
+      if (onToast) onToast('error', err.message);
+    } finally {
+      setClearingBusy(false);
     }
   };
 
@@ -276,8 +321,8 @@ export default function NotificationDrawer({
         className="fixed inset-0 bg-black/40 backdrop-blur-[1px]"
       />
 
-      {/* Desktop Right Slide-Over (~420px) / Mobile Full-Height Bottom Sheet */}
-      <aside className="animate-sheet-up sm:animate-fade-slide-up relative z-10 mt-[max(1.5rem,env(safe-area-inset-top))] flex h-[calc(100dvh-max(1.5rem,env(safe-area-inset-top)))] w-full flex-col rounded-t-[20px] border-t border-line bg-surface shadow-elevated sm:mt-0 sm:h-full sm:w-[420px] sm:rounded-none sm:border-l sm:border-t-0">
+      {/* Desktop Right Slide-Over (~420px) / Mobile 92dvh Bottom Sheet */}
+      <aside className="anim-sheet-up sm:anim-drawer-in relative z-10 mt-auto flex h-[92dvh] max-h-[calc(100dvh-env(safe-area-inset-top))] w-full flex-col rounded-t-[22px] border-t border-line bg-surface shadow-elevated sm:mt-0 sm:h-full sm:max-h-none sm:w-[420px] sm:rounded-none sm:border-l sm:border-t-0">
         <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-strong sm:hidden" />
         {/* Header */}
         <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3 sm:py-3.5">
@@ -305,16 +350,81 @@ export default function NotificationDrawer({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            {panelView === 'list' && unreadCount > 0 && (
-              <button
-                type="button"
-                onClick={handleMarkAllRead}
-                className="inline-flex min-h-[38px] sm:min-h-[30px] items-center gap-1 rounded-lg border border-line bg-subtle px-2.5 text-[11px] font-medium text-ink hover:border-strong"
-                title="Đánh dấu tất cả đã đọc"
-              >
-                <CheckCheck className="h-3.5 w-3.5" />
-                <span>Đọc hết</span>
-              </button>
+            {panelView === 'list' && (
+              <div className="relative">
+                <button
+                  ref={cleanupBtnRef}
+                  type="button"
+                  disabled={clearingBusy}
+                  onClick={() => setCleanupMenuOpen((v) => !v)}
+                  className="inline-flex min-h-[38px] sm:min-h-[30px] items-center gap-1 rounded-lg border border-line bg-subtle px-2.5 text-[11px] font-medium text-ink hover:border-strong disabled:opacity-50"
+                  title="Dọn gọn thông báo"
+                >
+                  <CheckCheck className="h-3.5 w-3.5" />
+                  <span>{clearingBusy ? 'Đang dọn...' : 'Dọn gọn ▾'}</span>
+                </button>
+                <DropdownMenu
+                  open={cleanupMenuOpen}
+                  onClose={() => setCleanupMenuOpen(false)}
+                  triggerRef={cleanupBtnRef}
+                  align="right"
+                  widthClass="sm:w-56"
+                  ariaLabel="Tùy chọn dọn gọn thông báo"
+                >
+                  <div className="space-y-1 text-xs">
+                    <button
+                      type="button"
+                      disabled={unreadCount === 0}
+                      onClick={() => {
+                        setCleanupMenuOpen(false);
+                        handleMarkAllRead();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-ink hover:bg-subtle disabled:opacity-45"
+                    >
+                      <CheckCheck className="h-3.5 w-3.5 text-muted" />
+                      <span>Đọc hết tất cả</span>
+                    </button>
+                    {isAdmin && (
+                      <>
+                        <div className="my-1 border-t border-line" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCleanupMenuOpen(false);
+                            handleBulkClear('read');
+                          }}
+                          className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-ink hover:bg-subtle"
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-muted" />
+                          <span>Xóa thông báo đã đọc</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCleanupMenuOpen(false);
+                            handleBulkClear('older_than_days', 7);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-ink hover:bg-subtle"
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-muted" />
+                          <span>Xóa thông báo cũ &gt; 7 ngày</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCleanupMenuOpen(false);
+                            setConfirmClearAll(true);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[var(--status-danger)] hover:bg-[var(--status-danger-soft)]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>Xóa tất cả thông báo</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </DropdownMenu>
+              </div>
             )}
             <button
               type="button"
@@ -349,19 +459,24 @@ export default function NotificationDrawer({
                 value={tab}
                 onChange={setTab}
                 scrollable
+                accent
                 className="w-full"
               />
             </div>
 
             <div className="flex-1 overflow-y-auto overscroll-contain px-3 py-3 space-y-2.5 pb-safe">
               {loading ? (
-                <div className="py-12 text-center text-xs text-muted">
-                  Đang tải thông báo...
+                <div className="space-y-2.5 py-2">
+                  <Skeleton className="h-20 w-full" />
+                  <Skeleton className="h-20 w-full" />
+                  <Skeleton className="h-20 w-full" />
                 </div>
               ) : items.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-line bg-subtle px-4 py-10 text-center text-xs text-muted">
-                  Không có thông báo nào trong mục này.
-                </div>
+                <EmptyState
+                  icon={Bell}
+                  title="Không có thông báo"
+                  description="Chưa có thông báo nào trong mục này."
+                />
               ) : (
                 items.map((n) => {
                   const dot = SEVERITY_DOT[n.severity] || SEVERITY_DOT.info;
@@ -378,16 +493,16 @@ export default function NotificationDrawer({
                       onClick={() => handleMarkRead(n)}
                       className={`rounded-xl border p-3 transition-colors ${
                         isPinnedPrompt
-                          ? 'border-[#D94E2D]/60 bg-[#FEF2F2]/70 dark:bg-[#D94E2D]/12'
+                          ? 'border-[var(--status-danger-border)] bg-[var(--status-danger-soft)]'
                           : n.is_read
                             ? 'border-line bg-surface'
-                            : 'border-strong bg-subtle'
+                            : 'border-accent-border bg-accent-soft/50'
                       }`}
                     >
                       <div className="flex items-start gap-2.5">
                         <span
                           className="mt-1.5 h-2 w-2 shrink-0 rounded-full"
-                          style={{ backgroundColor: dot }}
+                          style={{ backgroundColor: !n.is_read ? 'var(--accent)' : dot }}
                         />
 
                         <div className="min-w-0 flex-1 space-y-1">
@@ -397,17 +512,33 @@ export default function NotificationDrawer({
                                 {catLabel}
                               </span>
                               {!n.is_read && (
-                                <span className="text-[10px] font-semibold text-[#D94E2D]">
-                                  Mới
-                                </span>
+                                <Badge tone="brand">Mới</Badge>
                               )}
                             </div>
-                            <span className="text-[11px] text-muted tabular-nums">
-                              {formatTimeVN(n.created_at)}
-                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[11px] text-muted tabular-nums">
+                                {formatTimeVN(n.created_at)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleDeleteOne(n);
+                                }}
+                                aria-label="Xóa thông báo"
+                                title="Xóa thông báo này"
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted hover:bg-subtle hover:text-[var(--status-danger-ink)] transition-colors"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
                           </div>
 
-                          <div className="text-xs font-semibold text-ink leading-snug">
+                          <div
+                            className={`text-xs leading-snug text-ink ${
+                              n.is_read ? 'font-medium' : 'font-semibold'
+                            }`}
+                          >
                             {n.title}
                           </div>
 
@@ -665,6 +796,15 @@ export default function NotificationDrawer({
           </div>
         )}
       </aside>
+      <ConfirmDialog
+        open={confirmClearAll}
+        title="Xóa tất cả thông báo?"
+        message="Toàn bộ thông báo trong Trung tâm Thông báo sẽ bị xóa vĩnh viễn (không ảnh hưởng lịch sử sự kiện và nhật ký bảo mật). Có thể cần xác nhận Sudo."
+        confirmLabel="Xóa tất cả"
+        danger
+        onConfirm={() => handleBulkClear('all')}
+        onCancel={() => setConfirmClearAll(false)}
+      />
     </div>
   );
 }

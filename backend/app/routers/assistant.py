@@ -1,6 +1,6 @@
 """Phase 3 (F20): 'Quản gia AI' natural-language Q&A endpoint (authenticated)."""
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -8,6 +8,7 @@ from app.models import User
 from app.schemas import AssistantQueryRequest, AssistantQueryResponse
 from app.services.assistant_service import get_assistant_service
 from app.services.auth_service import require_auth
+from app.services.cache_service import get_hot_cache
 
 router = APIRouter(prefix="/api/assistant", tags=["assistant"])
 
@@ -33,3 +34,13 @@ def ask_assistant(
         tools_used=reply.tools_used,
         cards=reply.cards,
     )
+
+
+@router.post("/clear")
+def clear_assistant_history(
+    session_id: str = Query(default="default", max_length=64),
+    user: User = Depends(require_auth),
+) -> dict:
+    sess_key = f"web:{user.id}:{(session_id or 'default').strip()[:48]}"
+    cleared = get_hot_cache().clear_assistant_session(sess_key)
+    return {"status": "ok", "cleared": cleared}

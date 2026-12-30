@@ -4,6 +4,8 @@ import { api } from '../api/client';
 import Card from './ui/Card';
 import Button from './ui/Button';
 import Badge from './ui/Badge';
+import Skeleton from './ui/Skeleton';
+import EmptyState from './ui/EmptyState';
 import AnimatedNumber from './ui/AnimatedNumber';
 
 export default function AnalyticsView() {
@@ -53,43 +55,57 @@ export default function AnalyticsView() {
       </div>
 
       {!data || loading ? (
-        <Card className="py-16 text-center text-sm text-muted">
-          Đang tổng hợp dữ liệu phân tích...
-        </Card>
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <Skeleton className="h-28 w-full" />
+            <Skeleton className="h-28 w-full" />
+            <Skeleton className="h-28 w-full" />
+          </div>
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <Skeleton className="h-60 w-full" />
+            <Skeleton className="h-60 w-full" />
+          </div>
+        </div>
       ) : (
         <>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <Card className="p-5 flex flex-col justify-between">
+            <Card className="anim-slide-up flex flex-col justify-between">
               <div className="flex items-start justify-between">
                 <div className="text-[30px] font-semibold leading-none text-ink tabular-nums">
                   <AnimatedNumber value={data.total_events} />
                 </div>
-                <BarChart3 className="h-[18px] w-[18px] text-muted" strokeWidth={1.65} />
+                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-soft text-accent-text">
+                  <BarChart3 className="h-4 w-4" strokeWidth={1.75} />
+                </span>
               </div>
               <div className="mt-5 text-xs font-medium text-muted">
                 Tổng sự kiện ({days} ngày)
               </div>
             </Card>
-            <Card className="p-5 flex flex-col justify-between">
+            <Card className="anim-slide-up flex flex-col justify-between">
               <div className="flex items-start justify-between">
                 <div className="text-[30px] font-semibold leading-none text-ink tabular-nums">
                   <AnimatedNumber value={data.avg_vision_latency_ms} /> <span className="text-base font-medium text-muted">ms</span>
                 </div>
-                <Sparkles className="h-[18px] w-[18px] text-muted" strokeWidth={1.65} />
+                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-soft text-accent-text">
+                  <Sparkles className="h-4 w-4" strokeWidth={1.75} />
+                </span>
               </div>
               <div className="mt-5 flex items-center justify-between text-xs">
                 <span className="font-medium text-muted">Độ trễ Vision LLM TB</span>
                 <span className="text-[11px] text-caption tabular-nums">{data.vision_calls_in_window} lượt</span>
               </div>
             </Card>
-            <Card className="p-5 flex flex-col justify-between">
+            <Card className="anim-slide-up flex flex-col justify-between">
               <div className="flex items-start justify-between">
                 <div className="text-[30px] font-semibold leading-none text-ink tabular-nums">
                   <AnimatedNumber
                     value={data.camera_false_positive_rates.filter((c) => c.false_positive > 0).length}
                   />
                 </div>
-                <AlertTriangle className="h-[18px] w-[18px] text-muted" strokeWidth={1.65} />
+                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--status-warn-soft)] text-[var(--status-warn)]">
+                  <AlertTriangle className="h-4 w-4" strokeWidth={1.75} />
+                </span>
               </div>
               <div className="mt-5 text-xs font-medium text-muted">
                 Camera có báo nhầm
@@ -99,9 +115,9 @@ export default function AnalyticsView() {
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             {/* 0-23h hourly distribution */}
-            <Card className="print-card p-5 space-y-3">
+            <Card className="print-card space-y-3">
               <div className="flex items-center gap-2 text-sm font-semibold text-ink">
-                <Clock className="h-4 w-4 text-muted" />
+                <Clock className="h-4 w-4 text-accent-text" />
                 <span>Mật độ sự kiện theo khung giờ (0h–23h)</span>
               </div>
               <div className="flex h-44 items-end gap-1 pt-4">
@@ -114,7 +130,7 @@ export default function AnalyticsView() {
                           title={`${h.hour}:00 — ${h.count} sự kiện`}
                           className={`w-full rounded-t transition-opacity ${
                             h.count > 0
-                              ? 'bg-[var(--btn-primary-bg)] opacity-85 group-hover:opacity-100'
+                              ? 'bg-accent opacity-85 group-hover:opacity-100'
                               : 'bg-elevated'
                           }`}
                           style={{ height: `${Math.max(pct, h.count > 0 ? 6 : 2)}%` }}
@@ -130,15 +146,15 @@ export default function AnalyticsView() {
             </Card>
 
             {/* Daily stacked bar chart */}
-            <Card className="print-card p-5 space-y-3">
-              <div className="flex items-center justify-between">
+            <Card className="print-card space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-sm font-semibold text-ink">
                   Phân bổ RED / YELLOW / GREEN theo ngày
                 </span>
                 <div className="flex gap-2.5 text-[11px] font-medium">
-                  <span className="text-[#991B1B] dark:text-[#FCA5A5]">● RED</span>
-                  <span className="text-[#854D0E] dark:text-[#FDE047]">● YELLOW</span>
-                  <span className="text-[#065F46] dark:text-[#6EE7B7]">● GREEN</span>
+                  <span className="text-[var(--status-danger)]">● RED</span>
+                  <span className="text-[var(--status-warn)]">● YELLOW</span>
+                  <span className="text-[var(--status-safe)]">● GREEN</span>
                 </div>
               </div>
               <div className="flex h-44 items-end gap-1.5 pt-4 overflow-x-auto">

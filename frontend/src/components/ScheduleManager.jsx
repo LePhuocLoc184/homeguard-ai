@@ -206,11 +206,12 @@ export default function ScheduleManager({ status, onStatusRefresh, isAdmin = tru
         value={subTab}
         onChange={setSubTab}
         scrollable
+        accent
         className="w-full max-w-2xl"
       />
 
       {error && (
-        <div className="rounded-xl border border-[#E95D3A]/45 bg-[#FEF2F2] px-4 py-2 text-xs text-[#991B1B] dark:bg-[#E95D3A]/15 dark:text-[#FCA5A5]">
+        <div className="rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] px-4 py-2 text-xs text-[var(--status-danger)]">
           {error}
         </div>
       )}

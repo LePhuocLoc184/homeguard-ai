@@ -14,20 +14,31 @@ import {
   Maximize2,
   ArrowUpRight,
   ArrowRight,
+  MoreVertical,
+  Crosshair,
+  ShieldCheck,
+  Home,
+  Plane,
+  MoonStar,
+  ZoomIn,
 } from 'lucide-react';
+import { api } from '../api/client';
 import Card from './ui/Card';
 import Badge from './ui/Badge';
 import Button from './ui/Button';
+import Input from './ui/Input';
 import EmptyState from './ui/EmptyState';
 import AnimatedNumber from './ui/AnimatedNumber';
 import SegmentedControl from './ui/SegmentedControl';
 import HoldSosButton from './ui/HoldSosButton';
+import ImageLightbox from './ui/ImageLightbox';
 import {
   formatTimeVN,
   getVNDateKey,
   parseServerDate,
   remainingMinutesFromUtc,
 } from '../utils/datetime';
+import { formatFriendlyEvent, getAlertLabel, getModeLabel } from '../data/uiLabels';
 
 function formatRelativeAge(isoStr, nowMs) {
   const dt = parseServerDate(isoStr);
@@ -68,7 +79,6 @@ function getHourVN(isoStr) {
   }
 }
 
-/** Build smooth cubic Bezier SVG path through data points */
 function buildSmoothPath(points) {
   if (!points.length) return '';
   if (points.length === 1) return `M ${points[0].x} ${points[0].y}`;
@@ -95,6 +105,14 @@ const BUCKETS = [
   { id: 3, label: '18–23h', start: 18, end: 23 },
 ];
 
+const MODE_LABELS = {
+  home: 'Ở nhà',
+  away: 'Vắng nhà',
+  night: 'Ngủ đêm',
+  guest: 'Có khách',
+  vacation: 'Du lịch',
+};
+
 export default function CommandCenter({
   user,
   status,
@@ -103,6 +121,7 @@ export default function CommandCenter({
   todayHourly = [],
   sseConnected = false,
   isAdmin,
+  uiProfile = 'admin',
   onRefresh,
   onOpenWallboard,
   onSetModeWithOptions,
@@ -120,6 +139,10 @@ export default function CommandCenter({
   const [hoveredIdx, setHoveredIdx] = useState(null);
   const [cameraGroupFilter, setCameraGroupFilter] = useState('ALL');
   const [brokenImgUrls, setBrokenImgUrls] = useState({});
+  const [openCamMenuId, setOpenCamMenuId] = useState(null);
+  const [camActionBusyId, setCamActionBusyId] = useState(null);
+  const [familyLightboxSlides, setFamilyLightboxSlides] = useState([]);
+  const [familyLightboxIdx, setFamilyLightboxIdx] = useState(-1);
 
   const nowMs = Date.now();
   const todayStr = getVNDateKey(new Date());
@@ -142,12 +165,36 @@ export default function CommandCenter({
         (e) =>
           !e.acknowledged &&
           !e.is_false_positive &&
-          (e.alert_level === 'RED' || e.alert_level === 'YELLOW' || e.fall_detected)
+          (e.alert_level === 'RED' || evHasYellowOrFall(e))
       ),
     [recentEvents]
   );
 
+  function evHasYellowOrFall(e) {
+    return e.alert_level === 'YELLOW' || Boolean(e.fall_detected);
+  }
+
+  const latestAiTime = recentEvents[0]?.created_at
+    ? formatRelativeAge(recentEvents[0].created_at, nowMs).label
+    : 'Chưa có';
+
   const sysMaintMins = remainingMinutesFromUtc(status?.maintenance_until, nowMs);
+
+  const handleQuickRefOrMaint = async (cam, kind) => {
+    setOpenCamMenuId(null);
+    setCamActionBusyId(cam.id);
+    try {
+      if (kind === 'reference') {
+        await api.setCameraReference(cam.id);
+      } else if (kind === 'maint_1h') {
+        const curMaint = remainingMinutesFromUtc(cam.maintenance_until, nowMs);
+        await api.setCameraMaintenance(cam.id, curMaint > 0 ? 0 : 60, curMaint > 0 ? '' : 'Bảo trì 1h');
+      }
+      if (onRefresh) await onRefresh();
+    } finally {
+      setCamActionBusyId(null);
+    }
+  };
 
   // Build 24h normalized series from real todayHourly API data
   const chartSeries = useMemo(() => {
@@ -159,11 +206,7 @@ export default function CommandCenter({
       const val =
         chartTab === 'red'
           ? row.red || 0
-          : chartTab === 'peaks'
-            ? (row.count || 0) > 0
-              ? row.count
-              : 0
-            : row.count || 0;
+          : row.count || 0;
       hours.push({
         hour: h,
         count: row.count || 0,
@@ -172,7 +215,6 @@ export default function CommandCenter({
       });
     }
     if (chartTab === 'peaks') {
-      // Compress to 12 two-hour peak buckets for readability
       const twoHour = [];
       for (let i = 0; i < 24; i += 2) {
         const a = hours[i];
@@ -242,14 +284,7 @@ export default function CommandCenter({
   }, [todayEvents]);
 
   const getMatrixCellStyle = (rowKey, count) => {
-    if (count === 0) {
-      return {
-        backgroundColor: 'var(--risk-safe-bg)',
-        color: 'var(--risk-safe-fg)',
-        borderColor: 'var(--risk-safe-border)',
-      };
-    }
-    if (rowKey === 'green') {
+    if (count === 0 || rowKey === 'green') {
       return {
         backgroundColor: 'var(--risk-safe-bg)',
         color: 'var(--risk-safe-fg)',
@@ -276,117 +311,408 @@ export default function CommandCenter({
         };
   };
 
+  const hasAlerts = attentionEvents.length > 0;
+
+  // ================== FAMILY MODE (Elderly-friendly 3-second clarity) ==================
+  if (uiProfile === 'family') {
+    const familyLatest = recentEvents.slice(0, 5);
+    const familyModes = [
+      { id: 'home', label: 'Ở nhà', icon: Home },
+      { id: 'away', label: 'Ra ngoài', icon: Plane },
+      { id: 'night', label: 'Ngủ đêm', icon: MoonStar },
+    ];
+    const currentMode = status?.house_mode || 'home';
+
+    return (
+      <div className="space-y-6">
+        {/* 1. Single Clear Hero Status Card */}
+        <Card
+          elevated
+          padding="p-5 sm:p-6"
+          className={`border-2 ${
+            hasAlerts
+              ? 'border-[var(--status-danger-border)] bg-[var(--status-danger-soft)]'
+              : 'border-[var(--status-safe-border)] bg-[var(--status-safe-soft)]'
+          }`}
+        >
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-3.5">
+              <div
+                className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl ${
+                  hasAlerts
+                    ? 'bg-[#DC2626] text-white'
+                    : 'bg-[#15803D] text-white'
+                }`}
+              >
+                {hasAlerts ? (
+                  <ShieldAlert className="h-6 w-6" />
+                ) : (
+                  <ShieldCheck className="h-6 w-6" />
+                )}
+              </div>
+              <div>
+                <h1 className="text-lg sm:text-xl font-bold text-ink leading-snug">
+                  {hasAlerts
+                    ? `Có ${attentionEvents.length} việc cần xem ngay`
+                    : `Nhà đang an toàn · ${onlineCams}/${activeCams} camera đều ổn`}
+                </h1>
+                <p className="mt-1 text-xs sm:text-sm text-secondary capitalize">
+                  {formatFullDateVN(new Date())} • Cập nhật lúc {formatTimeVN(new Date().toISOString())}
+                </p>
+              </div>
+            </div>
+
+            {hasAlerts && (
+              <Button size="lg" variant="primary" onClick={() => onNavigate('timeline')}>
+                <span>Mở Nhật ký ngay</span>
+                <ArrowRight className="h-4 w-4" />
+              </Button>
+            )}
+          </div>
+        </Card>
+
+        {/* 2. Three Large Equal Mode Buttons (>= 52px) */}
+        <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
+          {familyModes.map((m) => {
+            const Icon = m.icon;
+            const active = currentMode === m.id;
+            return (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => onSetModeWithOptions && onSetModeWithOptions(m.id)}
+                className={`pressable flex min-h-[56px] flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2 rounded-2xl border px-3 py-2.5 text-sm font-semibold transition-colors ${
+                  active
+                    ? 'border-accent bg-accent text-accent-fg shadow-[var(--shadow-md)]'
+                    : 'border-line bg-surface text-ink shadow-[var(--shadow-sm)] hover:border-accent-border hover:bg-subtle'
+                }`}
+              >
+                <Icon className="h-5 w-5 shrink-0" />
+                <span>{m.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* 3. Large Readable Cameras (1 col mobile / 2 col desktop) */}
+        <section className="space-y-3">
+          <h2 className="text-base sm:text-lg font-semibold text-ink">Camera trong nhà</h2>
+          {cameras.length === 0 ? (
+            <EmptyState
+              icon={Camera}
+              title="Chưa có camera nào"
+              description="Nhờ quản trị viên kết nối camera để xem hình tại đây."
+            />
+          ) : (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              {cameras.map((cam) => (
+                <Card
+                  key={cam.id}
+                  padding="p-0"
+                  interactive
+                  onClick={() => onNavigate('timeline', { cameraId: cam.id })}
+                  className="overflow-hidden rounded-2xl"
+                >
+                  <div className="relative aspect-video bg-subtle">
+                    {cam.last_snapshot_url && brokenImgUrls[cam.id] !== cam.last_snapshot_url ? (
+                      <img
+                        src={cam.last_snapshot_url}
+                        alt={cam.name}
+                        loading="lazy"
+                        onError={() =>
+                          setBrokenImgUrls((prev) => ({
+                            ...prev,
+                            [cam.id]: cam.last_snapshot_url,
+                          }))
+                        }
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-full flex-col items-center justify-center gap-1.5 text-muted">
+                        <VideoOff className="h-6 w-6 opacity-70" />
+                        <span className="text-sm">Chưa có ảnh mới</span>
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex items-center justify-between gap-3 p-4">
+                    <div className="min-w-0">
+                      <div className="truncate text-base font-semibold text-ink">{cam.name}</div>
+                      <div
+                        className={`text-sm font-medium ${
+                          cam.is_offline ? 'text-[var(--status-danger)]' : 'text-[var(--status-safe)]'
+                        }`}
+                      >
+                        {cam.is_offline ? 'Đang mất kết nối' : 'Đang xem ổn'}
+                      </div>
+                    </div>
+                    <Badge dot tone={cam.is_offline ? 'danger' : 'safe'}>
+                      {cam.is_offline ? 'Mất kết nối' : 'Ổn định'}
+                    </Badge>
+                  </div>
+                </Card>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* 4. Recent Friendly Events (3-5 latest, 2 large buttons: Ổn rồi / Xem ảnh to) */}
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-base sm:text-lg font-semibold text-ink">Việc mới vừa diễn ra</h2>
+            <Button size="sm" variant="secondary" onClick={() => onNavigate('timeline')}>
+              <span>Xem tất cả</span>
+              <ArrowRight className="h-4 w-4" />
+            </Button>
+          </div>
+
+          {familyLatest.length === 0 ? (
+            <EmptyState
+              icon={CheckCircle2}
+              title="Chưa có sự việc nào mới"
+              description="Nhà cửa đang yên ổn."
+            />
+          ) : (
+            <div className="space-y-3">
+              {familyLatest.map((ev) => {
+                const imgSrc = ev.annotated_image_url || ev.thumbnail_url || ev.raw_image_url;
+                return (
+                  <Card key={ev.id} padding="p-4" className="space-y-3">
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+                      {imgSrc && brokenImgUrls[`ev-${ev.id}`] !== imgSrc ? (
+                        <img
+                          src={imgSrc}
+                          alt={ev.camera_name || 'Ảnh sự kiện'}
+                          loading="lazy"
+                          onError={() =>
+                            setBrokenImgUrls((prev) => ({ ...prev, [`ev-${ev.id}`]: imgSrc }))
+                          }
+                          className="aspect-video w-full sm:w-44 shrink-0 rounded-xl border border-line object-cover bg-subtle"
+                        />
+                      ) : (
+                        <div className="flex aspect-video w-full sm:w-44 shrink-0 items-center justify-center rounded-xl border border-line bg-subtle text-muted">
+                          <VideoOff className="h-5 w-5 opacity-70" />
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge
+                            dot
+                            tone={ev.alert_level === 'RED' || ev.fall_detected ? 'danger' : ev.alert_level === 'YELLOW' ? 'warn' : 'safe'}
+                          >
+                            {getAlertLabel(ev.alert_level, ev.fall_detected, 'family')}
+                          </Badge>
+                          <span className="text-xs text-muted tabular-nums">
+                            {formatTimeVN(ev.created_at).slice(0, 5)}
+                          </span>
+                        </div>
+                        <p className="text-base font-semibold text-ink leading-snug">
+                          {formatFriendlyEvent(ev, 'family')}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <Button
+                        size="lg"
+                        variant={ev.acknowledged ? 'subtle' : 'success'}
+                        disabled={ev.acknowledged}
+                        onClick={() => onQuickActionEvent && onQuickActionEvent(ev.id, 'ack')}
+                      >
+                        <CheckCircle2 className="h-4 w-4" />
+                        <span>{ev.acknowledged ? 'Đã yên tâm' : 'Ổn rồi'}</span>
+                      </Button>
+                      <Button
+                        size="lg"
+                        variant="secondary"
+                        disabled={!imgSrc}
+                        onClick={() => {
+                          if (!imgSrc) return;
+                          setFamilyLightboxSlides([
+                            {
+                              src: imgSrc,
+                              title: ev.camera_name || 'Camera',
+                              subtitle: formatFriendlyEvent(ev, 'family'),
+                            },
+                          ]);
+                          setFamilyLightboxIdx(0);
+                        }}
+                      >
+                        <ZoomIn className="h-4 w-4" />
+                        <span>Xem ảnh to</span>
+                      </Button>
+                    </div>
+                  </Card>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* 5. Isolated Bottom SOS Card (Hold 1.5s prevents accidental scroll taps) */}
+        {onTriggerPanic && (
+          <Card className="border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <div className="text-sm font-bold text-[var(--status-danger)]">
+                Cần trợ giúp khẩn cấp?
+              </div>
+              <p className="text-xs text-secondary">
+                Nhấn và giữ nút đỏ 1,5 giây để báo động tới người thân.
+              </p>
+            </div>
+            <HoldSosButton onTrigger={() => onTriggerPanic('Gia đình SOS')} />
+          </Card>
+        )}
+
+        <ImageLightbox
+          open={familyLightboxIdx >= 0}
+          slides={familyLightboxSlides}
+          index={Math.max(0, familyLightboxIdx)}
+          onIndexChange={setFamilyLightboxIdx}
+          onClose={() => setFamilyLightboxIdx(-1)}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
-      {/* 1. Welcome Header Row */}
-      <div className="flex flex-wrap items-start justify-between gap-3 sm:gap-4">
-        <div className="min-w-0">
-          <h1 className="text-[22px] sm:text-[28px] font-semibold tracking-[-0.02em] text-ink leading-tight">
-            Chào mừng trở lại, {user?.username || 'Admin'}
-          </h1>
-          <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted">
-            <span className="capitalize">{formatFullDateVN(new Date())}</span>
-            <span className="text-caption hidden sm:inline">•</span>
-            <span className="tabular-nums text-[11px] sm:text-xs">
-              {(status?.db_backend || 'sqlite').toUpperCase()} ({status?.avg_query_ms ?? 0}ms) • Queue{' '}
-              {status?.ai_queue_active ?? 0}/{status?.ai_queue_max ?? 30} • RAM{' '}
-              {status?.ram_used_mb ?? 0}/{status?.ram_total_mb ?? 0} MB • Đĩa{' '}
-              {status?.disk_free_percent ?? 100}%
-            </span>
+      {/* 1. Welcome & Hero Status Strip (scannable in 2 seconds) */}
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3 sm:gap-4">
+          <div className="min-w-0">
+            <h1 className="text-[22px] sm:text-[26px] font-semibold tracking-[-0.02em] text-ink leading-tight">
+              Chào mừng trở lại, {user?.username || 'Admin'}
+            </h1>
+            <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted">
+              <span className="capitalize">{formatFullDateVN(new Date())}</span>
+              <span className="text-caption hidden sm:inline">•</span>
+              <span className="tabular-nums text-[11px] sm:text-xs">
+                {(status?.db_backend || 'sqlite').toUpperCase()} ({status?.avg_query_ms ?? 0}ms) • Queue{' '}
+                {status?.ai_queue_active ?? 0}/{status?.ai_queue_max ?? 30} • RAM{' '}
+                {status?.ram_used_mb ?? 0}/{status?.ram_total_mb ?? 0} MB • Đĩa{' '}
+                {status?.disk_free_percent ?? 100}%
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <Button
+              size="icon"
+              variant="secondary"
+              onClick={() => onRefresh && onRefresh()}
+              title="Làm mới dữ liệu"
+              aria-label="Làm mới dữ liệu"
+            >
+              <RefreshCw className="h-4 w-4" strokeWidth={1.75} />
+            </Button>
+
+            <Button
+              size="icon"
+              variant="secondary"
+              onClick={() => onOpenWallboard && onOpenWallboard()}
+              title="Mở Wallboard TV"
+              aria-label="Mở Wallboard TV"
+            >
+              <Maximize2 className="h-4 w-4" strokeWidth={1.75} />
+            </Button>
+
+            {sysMaintMins > 0 ? (
+              <Button
+                size="sm"
+                variant="danger"
+                onClick={() => onSystemMaintenance && onSystemMaintenance(0, '')}
+              >
+                <Wrench className="h-3.5 w-3.5" />
+                <span>Tắt bảo trì ({sysMaintMins}p)</span>
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                variant={maintOpen ? 'subtle' : 'secondary'}
+                onClick={() => setMaintOpen((o) => !o)}
+                title="Bảo trì toàn nhà"
+              >
+                <Wrench className="h-3.5 w-3.5" strokeWidth={1.75} />
+                <span className="hidden sm:inline">Bảo trì</span>
+              </Button>
+            )}
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => onRefresh && onRefresh()}
-            title="Làm mới dữ liệu"
-            aria-label="Làm mới dữ liệu"
-            className="flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-[10px] border border-strong bg-surface text-ink hover:bg-subtle"
-          >
-            <RefreshCw className="h-4 w-4" strokeWidth={1.75} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onOpenWallboard && onOpenWallboard()}
-            title="Mở Wallboard TV"
-            aria-label="Mở Wallboard TV"
-            className="flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-[10px] border border-strong bg-surface text-ink hover:bg-subtle"
-          >
-            <Maximize2 className="h-4 w-4" strokeWidth={1.75} />
-          </button>
-
-          {sysMaintMins > 0 ? (
-            <Button
-              size="sm"
-              variant="danger"
-              onClick={() => onSystemMaintenance && onSystemMaintenance(0, '')}
-            >
-              <Wrench className="h-3.5 w-3.5" />
-              <span>Tắt bảo trì ({sysMaintMins}p)</span>
-            </Button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setMaintOpen((o) => !o)}
-              title="Bảo trì toàn nhà"
-              className={`inline-flex h-10 sm:h-9 items-center gap-1.5 rounded-[10px] border px-3 text-xs font-medium transition-colors ${
-                maintOpen
-                  ? 'border-ink bg-elevated text-ink'
-                  : 'border-strong bg-surface text-ink hover:bg-subtle'
+        {/* Hero Status Strip */}
+        <Card elevated className="flex flex-col gap-3.5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <div
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${
+                hasAlerts
+                  ? 'border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] text-[var(--status-danger)]'
+                  : 'border-[var(--status-safe-border)] bg-[var(--status-safe-soft)] text-[var(--status-safe)]'
               }`}
             >
-              <Wrench className="h-3.5 w-3.5" strokeWidth={1.75} />
-              <span className="hidden sm:inline">Bảo trì</span>
-            </button>
-          )}
-        </div>
+              {hasAlerts ? (
+                <ShieldAlert className="h-5 w-5" />
+              ) : (
+                <ShieldCheck className="h-5 w-5" />
+              )}
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm sm:text-base font-semibold text-ink">
+                  {hasAlerts
+                    ? `Có ${attentionEvents.length} cảnh báo cần xem`
+                    : 'Hệ thống bình thường'}
+                </span>
+                <Badge tone="brand" dot>
+                  {getModeLabel(status?.house_mode || 'home', uiProfile)}
+                </Badge>
+              </div>
+              <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-muted tabular-nums">
+                <span>
+                  {onlineCams}/{activeCams} camera live
+                </span>
+                <span>•</span>
+                <span>Phân tích AI gần nhất: {latestAiTime}</span>
+                <span>•</span>
+                <span>{sseConnected ? 'SSE Real-time' : 'Đang đồng bộ SSE'}</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onSetModeWithOptions && (
+              <>
+                <Button
+                  size="xs"
+                  variant="subtle"
+                  onClick={() => onSetModeWithOptions('away', { delaySeconds: 30 })}
+                >
+                  Rời nhà 30s
+                </Button>
+                <Button
+                  size="xs"
+                  variant="subtle"
+                  onClick={() =>
+                    onSetModeWithOptions('guest', {
+                      revertAfterMinutes: 180,
+                      revertToMode: 'home',
+                    })
+                  }
+                >
+                  Có khách 3h
+                </Button>
+              </>
+            )}
+            <Button size="sm" variant="primary" onClick={() => onNavigate('timeline')}>
+              <span>{hasAlerts ? 'Xem cảnh báo' : 'Xem sự kiện'}</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        </Card>
       </div>
 
-      {/* Wave 3 Quick Mode Delay / Guest Temporary / Panic Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-line bg-surface px-4 py-2.5 text-xs">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="font-medium text-muted mr-1">Chuyển nhanh:</span>
-          {onSetModeWithOptions && (
-            <>
-              <Button
-                size="xs"
-                variant="secondary"
-                onClick={() => onSetModeWithOptions('away', { delaySeconds: 30 })}
-              >
-                Rời nhà (Đếm ngược 30s)
-              </Button>
-              <Button
-                size="xs"
-                variant="secondary"
-                onClick={() =>
-                  onSetModeWithOptions('guest', {
-                    revertAfterMinutes: 180,
-                    revertToMode: 'home',
-                  })
-                }
-              >
-                Có khách 3h
-              </Button>
-              <Button
-                size="xs"
-                variant="secondary"
-                onClick={() => onSetModeWithOptions('vacation', { delaySeconds: 60 })}
-              >
-                Vắng dài ngày (60s)
-              </Button>
-            </>
-          )}
-        </div>
-        {onTriggerPanic && (
-          <HoldSosButton compact onTrigger={() => onTriggerPanic('Tổng quan SOS')} />
-        )}
-      </div>
-
-      {/* Inline Maintenance Quick Bar (when toggled or active) */}
+      {/* Inline Maintenance Quick Bar */}
       {(maintOpen || sysMaintMins > 0) && (
-        <div className="animate-fade-slide-up flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-subtle px-4 py-3 text-xs">
+        <div className="anim-slide-up flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-subtle px-4 py-3 text-xs">
           {sysMaintMins > 0 ? (
             <span className="text-ink">
               <strong>Đang bật Bảo trì toàn nhà</strong> (còn {sysMaintMins} phút)
@@ -398,13 +724,13 @@ export default function CommandCenter({
               <span className="font-medium text-secondary">
                 Tạm ngưng cảnh báo {(status?.telegram_ui_hidden ?? true) ? 'thông báo' : 'Telegram'} toàn nhà trong lúc dọn dẹp / có thợ:
               </span>
-              <div className="flex w-full sm:w-auto flex-wrap items-center gap-1.5">
-                <input
+              <div className="flex w-full sm:w-auto flex-wrap items-center gap-2">
+                <Input
                   type="text"
                   placeholder="Ghi chú (vd: Thợ điện)"
                   value={maintNote}
                   onChange={(e) => setMaintNote(e.target.value)}
-                  className="min-h-[40px] sm:min-h-[32px] w-full sm:w-44 rounded-[8px] border border-strong bg-surface px-2.5 text-xs text-ink"
+                  className="w-full sm:w-48"
                 />
                 {[30, 60, 120].map((m) => (
                   <Button
@@ -426,21 +752,24 @@ export default function CommandCenter({
         </div>
       )}
 
-      {/* 2. KPI Row — 4 Spacious Monochrome Cards */}
+      {/* 2. KPI Bento Grid (grid-cols-2 lg:grid-cols-4, 40ms stagger) */}
       <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
         <Card
           interactive
           style={{ '--stagger-delay': '0ms' }}
-          className="animate-stagger-item flex flex-col justify-between p-4 sm:p-5"
+          onClick={() => onNavigate('cameras')}
+          className="animate-stagger-item flex flex-col justify-between"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="text-[26px] sm:text-[34px] font-semibold leading-none tracking-[-0.02em] text-ink tabular-nums">
               <AnimatedNumber value={onlineCams} />/{activeCams}
             </div>
-            <Camera className="h-[18px] w-[18px] shrink-0 text-muted" strokeWidth={1.65} />
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--status-safe-soft)] text-[var(--status-safe)]">
+              <Camera className="h-4 w-4" strokeWidth={1.75} />
+            </span>
           </div>
           <div className="mt-4 sm:mt-6">
-            <div className="text-xs font-medium text-muted">Camera hoạt động</div>
+            <div className="text-xs font-medium text-secondary">Camera hoạt động</div>
             <div className="mt-0.5 truncate text-[11px] text-caption tabular-nums">
               {cameras.length} thiết bị • Đĩa {status?.disk_free_gb ?? 0} GB
             </div>
@@ -449,17 +778,26 @@ export default function CommandCenter({
 
         <Card
           interactive
-          style={{ '--stagger-delay': '30ms' }}
-          className="animate-stagger-item flex flex-col justify-between p-4 sm:p-5"
+          style={{ '--stagger-delay': '40ms' }}
+          onClick={() => onNavigate('timeline')}
+          className="animate-stagger-item flex flex-col justify-between"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="text-[26px] sm:text-[34px] font-semibold leading-none tracking-[-0.02em] text-ink tabular-nums">
               <AnimatedNumber value={redToday} />
             </div>
-            <ShieldAlert className="h-[18px] w-[18px] shrink-0 text-muted" strokeWidth={1.65} />
+            <span
+              className={`flex h-8 w-8 items-center justify-center rounded-lg ${
+                redToday > 0
+                  ? 'bg-[var(--status-danger-soft)] text-[var(--status-danger)]'
+                  : 'bg-subtle text-muted'
+              }`}
+            >
+              <ShieldAlert className="h-4 w-4" strokeWidth={1.75} />
+            </span>
           </div>
           <div className="mt-4 sm:mt-6">
-            <div className="text-xs font-medium text-muted">Cảnh báo đỏ hôm nay</div>
+            <div className="text-xs font-medium text-secondary">Cảnh báo đỏ hôm nay</div>
             <div className="mt-0.5 truncate text-[11px] text-caption tabular-nums">
               {fallToday} nghi vấn té ngã (F10)
             </div>
@@ -468,17 +806,26 @@ export default function CommandCenter({
 
         <Card
           interactive
-          style={{ '--stagger-delay': '60ms' }}
-          className="animate-stagger-item flex flex-col justify-between p-4 sm:p-5"
+          style={{ '--stagger-delay': '80ms' }}
+          onClick={() => onNavigate('timeline')}
+          className="animate-stagger-item flex flex-col justify-between"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="text-[26px] sm:text-[34px] font-semibold leading-none tracking-[-0.02em] text-ink tabular-nums">
               <AnimatedNumber value={attentionEvents.length} />
             </div>
-            <Clock className="h-[18px] w-[18px] shrink-0 text-muted" strokeWidth={1.65} />
+            <span
+              className={`flex h-8 w-8 items-center justify-center rounded-lg ${
+                attentionEvents.length > 0
+                  ? 'bg-[var(--status-warn-soft)] text-[var(--status-warn)]'
+                  : 'bg-subtle text-muted'
+              }`}
+            >
+              <Clock className="h-4 w-4" strokeWidth={1.75} />
+            </span>
           </div>
           <div className="mt-4 sm:mt-6">
-            <div className="text-xs font-medium text-muted">Cần xử lý ngay</div>
+            <div className="text-xs font-medium text-secondary">Cần xử lý ngay</div>
             <div className="mt-0.5 truncate text-[11px] text-caption tabular-nums">
               {todayEvents.length} sự kiện hôm nay
             </div>
@@ -487,17 +834,20 @@ export default function CommandCenter({
 
         <Card
           interactive
-          style={{ '--stagger-delay': '90ms' }}
-          className="animate-stagger-item flex flex-col justify-between p-4 sm:p-5"
+          style={{ '--stagger-delay': '120ms' }}
+          onClick={() => onNavigate('assistant')}
+          className="animate-stagger-item flex flex-col justify-between"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="text-[26px] sm:text-[34px] font-semibold leading-none tracking-[-0.02em] text-ink tabular-nums">
               <AnimatedNumber value={status?.vision_daily_calls ?? 0} />
             </div>
-            <Sparkles className="h-[18px] w-[18px] shrink-0 text-muted" strokeWidth={1.65} />
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-soft text-accent-text">
+              <Sparkles className="h-4 w-4" strokeWidth={1.75} />
+            </span>
           </div>
           <div className="mt-4 sm:mt-6">
-            <div className="text-xs font-medium text-muted">Lượt Quản gia AI</div>
+            <div className="text-xs font-medium text-secondary">Lượt Quản gia AI</div>
             <div className="mt-0.5 truncate text-[11px] text-caption tabular-nums">
               Hạn mức /{status?.vision_max_daily_calls ?? 200} • {status?.vision_provider || 'mock'}
             </div>
@@ -507,8 +857,7 @@ export default function CommandCenter({
 
       {/* 3. Middle Analytics Row (~55% Left Hatched Line Chart / ~45% Right Risk Matrix) */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        {/* Left Card: Activity Trend on Diagonal-Hatched Flat Color Zones */}
-        <Card className="lg:col-span-7 flex flex-col justify-between p-5 space-y-4">
+        <Card className="lg:col-span-7 flex flex-col justify-between space-y-4">
           <div className="flex items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold text-ink">
@@ -518,15 +867,16 @@ export default function CommandCenter({
                 Bấm vào điểm giờ trên biểu đồ để lọc nhanh Timeline tương ứng
               </p>
             </div>
-            <button
-              type="button"
+            <Button
+              size="icon"
+              variant="secondary"
               onClick={() => onNavigate('analytics')}
               title="Mở Phân tích chi tiết"
               aria-label="Mở Phân tích chi tiết"
-              className="flex h-8 w-8 items-center justify-center rounded-[8px] border border-line bg-surface text-muted hover:border-strong hover:text-ink"
+              className="!h-8 !w-8"
             >
               <ArrowUpRight className="h-4 w-4" />
-            </button>
+            </Button>
           </div>
 
           <div className="sm:hidden">
@@ -535,6 +885,7 @@ export default function CommandCenter({
               value={chartTab}
               onChange={setChartTab}
               scrollable
+              accent
               className="w-full"
             />
           </div>
@@ -543,6 +894,7 @@ export default function CommandCenter({
               options={CHART_TABS}
               value={chartTab}
               onChange={setChartTab}
+              accent
               className="w-full"
             />
           </div>
@@ -591,7 +943,6 @@ export default function CommandCenter({
                 </pattern>
               </defs>
 
-              {/* Two Diagonal-Hatched Background Zones (Daylight Alert vs Calm Window) */}
               <rect
                 x={padL}
                 y={padT}
@@ -609,7 +960,6 @@ export default function CommandCenter({
                 fill="url(#hg-hatch-mint)"
               />
 
-              {/* Subtle Horizontal Hairlines */}
               {[0, 0.5, 1].map((frac) => {
                 const y = padT + plotH * (1 - frac);
                 const val = Math.round(maxChartVal * frac);
@@ -635,7 +985,6 @@ export default function CommandCenter({
                 );
               })}
 
-              {/* Smooth Trend Line */}
               {linePath && (
                 <path
                   d={linePath}
@@ -646,7 +995,6 @@ export default function CommandCenter({
                 />
               )}
 
-              {/* Hovered Guide + Dot */}
               {activePoint && (
                 <>
                   <line
@@ -654,23 +1002,22 @@ export default function CommandCenter({
                     y1={padT}
                     x2={activePoint.x}
                     y2={padT + plotH}
-                    style={{ stroke: 'var(--chart-line)' }}
-                    strokeOpacity="0.25"
+                    style={{ stroke: 'var(--accent)' }}
+                    strokeOpacity="0.45"
                     strokeDasharray="3 3"
                   />
                   <circle
                     cx={activePoint.x}
                     cy={activePoint.y}
                     r="4.5"
-                    style={{ fill: 'var(--chart-dot-fill)', stroke: 'var(--chart-line)' }}
-                    strokeWidth="2.1"
+                    style={{ fill: 'var(--chart-dot-fill)', stroke: 'var(--accent)' }}
+                    strokeWidth="2.2"
                   />
                 </>
               )}
 
-              {/* X-Axis Hour Labels */}
               {svgPoints.map((pt, i) =>
-                (chartTab === 'peaks' || i % 4 === 0 || i === svgPoints.length - 1) ? (
+                chartTab === 'peaks' || i % 4 === 0 || i === svgPoints.length - 1 ? (
                   <text
                     key={pt.hour}
                     x={pt.x}
@@ -683,7 +1030,6 @@ export default function CommandCenter({
                 ) : null
               )}
 
-              {/* Interactive Hit Targets */}
               {svgPoints.map((pt) => {
                 const sliceW = plotW / Math.max(1, svgPoints.length);
                 return (
@@ -703,7 +1049,6 @@ export default function CommandCenter({
               })}
             </svg>
 
-            {/* Floating Tooltip */}
             {activePoint && (
               <div
                 className="pointer-events-none absolute top-1 z-10 -translate-x-1/2 rounded-lg border px-2.5 py-1 text-[11px] shadow-elevated tabular-nums whitespace-nowrap"
@@ -716,7 +1061,7 @@ export default function CommandCenter({
                 <span className="font-semibold text-ink">{activePoint.hour}:00</span>{' '}
                 <span className="text-muted">• {activePoint.count} sự kiện</span>
                 {activePoint.red > 0 && (
-                  <span className="ml-1 font-semibold text-[#991B1B] dark:text-[#FCA5A5]">
+                  <span className="ml-1 font-semibold text-[var(--status-danger)]">
                     ({activePoint.red} RED)
                   </span>
                 )}
@@ -725,8 +1070,7 @@ export default function CommandCenter({
           </div>
         </Card>
 
-        {/* Right Card: Inherent Alert Level Matrix (Flat Rounded Color Tiles) */}
-        <Card className="lg:col-span-5 flex flex-col justify-between p-5 space-y-4">
+        <Card className="lg:col-span-5 flex flex-col justify-between space-y-4">
           <div className="flex items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold text-ink">
@@ -736,15 +1080,16 @@ export default function CommandCenter({
                 Tổng hợp theo giờ Asia/Ho_Chi_Minh từ sự kiện thực tế
               </p>
             </div>
-            <button
-              type="button"
+            <Button
+              size="icon"
+              variant="secondary"
               onClick={() => onNavigate('timeline')}
               title="Mở Nhật ký sự kiện"
               aria-label="Mở Nhật ký sự kiện"
-              className="flex h-8 w-8 items-center justify-center rounded-[8px] border border-line bg-surface text-muted hover:border-strong hover:text-ink"
+              className="!h-8 !w-8"
             >
               <ArrowUpRight className="h-4 w-4" />
-            </button>
+            </Button>
           </div>
 
           <div className="space-y-2.5">
@@ -762,7 +1107,7 @@ export default function CommandCenter({
                       onClick={() => count > 0 && onNavigate('timeline')}
                       style={getMatrixCellStyle(row.key, count)}
                       title={`${row.label} (${BUCKETS[colIdx].label}): ${count} sự kiện`}
-                      className={`flex h-11 sm:h-12 items-center justify-center rounded-xl border text-sm font-semibold tabular-nums transition-transform duration-150 ${
+                      className={`pressable flex h-11 sm:h-12 items-center justify-center rounded-xl border text-sm font-semibold tabular-nums transition-transform duration-150 ${
                         count > 0 ? 'cursor-pointer hover:scale-[1.03]' : 'cursor-default'
                       }`}
                     >
@@ -773,7 +1118,6 @@ export default function CommandCenter({
               </div>
             ))}
 
-            {/* X-axis Bucket Headers */}
             <div className="grid grid-cols-12 items-center gap-1.5 sm:gap-2 pt-1">
               <div className="col-span-4 sm:col-span-3" />
               <div className="col-span-8 sm:col-span-9 grid grid-cols-4 gap-1.5 sm:gap-2 text-center text-[10px] sm:text-[11px] text-caption tabular-nums">
@@ -786,13 +1130,13 @@ export default function CommandCenter({
         </Card>
       </div>
 
-      {/* 4. Camera 16:9 Grid */}
+      {/* 4. Camera 16:9 Grid (scrim overlay + subtle hover zoom + compact actions) */}
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-base font-semibold text-ink">Camera giám sát (16:9)</h2>
             <p className="text-xs text-muted">
-              Ảnh mới nhất từ FTP/HTTP • Bật nhanh F10 (Té ngã), Snooze 15p hoặc chỉnh vùng ROI
+              Ảnh mới nhất từ FTP/HTTP • Bật nhanh F10, Snooze 15p hoặc chỉnh vùng ROI
             </p>
           </div>
           <Button variant="secondary" size="sm" onClick={() => onNavigate('cameras')}>
@@ -815,9 +1159,9 @@ export default function CommandCenter({
                     key={grp}
                     type="button"
                     onClick={() => setCameraGroupFilter(grp)}
-                    className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
+                    className={`pressable min-h-[36px] sm:min-h-[30px] rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
                       active
-                        ? 'border-ink bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)]'
+                        ? 'border-accent-border bg-accent-soft font-semibold text-accent-text'
                         : 'border-line bg-surface text-muted hover:text-ink'
                     }`}
                   >
@@ -835,7 +1179,7 @@ export default function CommandCenter({
             title="Chưa có camera nào được kết nối"
             description="Thêm camera FTP/HTTP hoặc mở Simulator để test trực tiếp bằng webcam laptop."
             action={
-              <div className="flex gap-2">
+              <div className="flex flex-wrap justify-center gap-2">
                 {isAdmin && (
                   <Button size="sm" onClick={() => onNavigate('cameras')}>
                     Thêm Camera
@@ -863,18 +1207,19 @@ export default function CommandCenter({
                 cam.clock_drift_seconds !== null &&
                 cam.clock_drift_seconds !== undefined &&
                 Math.abs(cam.clock_drift_seconds) > 120;
+              const menuOpen = openCamMenuId === cam.id;
 
               return (
                 <Card
                   key={cam.id}
-                  interactive
-                  className={`group overflow-hidden p-0 ${
-                    hasActiveRed ? 'border-[#E95D3A]/80' : ''
+                  padding="p-0"
+                  className={`group overflow-visible rounded-xl ${
+                    hasActiveRed ? 'border-[var(--status-danger-border)]' : ''
                   }`}
                 >
                   <div
                     onClick={() => onNavigate('timeline', { cameraId: cam.id })}
-                    className="relative aspect-video cursor-pointer overflow-hidden bg-subtle"
+                    className="relative aspect-video cursor-pointer overflow-hidden rounded-t-xl bg-subtle"
                   >
                     {cam.last_snapshot_url && brokenImgUrls[cam.id] !== cam.last_snapshot_url ? (
                       <>
@@ -889,11 +1234,11 @@ export default function CommandCenter({
                               [cam.id]: cam.last_snapshot_url,
                             }))
                           }
-                          className="h-full w-full object-cover transition-transform duration-300 ease-out-expo group-hover:scale-[1.02]"
+                          className="h-full w-full object-cover transition-transform duration-300 ease-out-expo group-hover:scale-[1.015]"
                         />
                         <div
                           aria-hidden="true"
-                          className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/45 via-transparent to-black/35"
+                          className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-black/35"
                         />
                       </>
                     ) : (
@@ -903,33 +1248,50 @@ export default function CommandCenter({
                       </div>
                     )}
 
-                    <div className="absolute left-2.5 top-2.5 flex flex-wrap gap-1.5">
-                      <Badge tone={cam.is_offline ? 'red' : cam.is_active ? 'green' : 'neutral'}>
-                        {cam.is_offline ? 'Offline' : cam.is_active ? 'Online' : 'Tắt'}
-                      </Badge>
-                      <Badge tone={age.stale ? 'yellow' : 'neutral'}>{age.label}</Badge>
-                      {cam.package_state === 'present' && <Badge tone="yellow">📦 Có kiện hàng</Badge>}
-                      {cam.package_state === 'picked_up' && <Badge tone="green">📦 Đã nhận</Badge>}
-                      {cam.package_state === 'missing_alert' && <Badge tone="red">📦 MẤT HÀNG</Badge>}
-                      {camMaintMins > 0 && <Badge tone="yellow">Bảo trì {camMaintMins}p</Badge>}
-                      {snoozeMins > 0 && <Badge tone="yellow">Snooze {snoozeMins}p</Badge>}
-                      {driftWarn && <Badge tone="peach">Lệch giờ</Badge>}
+                    {/* Top status chips */}
+                    <div className="absolute left-2.5 right-2.5 top-2.5 flex flex-wrap items-center gap-1.5">
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-black/55 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-sm tabular-nums">
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            cam.is_offline
+                              ? 'bg-[#F87171]'
+                              : cam.is_active
+                                ? 'bg-[#4ADE80]'
+                                : 'bg-zinc-400'
+                          }`}
+                        />
+                        <span>{cam.is_offline ? 'OFFLINE' : cam.is_active ? 'ONLINE' : 'TẮT'}</span>
+                      </span>
+                      <span className="rounded-full bg-black/55 px-2 py-0.5 text-[10px] font-medium text-white/90 backdrop-blur-sm tabular-nums">
+                        {age.label}
+                      </span>
+                      {cam.package_state === 'present' && <Badge tone="warn">Kiện hàng</Badge>}
+                      {cam.package_state === 'missing_alert' && <Badge tone="danger">Mất hàng</Badge>}
+                      {camMaintMins > 0 && <Badge tone="warn">Bảo trì {camMaintMins}p</Badge>}
+                      {snoozeMins > 0 && <Badge tone="warn">Snooze {snoozeMins}p</Badge>}
+                      {driftWarn && <Badge tone="warn">Lệch giờ</Badge>}
+                    </div>
+
+                    {/* Bottom Scrim Overlay: Camera Name + Location */}
+                    <div className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-2 px-3 py-2.5">
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-semibold text-white drop-shadow-sm">
+                          {cam.name}
+                        </div>
+                        <div className="truncate text-[11px] text-white/80">
+                          {cam.group_name ? `${cam.group_name} • ` : ''}
+                          {cam.location || cam.id}
+                          {cam.roi_polygons?.length > 0 ? ` • ${cam.roi_polygons.length} vùng` : ''}
+                        </div>
+                      </div>
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 p-3.5">
-                    <div className="min-w-0">
-                      <div className="truncate text-sm font-semibold text-ink">{cam.name}</div>
-                      <div className="truncate text-[11px] text-muted">
-                        {cam.group_name ? `${cam.group_name} • ` : ''}
-                        {cam.location || cam.id}
-                        {cam.roi_polygons?.length > 0 ? ` • ${cam.roi_polygons.length} vùng` : ''}
-                      </div>
-                    </div>
-
+                  {/* Clean Compact Footer Action Bar */}
+                  <div className="flex items-center justify-between gap-2 px-3 py-2.5">
                     <div className="flex items-center gap-1.5">
                       <Button
-                        variant="secondary"
+                        variant="subtle"
                         size="xs"
                         onClick={() => onSnoozeCamera(cam.id, snoozeMins > 0 ? 0 : 15)}
                       >
@@ -937,21 +1299,66 @@ export default function CommandCenter({
                         <span>{snoozeMins > 0 ? 'Bật lại' : '15p'}</span>
                       </Button>
                       {isAdmin && (
-                        <>
-                          <Button variant="secondary" size="xs" onClick={() => onOpenRoi(cam)}>
-                            <Pentagon className="h-3 w-3" />
-                            <span>Zone</span>
-                          </Button>
-                          <Button
-                            variant={cam.fall_detection_enabled ? 'primary' : 'secondary'}
-                            size="xs"
-                            onClick={() => onToggleFall(cam)}
-                          >
-                            F10
-                          </Button>
-                        </>
+                        <Button
+                          variant={cam.fall_detection_enabled ? 'primary' : 'subtle'}
+                          size="xs"
+                          onClick={() => onToggleFall(cam)}
+                          title="Bật/tắt phát hiện té ngã F10"
+                        >
+                          F10
+                        </Button>
                       )}
                     </div>
+
+                    {isAdmin && (
+                      <div className="relative flex items-center gap-1.5">
+                        <Button variant="secondary" size="xs" onClick={() => onOpenRoi(cam)}>
+                          <Pentagon className="h-3 w-3" />
+                          <span>Vẽ vùng</span>
+                        </Button>
+                        <button
+                          type="button"
+                          disabled={camActionBusyId === cam.id}
+                          onClick={() => setOpenCamMenuId(menuOpen ? null : cam.id)}
+                          aria-label="Thao tác nhanh camera"
+                          className="pressable flex h-8 w-8 items-center justify-center rounded-[8px] border border-line bg-surface text-muted hover:border-strong hover:text-ink"
+                        >
+                          <MoreVertical className="h-3.5 w-3.5" />
+                        </button>
+
+                        {menuOpen && (
+                          <div className="anim-scale-in absolute bottom-full right-0 z-30 mb-1.5 w-44 rounded-xl border border-line bg-surface p-1.5 shadow-elevated space-y-0.5 text-xs">
+                            <button
+                              type="button"
+                              onClick={() => handleQuickRefOrMaint(cam, 'reference')}
+                              className="flex min-h-[34px] w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-ink hover:bg-subtle"
+                            >
+                              <Crosshair className="h-3.5 w-3.5 text-accent-text" />
+                              <span>Đặt góc chuẩn</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenCamMenuId(null);
+                                onOpenRoi(cam);
+                              }}
+                              className="flex min-h-[34px] w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-ink hover:bg-subtle"
+                            >
+                              <Pentagon className="h-3.5 w-3.5 text-muted" />
+                              <span>Vẽ vùng ROI</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleQuickRefOrMaint(cam, 'maint_1h')}
+                              className="flex min-h-[34px] w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-ink hover:bg-subtle"
+                            >
+                              <Wrench className="h-3.5 w-3.5 text-muted" />
+                              <span>{camMaintMins > 0 ? 'Tắt bảo trì' : 'Bảo trì 1h'}</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </Card>
               );
@@ -960,8 +1367,8 @@ export default function CommandCenter({
         )}
       </section>
 
-      {/* 5. Bottom Controls-Style Attention Table */}
-      <Card className="p-0 overflow-hidden">
+      {/* 5. Attention List (hairline dividers instead of nested cards) */}
+      <Card padding="p-0" className="overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-4">
           <div>
             <h2 className="text-base font-semibold text-ink">
@@ -978,147 +1385,78 @@ export default function CommandCenter({
         </div>
 
         {attentionEvents.length === 0 ? (
-          <div className="flex flex-col items-center justify-center gap-1.5 py-12 text-center">
-            <CheckCircle2 className="h-7 w-7 text-[#34D399]" />
-            <div className="text-sm font-semibold text-ink">Nhà cửa đang yên ổn</div>
-            <div className="text-xs text-muted">
-              Không có cảnh báo Đỏ / Vàng / Té ngã nào chưa xử lý.
-            </div>
+          <div className="p-4 sm:p-5">
+            <EmptyState
+              icon={CheckCircle2}
+              title="Nhà cửa đang yên ổn"
+              description="Không có cảnh báo Đỏ / Vàng / Té ngã nào chưa xử lý."
+            />
           </div>
         ) : (
-          <>
-            {/* Mobile Compact Cards (no horizontal table scrolling) */}
-            <div className="divide-y divide-line md:hidden">
-              {attentionEvents.slice(0, 8).map((ev) => (
-                <div key={`m-${ev.id}`} className="p-3.5 space-y-2.5 text-xs">
-                  <div
-                    onClick={() => onNavigate('timeline', { cameraId: ev.camera_id })}
-                    className="flex cursor-pointer items-start gap-3"
-                  >
-                    <img
-                      src={ev.thumbnail_url || ev.annotated_image_url}
-                      alt={`Event ${ev.id}`}
-                      loading="lazy"
-                      decoding="async"
-                      onError={(e) => {
-                        e.currentTarget.style.display = 'none';
-                      }}
-                      className="h-14 w-20 shrink-0 rounded-lg border border-line object-cover bg-subtle"
-                    />
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center justify-between gap-1.5">
-                        <span className="truncate font-semibold text-ink">{ev.camera_name}</span>
-                        <Badge tone={ev.alert_level === 'RED' || ev.fall_detected ? 'red' : 'yellow'}>
-                          {ev.fall_detected ? 'TÉ NGÃ' : ev.alert_level}
-                        </Badge>
-                      </div>
-                      <div className="line-clamp-2 text-secondary leading-snug">
-                        {ev.ai_description || ev.notes}
-                      </div>
-                      <div className="text-[11px] text-caption tabular-nums">
+          <div className="divide-y divide-line">
+            {attentionEvents.slice(0, 8).map((ev) => (
+              <div
+                key={ev.id}
+                className="flex flex-col gap-3 px-4 py-3.5 transition-colors hover:bg-subtle/60 sm:px-5 md:flex-row md:items-center md:justify-between"
+              >
+                <div
+                  onClick={() => onNavigate('timeline', { eventId: ev.id, cameraId: ev.camera_id })}
+                  className="flex min-w-0 flex-1 cursor-pointer items-start gap-3"
+                >
+                  <img
+                    src={ev.thumbnail_url || ev.annotated_image_url}
+                    alt={`Event ${ev.id}`}
+                    loading="lazy"
+                    decoding="async"
+                    onError={(e) => {
+                      e.currentTarget.style.display = 'none';
+                    }}
+                    className="h-14 w-20 sm:h-12 sm:w-16 shrink-0 rounded-lg border border-line object-cover bg-subtle"
+                  />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge
+                        dot
+                        tone={ev.alert_level === 'RED' || ev.fall_detected ? 'danger' : 'warn'}
+                      >
+                        {getAlertLabel(ev.alert_level, ev.fall_detected, uiProfile)}
+                      </Badge>
+                      <span className="truncate text-xs font-semibold text-ink">
+                        {ev.camera_name}
+                      </span>
+                      <span className="text-[11px] text-caption tabular-nums">
                         #{ev.id} • {formatTimeVN(ev.created_at)} (VN)
-                      </div>
+                      </span>
+                    </div>
+                    <div className="line-clamp-2 text-xs font-medium text-secondary leading-snug">
+                      {formatFriendlyEvent(ev, uiProfile)}
                     </div>
                   </div>
-                  <div className="flex flex-wrap gap-2">
-                    <Button
-                      size="xs"
-                      variant="success"
-                      className="flex-1"
-                      onClick={() => onQuickActionEvent(ev.id, 'ack')}
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      <span>An toàn</span>
-                    </Button>
-                    <Button
-                      size="xs"
-                      variant="secondary"
-                      className="flex-1"
-                      onClick={() => onQuickActionEvent(ev.id, 'false_positive')}
-                    >
-                      <AlertOctagon className="h-3.5 w-3.5" />
-                      <span>Báo nhầm</span>
-                    </Button>
-                  </div>
                 </div>
-              ))}
-            </div>
 
-            {/* Desktop Table */}
-            <div className="hidden overflow-x-auto md:block">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-line bg-subtle/60 text-[11px] font-semibold uppercase tracking-[0.05em] text-caption">
-                  <tr>
-                    <th className="py-3 pl-5 pr-3">Sự kiện & Mô tả</th>
-                    <th className="py-3 px-3">Camera</th>
-                    <th className="py-3 px-3">Giờ (VN)</th>
-                    <th className="py-3 px-3">Mức độ</th>
-                    <th className="py-3 pl-3 pr-5 text-right">Thao tác</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-line">
-                  {attentionEvents.slice(0, 8).map((ev) => (
-                    <tr key={ev.id} className="hover:bg-subtle/60 transition-colors">
-                      <td className="py-3 pl-5 pr-3">
-                        <div
-                          onClick={() => onNavigate('timeline', { cameraId: ev.camera_id })}
-                          className="flex cursor-pointer items-center gap-3"
-                        >
-                          <img
-                            src={ev.thumbnail_url || ev.annotated_image_url}
-                            alt={`Event ${ev.id}`}
-                            loading="lazy"
-                            decoding="async"
-                            onError={(e) => {
-                              e.currentTarget.style.display = 'none';
-                            }}
-                            className="h-11 w-16 shrink-0 rounded-lg border border-line object-cover bg-subtle"
-                          />
-                          <div className="min-w-0 max-w-md">
-                            <div className="line-clamp-2 font-medium text-ink">
-                              {ev.ai_description || ev.notes}
-                            </div>
-                            <div className="text-[11px] text-caption tabular-nums">#{ev.id}</div>
-                          </div>
-                        </div>
-                      </td>
-                      <td className="whitespace-nowrap px-3 font-medium text-secondary">
-                        {ev.camera_name}
-                      </td>
-                      <td className="whitespace-nowrap px-3 text-muted tabular-nums">
-                        {formatTimeVN(ev.created_at)}
-                      </td>
-                      <td className="whitespace-nowrap px-3">
-                        <Badge tone={ev.alert_level === 'RED' || ev.fall_detected ? 'red' : 'yellow'}>
-                          {ev.fall_detected ? 'TÉ NGÃ' : ev.alert_level}
-                        </Badge>
-                      </td>
-                      <td className="whitespace-nowrap py-3 pl-3 pr-5 text-right">
-                        <div className="inline-flex items-center gap-1.5">
-                          <Button
-                            size="xs"
-                            variant="success"
-                            onClick={() => onQuickActionEvent(ev.id, 'ack')}
-                          >
-                            <CheckCircle2 className="h-3.5 w-3.5" />
-                            <span>An toàn</span>
-                          </Button>
-                          <Button
-                            size="xs"
-                            variant="secondary"
-                            onClick={() => onQuickActionEvent(ev.id, 'false_positive')}
-                          >
-                            <AlertOctagon className="h-3.5 w-3.5" />
-                            <span>Báo nhầm</span>
-                          </Button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </>
+                <div className="flex shrink-0 items-center gap-2">
+                  <Button
+                    size="xs"
+                    variant="success"
+                    className="flex-1 md:flex-none"
+                    onClick={() => onQuickActionEvent(ev.id, 'ack')}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    <span>An toàn</span>
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    className="flex-1 md:flex-none"
+                    onClick={() => onQuickActionEvent(ev.id, 'false_positive')}
+                  >
+                    <AlertOctagon className="h-3.5 w-3.5" />
+                    <span>Báo nhầm</span>
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
         )}
       </Card>
     </div>

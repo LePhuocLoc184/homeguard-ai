@@ -220,12 +220,12 @@ export default function CameraSetupWizard({
         <button
           type="button"
           onClick={() => handleCopy(copyId, value)}
-          className="inline-flex min-h-[34px] sm:min-h-[26px] items-center gap-1 rounded-lg border border-line bg-subtle px-2 text-[11px] font-medium text-ink hover:border-strong"
+          className="pressable inline-flex min-h-[34px] sm:min-h-[26px] items-center gap-1 rounded-lg border border-line bg-subtle px-2 text-[11px] font-medium text-ink hover:border-accent-border"
         >
           {copiedKey === copyId ? (
             <>
-              <Check className="h-3 w-3 text-[#34D399]" />
-              <span>Đã chép</span>
+              <Check className="anim-scale-in h-3 w-3 text-[var(--status-safe)]" />
+              <span className="text-[var(--status-safe)] font-semibold">Đã chép</span>
             </>
           ) : (
             <>
@@ -272,7 +272,7 @@ export default function CameraSetupWizard({
         </Button>
       </div>
 
-      {/* 4-Step Progress Bar */}
+      {/* 4-Step Electric Indigo Progress Bar */}
       <div className="grid grid-cols-4 gap-1.5">
         {STEP_LABELS.map((s) => {
           const active = step === s.id;
@@ -282,15 +282,18 @@ export default function CameraSetupWizard({
               key={s.id}
               type="button"
               onClick={() => setStep(s.id)}
-              className={`flex min-h-[44px] sm:min-h-[38px] flex-col items-center justify-center rounded-xl border px-1.5 py-1 text-center transition-colors ${
+              className={`pressable flex min-h-[44px] sm:min-h-[40px] flex-col items-center justify-center rounded-xl border px-1.5 py-1 text-center transition-colors ${
                 active
-                  ? 'border-ink bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)] font-semibold'
+                  ? 'border-accent bg-accent text-accent-fg shadow-[var(--shadow-sm)] font-semibold'
                   : done
-                    ? 'border-[#34D399]/60 bg-[#ECFDF5] text-[#065F46] dark:bg-[#34D399]/15 dark:text-[#6EE7B7] font-medium'
+                    ? 'border-accent-border bg-accent-soft text-accent-text font-medium'
                     : 'border-line bg-surface text-muted hover:text-ink'
               }`}
             >
-              <span className="text-[10px] opacity-80 tabular-nums">Bước {s.id}</span>
+              <span className="inline-flex items-center gap-1 text-[10px] opacity-90 tabular-nums">
+                {done && <Check className="anim-scale-in h-3 w-3" />}
+                <span>Bước {s.id}</span>
+              </span>
               <span className="truncate max-w-full text-[11px]">{s.title}</span>
             </button>
           );
@@ -299,10 +302,10 @@ export default function CameraSetupWizard({
 
       {/* STEP 1: Pick Brand & Connection Mode */}
       {step === 1 && (
-        <div className="space-y-4">
+        <div className="anim-slide-up space-y-4">
           <div className="space-y-2">
             <div className="font-semibold text-ink">1. Chọn hãng camera / thiết bị của bạn</div>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
               {CAMERA_BRANDS.map((b) => {
                 const active = brandId === b.id;
                 return (
@@ -310,15 +313,17 @@ export default function CameraSetupWizard({
                     key={b.id}
                     type="button"
                     onClick={() => handlePickBrand(b)}
-                    className={`flex min-h-[78px] flex-col justify-between rounded-xl border p-2.5 text-left transition ${
+                    className={`pressable flex min-h-[84px] flex-col justify-between rounded-xl border p-2.5 text-left transition-colors ${
                       active
-                        ? 'border-ink bg-elevated ring-1 ring-ink'
+                        ? 'border-accent bg-accent-soft ring-1 ring-[var(--accent-ring)]'
                         : 'border-line bg-surface hover:border-strong hover:bg-subtle'
                     }`}
                   >
                     <div className="space-y-0.5">
                       <div className="flex items-center justify-between gap-1">
-                        <span className="font-semibold text-ink">{b.name}</span>
+                        <span className={`font-semibold ${active ? 'text-accent-text' : 'text-ink'}`}>
+                          {b.name}
+                        </span>
                       </div>
                       <div className="truncate text-[10px] text-muted">{b.subtitle}</div>
                     </div>
@@ -326,9 +331,9 @@ export default function CameraSetupWizard({
                       <Badge
                         tone={
                           b.recommendedMode === 'ftp'
-                            ? 'green'
+                            ? 'safe'
                             : b.recommendedMode === 'http'
-                              ? 'indigo'
+                              ? 'brand'
                               : 'neutral'
                         }
                       >
@@ -355,13 +360,15 @@ export default function CameraSetupWizard({
                       onChangeConnectionMode &&
                       onChangeConnectionMode(wizardCam?.id || null, m.id)
                     }
-                    className={`min-h-[48px] rounded-xl border p-2.5 text-left transition ${
+                    className={`pressable min-h-[48px] rounded-xl border p-2.5 text-left transition-colors ${
                       active
-                        ? 'border-ink bg-elevated text-ink'
+                        ? 'border-accent-border bg-accent-soft text-accent-text'
                         : 'border-line bg-surface text-muted hover:text-ink'
                     }`}
                   >
-                    <div className="font-semibold text-ink">{m.label}</div>
+                    <div className={`font-semibold ${active ? 'text-accent-text' : 'text-ink'}`}>
+                      {m.label}
+                    </div>
                     <div className="text-[11px] text-muted">{m.desc}</div>
                   </button>
                 );

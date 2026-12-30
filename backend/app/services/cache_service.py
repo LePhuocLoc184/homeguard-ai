@@ -316,6 +316,10 @@ class HotCache:
             q.append({"role": role, "content": clean})
             self._assistant_sessions[session_key] = (now, q)
 
+    def clear_assistant_session(self, session_key: str) -> bool:
+        with self._lock:
+            return self._assistant_sessions.pop(session_key, None) is not None
+
     def should_record_auth_failure(self, key: str, min_interval_s: float = 5.0) -> bool:
         """Rate-limit DB telemetry updates on repeated bad tokens or brute-force FTP attempts."""
         now = time.monotonic()

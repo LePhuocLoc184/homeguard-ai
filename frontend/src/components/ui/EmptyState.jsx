@@ -4,7 +4,7 @@ export default function EmptyState({ icon: Icon, title, description, action }) {
   return (
     <div className="animate-fade-slide-up flex flex-col items-center justify-center rounded-2xl border border-dashed border-strong bg-surface px-6 py-10 text-center">
       {Icon && (
-        <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-line bg-subtle text-ink">
+        <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-accent-border bg-accent-soft text-accent-text">
           <Icon className="h-5 w-5" />
         </div>
       )}

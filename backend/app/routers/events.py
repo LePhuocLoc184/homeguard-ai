@@ -27,6 +27,8 @@ from app.schemas import (
     AlertLevel,
     EventBulkRequest,
     EventListResponse,
+    EventPurgeRequest,
+    EventPurgeResponse,
     EventResponse,
     IncidentGroupResponse,
 )
@@ -506,6 +508,47 @@ def bulk_update_events(
     db.commit()
     get_hot_cache().invalidate("events")
     return {"action": payload.action, "affected": affected}
+
+
+@router.post("/purge", response_model=EventPurgeResponse)
+def purge_events_endpoint(
+    payload: EventPurgeRequest,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> EventPurgeResponse:
+    """Preview (dry_run=True) or permanently purge events & disk files (Admin + Sudo 428)."""
+    if not payload.dry_run:
+        _u, sess = resolve_user_and_session(request, db)
+        sudo_on, _ = is_sudo_active(sess)
+        if not sudo_on:
+            raise HTTPException(
+                status_code=status.HTTP_428_PRECONDITION_REQUIRED,
+                detail="SUDO_REQUIRED: Vui lòng xác thực lại để xóa vĩnh viễn lịch sử sự kiện.",
+            )
+
+    res = event_service.purge_events(
+        db=db,
+        mode=payload.mode,
+        older_than_days=payload.older_than_days,
+        include_starred=payload.include_starred,
+        dry_run=payload.dry_run,
+    )
+    if not payload.dry_run:
+        record_audit(
+            db,
+            action="events_purged",
+            username=admin.username,
+            role=admin.role,
+            target=f"mode={payload.mode}",
+            ip_address=get_client_ip(request),
+            detail=(
+                f"deleted_events={res['deleted_events']} deleted_files={res['deleted_files']} "
+                f"freed_mb={res['estimated_freed_mb']} include_starred={payload.include_starred}"
+            ),
+        )
+        db.commit()
+    return EventPurgeResponse(**res)
 
 
 @router.get("/export.csv")

@@ -13,15 +13,13 @@ export default function Switch({ checked, onChange, label, disabled = false }) {
         aria-checked={checked}
         disabled={disabled}
         onClick={() => onChange(!checked)}
-        className={`relative inline-flex h-6 w-10 shrink-0 items-center rounded-full transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-strong ${
-          checked ? 'bg-[var(--btn-primary-bg)]' : 'bg-strong dark:bg-white/20'
+        className={`relative inline-flex h-6 w-10 shrink-0 items-center rounded-full transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)] ${
+          checked ? 'bg-accent' : 'bg-strong dark:bg-white/20'
         }`}
       >
         <span
-          className={`inline-block h-4 w-4 rounded-full shadow transition-transform duration-200 ease-spring ${
-            checked
-              ? 'translate-x-5 bg-[var(--btn-primary-fg)]'
-              : 'translate-x-1 bg-white dark:bg-[#F4F4F6]'
+          className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200 ease-spring ${
+            checked ? 'translate-x-5' : 'translate-x-1'
           }`}
         />
       </button>

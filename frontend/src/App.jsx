@@ -7,7 +7,6 @@ import {
   Users,
   CalendarClock,
   MessageSquareText,
-  FlaskConical,
   Shield,
   Settings,
   Sun,
@@ -29,6 +28,8 @@ import {
   Briefcase,
   Siren,
   Bell,
+  Type,
+  Sliders,
 } from 'lucide-react';
 import { api, setUnauthorizedHandler, setSudoRequiredHandler } from './api/client';
 import { formatTimeVN, parseServerDate, remainingMinutesFromUtc } from './utils/datetime';
@@ -39,15 +40,19 @@ import {
   resolveTheme,
   subscribeSystemThemeChange,
 } from './utils/theme';
+import useUiProfile from './hooks/useUiProfile';
+import { getModeLabel, getUiProfileConfig } from './data/uiLabels';
 import LoginScreen from './components/LoginScreen';
 import CommandCenter from './components/CommandCenter';
 import SudoModal from './components/SudoModal';
 import CommandPalette from './components/CommandPalette';
 import SegmentedControl from './components/ui/SegmentedControl';
 import HoldSosButton from './components/ui/HoldSosButton';
+import DropdownMenu from './components/ui/DropdownMenu';
 import Modal from './components/ui/Modal';
 import ToastContainer from './components/ui/Toast';
 import Skeleton from './components/ui/Skeleton';
+import ErrorBoundary from './components/ui/ErrorBoundary';
 
 // Route-level Code Splitting for secondary & heavy views
 const AnalyticsView = lazy(() => import('./components/AnalyticsView'));
@@ -56,7 +61,6 @@ const CameraManager = lazy(() => import('./components/CameraManager'));
 const FaceManager = lazy(() => import('./components/FaceManager'));
 const ScheduleManager = lazy(() => import('./components/ScheduleManager'));
 const AssistantChat = lazy(() => import('./components/AssistantChat'));
-const TestSimulator = lazy(() => import('./components/TestSimulator'));
 const AdminSystemView = lazy(() => import('./components/AdminSystemView'));
 const RoiEditorModal = lazy(() => import('./components/RoiEditorModal'));
 const WallboardModal = lazy(() => import('./components/WallboardModal'));
@@ -65,21 +69,25 @@ const NotificationDrawer = lazy(() => import('./components/NotificationDrawer'))
 const PRIMARY_NAV = [
   { id: 'overview', label: 'Tổng quan', icon: LayoutDashboard },
   { id: 'timeline', label: 'Sự kiện', icon: History },
-  { id: 'cameras', label: 'Camera & ROI', icon: Camera },
+  { id: 'cameras', label: 'Camera', icon: Camera },
   { id: 'faces', label: 'Khuôn mặt', icon: Users },
   { id: 'schedules', label: 'Lịch trình', icon: CalendarClock },
   { id: 'analytics', label: 'Phân tích', icon: BarChart3 },
   { id: 'assistant', label: 'Quản gia AI', icon: MessageSquareText },
-  { id: 'simulator', label: 'Simulator', icon: FlaskConical },
 ];
 
 const SYSTEM_NAV = [{ id: 'system', label: 'Quản trị & Cài đặt', icon: Settings }];
 const NAV_ITEMS = [...PRIMARY_NAV, ...SYSTEM_NAV];
-const MOBILE_PRIMARY_NAV = [
+const MOBILE_ADMIN_NAV = [
   { ...PRIMARY_NAV[0], mobileLabel: 'Tổng quan' },
   { ...PRIMARY_NAV[1], mobileLabel: 'Sự kiện' },
-  { ...PRIMARY_NAV[6], mobileLabel: 'Trợ lý AI' },
   { ...PRIMARY_NAV[2], mobileLabel: 'Camera' },
+  { ...PRIMARY_NAV[6], mobileLabel: 'Hỏi đáp' },
+];
+const MOBILE_FAMILY_NAV = [
+  { ...PRIMARY_NAV[0], id: 'overview', mobileLabel: 'Trang chủ' },
+  { ...PRIMARY_NAV[1], id: 'timeline', mobileLabel: 'Nhật ký' },
+  { ...PRIMARY_NAV[6], id: 'assistant', mobileLabel: 'Hỏi đáp' },
 ];
 
 const MODE_OPTIONS = [
@@ -145,11 +153,34 @@ export default function App() {
   const [sudoUntil, setSudoUntil] = useState(null);
   const [panicBanner, setPanicBanner] = useState(null);
   const [simulatorCameraId, setSimulatorCameraId] = useState('');
+  const [adminSubTab, setAdminSubTab] = useState('system');
   const [lastConnectionEvent, setLastConnectionEvent] = useState(null);
   const [, setClockTick] = useState(0);
   const sudoResolverRef = useRef(null);
-  const accountMenuRef = useRef(null);
-  const modeMenuRef = useRef(null);
+  const accountTriggerRef = useRef(null);
+  const modeTriggerRef = useRef(null);
+
+  const {
+    uiProfile,
+    setUiProfile,
+    isFamilyMode,
+    fontScale,
+    toggleFontScale,
+  } = useUiProfile(authState.user?.role);
+
+  useEffect(() => {
+    if (isFamilyMode && !['overview', 'timeline', 'assistant'].includes(activeTab)) {
+      setActiveTab('overview');
+    }
+  }, [isFamilyMode, activeTab]);
+
+  // Ensure transient menus/modals never keep an invisible/dark backdrop stuck across tab or profile transitions
+  useEffect(() => {
+    setModeMenuOpen(false);
+    setAccountMenuOpen(false);
+    setMobileMenuOpen(false);
+    setPaletteOpen(false);
+  }, [activeTab, uiProfile]);
 
   const requestSudo = useCallback(
     () =>
@@ -185,39 +216,27 @@ export default function App() {
     return () => clearInterval(t);
   }, [sudoUntil, status?.pending_house_mode, status?.pending_mode_at, status?.panic_active_until]);
 
-  // Close dropdown popovers on outside click
-  useEffect(() => {
-    if (!accountMenuOpen && !modeMenuOpen) return undefined;
-    const onDown = (e) => {
-      if (accountMenuOpen && accountMenuRef.current && !accountMenuRef.current.contains(e.target)) {
-        setAccountMenuOpen(false);
-      }
-      if (modeMenuOpen && modeMenuRef.current && !modeMenuRef.current.contains(e.target)) {
-        setModeMenuOpen(false);
-      }
-    };
-    window.addEventListener('pointerdown', onDown);
-    return () => window.removeEventListener('pointerdown', onDown);
-  }, [accountMenuOpen, modeMenuOpen]);
-
-  const addToast = useCallback((type, message, opts = {}) => {
-    const id = Date.now() + Math.random();
-    const duration = opts.durationMs || 4500;
-    setToasts((prev) => [
-      ...prev.slice(-3),
-      {
-        id,
-        type,
-        message,
-        durationMs: duration,
-        actionLabel: opts.actionLabel || '',
-        onAction: opts.onAction || null,
-      },
-    ]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, duration);
-  }, []);
+  const addToast = useCallback(
+    (type, message, opts = {}) => {
+      const id = Date.now() + Math.random();
+      const duration = opts.durationMs || (isFamilyMode ? 6500 : 4500);
+      setToasts((prev) => [
+        ...prev.slice(-3),
+        {
+          id,
+          type,
+          message,
+          durationMs: duration,
+          actionLabel: opts.actionLabel || '',
+          onAction: opts.onAction || null,
+        },
+      ]);
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, duration);
+    },
+    [isFamilyMode]
+  );
 
   // Theme & preference persistence (Light / Dark / System)
   useEffect(() => {
@@ -306,7 +325,13 @@ export default function App() {
         setNotifDrawerOpen(true);
       }
       if (tabParam) {
-        const mappedTab = tabParam === 'events' ? 'timeline' : tabParam;
+        const mappedTab =
+          tabParam === 'events'
+            ? 'timeline'
+            : tabParam === 'simulator'
+              ? 'system'
+              : tabParam;
+        if (tabParam === 'simulator') setAdminSubTab('tools');
         if (NAV_ITEMS.some((n) => n.id === mappedTab)) {
           setActiveTab(mappedTab);
           if (mappedTab === 'timeline' && evParam) {
@@ -541,6 +566,17 @@ export default function App() {
   };
 
   const handleNavigate = (tabId, opts = {}) => {
+    if (tabId === 'simulator') {
+      setAdminSubTab('tools');
+      setActiveTab('system');
+      setMobileMenuOpen(false);
+      return;
+    }
+    if (tabId === 'system' && opts.subTab) {
+      setAdminSubTab(opts.subTab);
+    } else if (tabId === 'system') {
+      setAdminSubTab('system');
+    }
     if (opts.cameraId !== undefined) setTimelineCameraFilter(opts.cameraId);
     else if (tabId !== 'timeline') setTimelineCameraFilter('');
     if (opts.hour !== undefined) setTimelineHourFilter(opts.hour);
@@ -580,8 +616,37 @@ export default function App() {
   }
 
   const isAdmin = authState.user?.role === 'admin';
-  const secondaryActive = !MOBILE_PRIMARY_NAV.some((item) => item.id === activeTab);
+  const profileCfg = getUiProfileConfig(uiProfile);
+  const visiblePrimaryNav = PRIMARY_NAV.filter((n) => profileCfg.navIds.includes(n.id)).map((n) => ({
+    ...n,
+    label: profileCfg.navLabels[n.id] || n.label,
+  }));
+  const visibleSystemNav = isFamilyMode
+    ? []
+    : SYSTEM_NAV.map((n) => ({
+        ...n,
+        label: profileCfg.navLabels[n.id] || n.label,
+      }));
+  const visibleNavItems = [...visiblePrimaryNav, ...visibleSystemNav];
+  const mobileNavList = isFamilyMode ? MOBILE_FAMILY_NAV : MOBILE_ADMIN_NAV;
+  const secondaryActive = !isFamilyMode && !mobileNavList.some((item) => item.id === activeTab);
   const userInitial = (authState.user?.username || 'A').slice(0, 1).toUpperCase();
+
+  const handleToggleUiProfile = async () => {
+    setAccountMenuOpen(false);
+    if (!isFamilyMode) {
+      setUiProfile('family');
+      addToast('info', 'Đã chuyển sang Giao diện Gia đình (Đơn giản, dễ đọc).');
+      return;
+    }
+    if (!isAdmin) return;
+    if (!sudoUntil) {
+      const ok = await requestSudo();
+      if (!ok) return;
+    }
+    setUiProfile('admin');
+    addToast('success', 'Đã chuyển sang Giao diện Quản trị (Đầy đủ).');
+  };
 
   const renderSidebarItem = (item) => {
     const Icon = item.icon;
@@ -592,41 +657,69 @@ export default function App() {
         type="button"
         onClick={() => handleNavigate(item.id)}
         title={item.label}
-        className={`flex min-h-[38px] w-full items-center rounded-[10px] border py-2 text-[13px] transition-colors duration-150 ${
+        className={`pressable group relative flex min-h-[40px] w-full items-center rounded-[10px] border py-2 text-[13px] transition-colors duration-150 ${
           sidebarCollapsed ? 'justify-center px-0' : 'gap-2.5 px-3'
         } ${
           active
-            ? 'border-line bg-elevated font-semibold text-ink'
+            ? 'border-accent-border bg-accent-soft font-semibold text-accent-text'
             : 'border-transparent font-medium text-muted hover:bg-subtle hover:text-ink'
         }`}
       >
-        <Icon className="h-4 w-4 shrink-0" strokeWidth={active ? 2 : 1.75} />
-        {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+        {active && !sidebarCollapsed && (
+          <span
+            aria-hidden="true"
+            className="absolute inset-y-2 left-1 w-[3px] rounded-full bg-accent"
+          />
+        )}
+        <Icon
+          className={`h-4 w-4 shrink-0 ${active ? 'text-accent-text' : ''}`}
+          strokeWidth={active ? 2 : 1.75}
+        />
+        {!sidebarCollapsed ? (
+          <span className="truncate">{item.label}</span>
+        ) : (
+          <span
+            role="tooltip"
+            className="pointer-events-none fixed left-[74px] z-50 hidden whitespace-nowrap rounded-lg border border-line bg-surface px-2.5 py-1 text-xs font-medium text-ink shadow-elevated group-hover:block group-focus-visible:block"
+          >
+            {item.label}
+          </span>
+        )}
       </button>
     );
   };
 
   const currentModeObj =
     MODE_OPTIONS.find((m) => m.id === (status?.house_mode || 'home')) || MODE_OPTIONS[0];
+  const onlineCamCount = Math.max(
+    0,
+    (status?.active_cameras || 0) - (status?.offline_cameras || 0)
+  );
+  const totalCamCount = status?.active_cameras || 0;
+  const sudoRemainingLabel = (() => {
+    if (!sudoUntil) return '';
+    const s = Math.max(0, Math.round((sudoUntil - Date.now()) / 1000));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  })();
 
   return (
-    <div className="flex min-h-screen w-full overflow-x-clip bg-canvas text-ink">
-      {/* Desktop Collapsible Minimalist Sidebar */}
+    <div className="flex min-h-[100dvh] w-full overflow-x-clip bg-canvas text-ink md:h-[100dvh] md:overflow-hidden">
+      {/* Desktop Locked-Height Collapsible Sidebar (`Đăng xuất` always anchored at bottom of viewport) */}
       <aside
-        className={`hidden md:flex shrink-0 flex-col border-r border-line bg-surface transition-[width] duration-200 ease-out-expo ${
-          sidebarCollapsed ? 'w-[68px]' : 'w-[236px]'
+        className={`hidden md:flex md:h-full md:shrink-0 md:flex-col border-r border-line bg-surface transition-[width] duration-200 ease-out-expo ${
+          sidebarCollapsed ? 'w-[68px]' : 'w-[240px]'
         }`}
       >
         <div
-          className={`flex border-b border-line ${
+          className={`flex shrink-0 border-b border-line ${
             sidebarCollapsed
-              ? 'flex-col items-center justify-center gap-1.5 py-2.5'
-              : 'h-[60px] items-center justify-between px-3.5'
+              ? 'flex-col items-center justify-center gap-2 py-2.5'
+              : 'h-[58px] items-center justify-between px-4'
           }`}
         >
           <div className="flex items-center gap-2.5 overflow-hidden">
-            <div className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[8px] bg-[var(--logo-bg)] text-[var(--logo-fg)]">
-              <Shield className="h-4 w-4" strokeWidth={1.8} />
+            <div className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[8px] bg-accent text-accent-fg shadow-[var(--shadow-sm)]">
+              <Shield className="h-4 w-4" strokeWidth={1.9} />
             </div>
             {!sidebarCollapsed && (
               <span className="truncate text-[15px] font-bold tracking-tight text-ink">
@@ -639,7 +732,7 @@ export default function App() {
             onClick={() => setSidebarCollapsed((v) => !v)}
             aria-label={sidebarCollapsed ? 'Mở rộng thanh bên' : 'Thu gọn thanh bên'}
             title={sidebarCollapsed ? 'Mở rộng thanh bên' : 'Thu gọn thanh bên'}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] text-muted hover:bg-hoverbg hover:text-ink"
+            className="pressable flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] text-muted hover:bg-hoverbg hover:text-ink"
           >
             {sidebarCollapsed ? (
               <PanelLeftOpen className="h-4 w-4" />
@@ -649,32 +742,34 @@ export default function App() {
           </button>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-2.5 py-4 space-y-5">
+        <nav className="flex-1 min-h-0 overflow-y-auto px-3 py-4 space-y-6">
           <div className="space-y-1">
             {!sidebarCollapsed && (
               <div className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-[0.06em] text-caption">
-                Menu chính
+                {isFamilyMode ? 'Gia đình' : 'Giám sát'}
               </div>
             )}
-            {PRIMARY_NAV.map(renderSidebarItem)}
+            {visiblePrimaryNav.map(renderSidebarItem)}
           </div>
 
-          <div className="space-y-1">
-            {!sidebarCollapsed && (
-              <div className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-[0.06em] text-caption">
-                Hệ thống
-              </div>
-            )}
-            {SYSTEM_NAV.map(renderSidebarItem)}
-          </div>
+          {visibleSystemNav.length > 0 && (
+            <div className="space-y-1">
+              {!sidebarCollapsed && (
+                <div className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-[0.06em] text-caption">
+                  Hệ thống
+                </div>
+              )}
+              {visibleSystemNav.map(renderSidebarItem)}
+            </div>
+          )}
         </nav>
 
-        <div className="border-t border-line p-2.5">
+        <div className="shrink-0 border-t border-[var(--border-hairline)] p-3">
           <button
             type="button"
             onClick={handleLogout}
             title="Đăng xuất"
-            className={`flex min-h-[38px] w-full items-center rounded-[10px] py-2 text-[13px] font-medium text-muted hover:bg-subtle hover:text-ink ${
+            className={`pressable flex min-h-[40px] w-full items-center rounded-[10px] py-2 text-[13px] font-medium text-muted hover:bg-subtle hover:text-ink ${
               sidebarCollapsed ? 'justify-center px-0' : 'gap-2.5 px-3'
             }`}
           >
@@ -684,269 +779,280 @@ export default function App() {
         </div>
       </aside>
 
-      {/* Main Content Column */}
-      <div className="flex min-w-0 flex-1 flex-col pb-[calc(5.75rem+env(safe-area-inset-bottom))] md:pb-8">
-        {/* Sticky Minimalist Topbar (safe-area aware) */}
-        <header className="glass-chrome pt-safe sticky top-0 z-20 flex min-h-[58px] items-center justify-between gap-1.5 border-b border-line px-3 sm:min-h-[60px] sm:gap-2 sm:px-5 lg:px-7">
+      {/* Main Content Column (sticky/fixed topbar + independent scrollable <main>) */}
+      <div className="flex min-w-0 flex-1 flex-col md:min-h-0 pb-[calc(5.75rem+env(safe-area-inset-bottom))] md:pb-0">
+        {/* Sticky/Static Glass Topbar */}
+        <header className="glass-chrome pt-safe sticky top-0 md:static shrink-0 z-30 flex min-h-[58px] items-center justify-between gap-2 border-b border-line px-3 sm:px-5 lg:px-7">
+          {/* Left: Mobile Brand / Family Label or Desktop Command Search */}
           <div className="flex min-w-0 flex-1 items-center gap-2">
-            {/* Mobile Brand Mark + compact live indicator dot */}
-            <div className="relative flex h-[32px] w-[32px] shrink-0 items-center justify-center rounded-[8px] bg-[var(--logo-bg)] text-[var(--logo-fg)] md:hidden">
-              <Shield className="h-4 w-4" strokeWidth={1.8} />
+            <div className="relative flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[9px] bg-accent text-accent-fg shadow-[var(--shadow-sm)] md:hidden">
+              <Shield className="h-4 w-4" strokeWidth={1.9} />
               <span
                 aria-hidden="true"
                 title={sseConnected ? 'Real-time SSE đang kết nối' : 'Đang kết nối lại SSE...'}
                 className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-surface ${
-                  sseConnected ? 'bg-[#34D399]' : 'bg-[#FACC15]'
+                  sseConnected ? 'bg-[var(--status-safe)]' : 'bg-[var(--status-warn)]'
                 }`}
               />
             </div>
 
-            {/* Rounded Search Trigger -> CommandPalette (Ctrl+K) */}
-            <button
-              type="button"
-              onClick={() => setPaletteOpen(true)}
-              aria-label="Tìm kiếm nhanh (Ctrl+K)"
-              className="hidden sm:flex min-h-[36px] min-w-0 flex-1 max-w-[200px] xl:max-w-[250px] 2xl:max-w-[300px] items-center justify-between gap-2 rounded-[10px] border border-line bg-subtle px-3 text-xs text-muted hover:border-strong hover:text-ink"
-            >
-              <span className="flex min-w-0 items-center gap-2 truncate">
-                <Search className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">Tìm sự kiện, camera...</span>
-              </span>
-              <kbd className="hidden md:inline shrink-0 rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] font-medium text-caption">
-                Ctrl+K
-              </kbd>
-            </button>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-1 sm:gap-2">
-            {/* Mode Popover Selector on < 2xl (<1536px): never clips labels */}
-            <div ref={modeMenuRef} className="relative 2xl:hidden">
+            {isFamilyMode ? (
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="truncate text-sm font-semibold text-ink md:hidden">
+                  HomeGuard
+                </span>
+                <span className="hidden md:inline-flex items-center gap-1.5 rounded-full border border-accent-border bg-accent-soft px-2.5 py-1 text-xs font-medium text-accent-text">
+                  <Home className="h-3.5 w-3.5" />
+                  <span>Chế độ Gia đình</span>
+                </span>
+                <span className="hidden sm:inline-flex items-center gap-1.5 text-xs text-muted">
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      sseConnected ? 'anim-live-pulse bg-[var(--status-safe)]' : 'bg-[var(--status-warn)]'
+                    }`}
+                  />
+                  <span>{getModeLabel(status?.house_mode || 'home', 'family')}</span>
+                </span>
+              </div>
+            ) : (
               <button
                 type="button"
-                disabled={updatingMode}
-                onClick={() => setModeMenuOpen((o) => !o)}
-                aria-expanded={modeMenuOpen}
-                className="inline-flex min-h-[40px] sm:min-h-[34px] shrink-0 items-center gap-1.5 sm:gap-2 whitespace-nowrap rounded-[10px] border border-line bg-surface px-2.5 py-1.5 text-xs font-semibold text-ink hover:border-strong disabled:opacity-50"
+                onClick={() => setPaletteOpen(true)}
+                aria-label="Tìm kiếm nhanh (Ctrl+K)"
+                className="pressable hidden sm:flex min-h-[36px] min-w-0 flex-1 max-w-[260px] lg:max-w-[300px] items-center justify-between gap-2 rounded-[10px] border border-line bg-subtle px-3 text-xs text-muted transition-colors hover:border-accent-border hover:text-ink"
               >
-                <span
-                  className="h-2 w-2 shrink-0 rounded-full"
-                  style={{ backgroundColor: currentModeObj.dotColor }}
-                />
-                <span>{currentModeObj.label}</span>
-                <ChevronDown className="h-3.5 w-3.5 text-muted" />
+                <span className="flex min-w-0 items-center gap-2 truncate">
+                  <Search className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                  <span className="truncate">Tìm kiếm…</span>
+                </span>
+                <kbd className="hidden md:inline shrink-0 rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] font-medium text-caption">
+                  Ctrl+K
+                </kbd>
               </button>
+            )}
+          </div>
 
-              {modeMenuOpen && (
-                <div className="animate-fade-slide-up fixed inset-x-3 top-[calc(env(safe-area-inset-top)+3.85rem)] sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-1.5 sm:w-64 rounded-2xl border border-line bg-surface p-1.5 shadow-elevated z-30 space-y-1">
-                  <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.06em] text-caption">
-                    Chế độ giám sát
-                  </div>
-                  {MODE_OPTIONS.map((opt) => {
-                    const active = (status?.house_mode || 'home') === opt.id;
-                    const supportsDelay = opt.id === 'away' || opt.id === 'night' || opt.id === 'vacation';
-                    return (
-                      <div
-                        key={opt.id}
-                        className={`rounded-xl border transition-colors ${
-                          active
-                            ? 'border-line bg-elevated'
-                            : 'border-transparent hover:bg-subtle'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setModeMenuOpen(false);
-                            if (!active) handleModeChange(opt.id);
-                          }}
-                          className="flex min-h-[44px] sm:min-h-[38px] w-full items-center justify-between gap-2 px-2.5 py-2 text-left"
-                        >
-                          <div className="flex min-w-0 items-center gap-2">
-                            <span
-                              className="h-2 w-2 shrink-0 rounded-full"
-                              style={{ backgroundColor: opt.dotColor }}
-                            />
-                            <div className="min-w-0">
-                              <div className="text-xs font-semibold text-ink">{opt.label}</div>
-                              <div className="text-[10px] text-muted">{opt.desc}</div>
-                            </div>
-                          </div>
-                          {active && (
-                            <span className="shrink-0 text-[10px] font-semibold text-ink">
-                              Đang bật
-                            </span>
-                          )}
-                        </button>
-                        {supportsDelay && !active && (
-                          <div className="flex items-center gap-1.5 px-2.5 pb-2 text-[10px] text-muted">
-                            <span>Trễ rời nhà:</span>
-                            {[30, 60].map((sec) => (
-                              <button
-                                key={sec}
-                                type="button"
-                                onClick={() => {
-                                  setModeMenuOpen(false);
-                                  handleModeChange(opt.id, { delaySeconds: sec });
-                                }}
-                                className="min-h-[28px] sm:min-h-0 rounded border border-line bg-surface px-2 py-0.5 font-medium text-ink hover:border-strong"
-                              >
-                                {sec}s
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Full Horizontal 5-Mode Strip only on >= 2xl (>=1536px) with zero truncation */}
-            <div
-              role="tablist"
-              aria-label="Chế độ giám sát"
-              className="hidden 2xl:inline-flex shrink-0 items-center gap-0.5 rounded-[10px] border border-line bg-subtle p-0.5"
-            >
-              {MODE_OPTIONS.map((opt) => {
-                const Icon = opt.icon;
-                const active = (status?.house_mode || 'home') === opt.id;
-                return (
+          {/* Right Clusters */}
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            {isFamilyMode ? (
+              <button
+                type="button"
+                onClick={toggleFontScale}
+                className={`pressable inline-flex min-h-[42px] sm:min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-[10px] border px-2.5 sm:px-3 text-xs font-semibold transition-colors ${
+                  fontScale === 'large'
+                    ? 'border-accent-border bg-accent-soft text-accent-text'
+                    : 'border-line bg-surface text-ink shadow-[var(--shadow-sm)] hover:border-accent-border'
+                }`}
+                title="Đổi cỡ chữ dễ đọc"
+              >
+                <Type className="h-3.5 w-3.5 shrink-0" />
+                <span>Chữ: {fontScale === 'large' ? 'To' : 'Vừa'}</span>
+              </button>
+            ) : (
+              <>
+                {/* Cluster 2: Unified Mode Switcher Popover */}
+                <div className="relative">
                   <button
-                    key={opt.id}
+                    ref={modeTriggerRef}
                     type="button"
-                    role="tab"
-                    aria-selected={active}
-                    disabled={updatingMode || active}
-                    onClick={() => handleModeChange(opt.id)}
-                    className={`inline-flex min-h-[30px] shrink-0 whitespace-nowrap items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-xs transition-colors ${
-                      active
-                        ? 'border border-line bg-surface font-semibold text-ink shadow-sm'
-                        : 'font-medium text-muted hover:text-ink'
-                    }`}
+                    disabled={updatingMode}
+                    onClick={() => setModeMenuOpen((o) => !o)}
+                    aria-expanded={modeMenuOpen}
+                    aria-haspopup="menu"
+                    className="pressable inline-flex min-h-[40px] sm:min-h-[36px] shrink-0 items-center gap-1.5 sm:gap-2 whitespace-nowrap rounded-[10px] border border-line bg-surface px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-ink shadow-[var(--shadow-sm)] hover:border-accent-border disabled:opacity-50"
                   >
                     <span
-                      className="h-1.5 w-1.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: opt.dotColor }}
+                      className="h-2 w-2 shrink-0 rounded-full"
+                      style={{ backgroundColor: currentModeObj.dotColor }}
                     />
-                    <Icon className="h-3.5 w-3.5 shrink-0" />
-                    <span>{opt.label}</span>
+                    <span>{currentModeObj.label}</span>
+                    <ChevronDown className="h-3.5 w-3.5 text-muted" />
                   </button>
-                );
-              })}
-            </div>
 
-            <HoldSosButton compact onTrigger={() => handleTriggerPanic('Topbar SOS')} className="shrink-0" />
+                  <DropdownMenu
+                    open={modeMenuOpen}
+                    onClose={() => setModeMenuOpen(false)}
+                    triggerRef={modeTriggerRef}
+                    widthClass="sm:w-72"
+                    ariaLabel="Chọn chế độ giám sát"
+                  >
+                    <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.06em] text-caption">
+                      Chế độ giám sát
+                    </div>
+                    <div className="space-y-1">
+                      {MODE_OPTIONS.map((opt) => {
+                        const ModeIcon = opt.icon;
+                        const active = (status?.house_mode || 'home') === opt.id;
+                        const supportsDelay =
+                          opt.id === 'away' || opt.id === 'night' || opt.id === 'vacation';
+                        return (
+                          <div
+                            key={opt.id}
+                            className={`rounded-xl border transition-colors ${
+                              active
+                                ? 'border-accent-border bg-accent-soft'
+                                : 'border-transparent hover:bg-subtle'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setModeMenuOpen(false);
+                                if (!active) handleModeChange(opt.id);
+                              }}
+                              className="flex min-h-[44px] sm:min-h-[40px] w-full items-center justify-between gap-2 px-2.5 py-2 text-left"
+                            >
+                              <div className="flex min-w-0 items-center gap-2.5">
+                                <span
+                                  className="h-2 w-2 shrink-0 rounded-full"
+                                  style={{ backgroundColor: opt.dotColor }}
+                                />
+                                <ModeIcon
+                                  className={`h-3.5 w-3.5 shrink-0 ${
+                                    active ? 'text-accent-text' : 'text-muted'
+                                  }`}
+                                />
+                                <div className="min-w-0">
+                                  <div
+                                    className={`text-xs font-semibold ${
+                                      active ? 'text-accent-text' : 'text-ink'
+                                    }`}
+                                  >
+                                    {opt.label}
+                                  </div>
+                                  <div className="truncate text-[10px] text-muted">{opt.desc}</div>
+                                </div>
+                              </div>
+                              {active && (
+                                <span className="shrink-0 rounded-full bg-surface px-2 py-0.5 text-[10px] font-semibold text-accent-text">
+                                  Đang bật
+                                </span>
+                              )}
+                            </button>
+                            {supportsDelay && !active && (
+                              <div className="flex items-center gap-1.5 px-2.5 pb-2 text-[10px] text-muted">
+                                <span>Trễ rời nhà:</span>
+                                {[30, 60].map((sec) => (
+                                  <button
+                                    key={sec}
+                                    type="button"
+                                    onClick={() => {
+                                      setModeMenuOpen(false);
+                                      handleModeChange(opt.id, { delaySeconds: sec });
+                                    }}
+                                    className="min-h-[28px] sm:min-h-0 rounded-md border border-line bg-surface px-2 py-0.5 font-medium text-ink hover:border-accent-border hover:text-accent-text"
+                                  >
+                                    {sec}s
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </DropdownMenu>
+                </div>
 
-            {/* Notification Center Bell */}
+                {/* Cluster 3: Unified LIVE + Camera Online Status Pill */}
+                <button
+                  type="button"
+                  onClick={() => handleNavigate('cameras')}
+                  className="pressable hidden sm:inline-flex min-h-[36px] shrink-0 items-center gap-2 rounded-[10px] border border-line bg-surface px-2.5 text-[11px] font-semibold tabular-nums text-ink shadow-[var(--shadow-sm)] hover:border-accent-border"
+                  title={
+                    sseConnected
+                      ? `SSE Live • ${onlineCamCount}/${totalCamCount} camera hoạt động`
+                      : 'Đang kết nối lại SSE...'
+                  }
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <span
+                      className={`h-2 w-2 shrink-0 rounded-full ${
+                        sseConnected
+                          ? 'anim-live-pulse bg-[var(--status-safe)]'
+                          : 'bg-[var(--status-warn)]'
+                      }`}
+                    />
+                    <span>{sseConnected ? 'LIVE' : 'OFF'}</span>
+                  </span>
+                  <span className="h-3 w-px bg-line" aria-hidden="true" />
+                  <span className="inline-flex items-center gap-1 text-secondary">
+                    <Video className="h-3.5 w-3.5 text-muted" strokeWidth={1.75} />
+                    <span>
+                      {onlineCamCount}/{totalCamCount}
+                    </span>
+                  </span>
+                </button>
+
+                {/* Cluster 4: Compact Hold SOS */}
+                <HoldSosButton
+                  compact
+                  onTrigger={() => handleTriggerPanic('Topbar SOS')}
+                  className="shrink-0"
+                />
+              </>
+            )}
+
+            {/* Cluster 5: Notification Center Bell */}
             <button
               type="button"
               onClick={() => setNotifDrawerOpen(true)}
               aria-label="Mở Trung tâm Thông báo"
               title="Trung tâm Thông báo"
-              className="relative flex h-10 w-10 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-[10px] border border-line bg-surface text-ink transition-colors hover:border-strong hover:bg-subtle"
+              className="pressable relative flex h-10 w-10 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-[10px] border border-line bg-surface text-ink shadow-[var(--shadow-sm)] hover:border-accent-border hover:bg-subtle"
             >
               <Bell className="h-4 w-4" strokeWidth={1.75} />
               {unreadNotifs > 0 && (
-                <span className="absolute -right-1 -top-1 flex min-w-[18px] items-center justify-center rounded-full bg-[#D94E2D] px-1 py-[1px] text-[10px] font-bold leading-tight text-white tabular-nums">
+                <span
+                  key={unreadNotifs}
+                  className="anim-badge-pop absolute -right-1 -top-1 flex min-w-[18px] items-center justify-center rounded-full bg-[var(--status-danger)] px-1 py-[1px] text-[10px] font-bold leading-tight text-white tabular-nums"
+                >
                   {unreadNotifs > 99 ? '99+' : unreadNotifs}
                 </span>
               )}
             </button>
 
-            {/* Minimal LIVE SSE indicator (desktop/tablet explicit pill; mobile uses brand dot) */}
-            <span
-              className="hidden sm:inline-flex min-h-[32px] shrink-0 items-center gap-1.5 rounded-[10px] border border-line bg-surface px-2.5 text-[11px] font-semibold tracking-wide text-ink"
-              title={sseConnected ? 'Real-time SSE đang kết nối' : 'Đang kết nối lại SSE...'}
-            >
-              <span
-                className={`h-2 w-2 shrink-0 rounded-full ${
-                  sseConnected ? 'bg-[#34D399]' : 'bg-strong'
-                }`}
-              />
-              <span>{sseConnected ? 'LIVE' : 'OFF'}</span>
-            </span>
-
-            {/* Camera Online Compact Link */}
-            <button
-              type="button"
-              onClick={() => handleNavigate('cameras')}
-              className="hidden xl:inline-flex min-h-[32px] shrink-0 items-center gap-1.5 rounded-[10px] border border-line bg-surface px-2.5 text-[11px] font-semibold tabular-nums text-ink hover:border-strong"
-              title="Camera online / đang bật"
-            >
-              <Video className="h-3.5 w-3.5 text-muted" strokeWidth={1.75} />
-              <span>
-                {Math.max(0, (status?.active_cameras || 0) - (status?.offline_cameras || 0))}/
-                {status?.active_cameras || 0}
-              </span>
-            </button>
-
-            {/* Sudo Status Pill (Admin only) */}
-            {isAdmin && (
+            {!isFamilyMode && (
               <button
                 type="button"
-                onClick={() => (sudoUntil ? null : requestSudo())}
-                className={`hidden sm:inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-[10px] border px-2.5 text-[11px] font-semibold tabular-nums ${
-                  sudoUntil
-                    ? 'border-[#FACC15]/70 bg-[#FEFCE8] text-[#854D0E] dark:bg-[#FACC15]/15 dark:text-[#FDE047]'
-                    : 'border-line bg-surface text-muted hover:border-strong hover:text-ink'
-                }`}
-                title={sudoUntil ? 'Sudo Mode đang mở' : 'Mở Sudo Mode (5 phút)'}
+                onClick={toggleQuickTheme}
+                aria-label="Đổi giao diện Sáng / Tối"
+                className="pressable hidden xl:flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-line bg-surface text-muted shadow-[var(--shadow-sm)] hover:border-accent-border hover:bg-subtle hover:text-ink"
+                title={
+                  themePref === 'system'
+                    ? `Đang theo hệ thống (${darkMode ? 'Tối' : 'Sáng'}) — Bấm để đổi`
+                    : darkMode
+                      ? 'Chuyển sang Light Mode'
+                      : 'Chuyển sang Dark Mode'
+                }
               >
-                {sudoUntil ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
-                {sudoUntil && (
-                  <span>
-                    {(() => {
-                      const s = Math.max(0, Math.round((sudoUntil - Date.now()) / 1000));
-                      return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-                    })()}
-                  </span>
+                {darkMode ? (
+                  <Sun className="h-4 w-4" strokeWidth={1.75} />
+                ) : (
+                  <Moon className="h-4 w-4" strokeWidth={1.75} />
                 )}
               </button>
             )}
 
-            {/* Wallboard */}
-            <button
-              type="button"
-              onClick={() => setWallboardOpen(true)}
-              aria-label="Màn hình giám sát (Wallboard)"
-              className="hidden sm:flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-line bg-surface text-muted hover:border-strong hover:text-ink"
-              title="Màn hình giám sát (Wallboard)"
-            >
-              <Maximize2 className="h-4 w-4" strokeWidth={1.75} />
-            </button>
-
-            {/* Light / Dark Mode Quick Toggle */}
-            <button
-              type="button"
-              onClick={toggleQuickTheme}
-              aria-label="Đổi giao diện Sáng / Tối"
-              className="flex h-10 w-10 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-[10px] border border-line bg-surface text-muted transition-colors hover:border-strong hover:bg-subtle hover:text-ink"
-              title={
-                themePref === 'system'
-                  ? `Đang theo hệ thống (${darkMode ? 'Tối' : 'Sáng'}) — Bấm để đổi`
-                  : darkMode
-                    ? 'Chuyển sang Light Mode'
-                    : 'Chuyển sang Dark Mode'
-              }
-            >
-              {darkMode ? (
-                <Sun className="h-4 w-4 transition-transform duration-200 ease-out-expo" strokeWidth={1.75} />
-              ) : (
-                <Moon className="h-4 w-4 transition-transform duration-200 ease-out-expo" strokeWidth={1.75} />
-              )}
-            </button>
-
-            {/* User Profile Pill */}
-            <div ref={accountMenuRef} className="relative shrink-0">
+            {/* Cluster 6: Account Menu Popover */}
+            <div className="relative shrink-0">
               <button
+                ref={accountTriggerRef}
                 type="button"
                 onClick={() => setAccountMenuOpen((o) => !o)}
-                aria-label="Tài khoản & Giao diện"
-                className="flex min-h-[40px] sm:min-h-[36px] items-center gap-2 rounded-[10px] border border-line bg-surface px-2 py-1 text-left hover:border-strong"
+                aria-label="Tài khoản & Tiện ích"
+                aria-expanded={accountMenuOpen}
+                aria-haspopup="menu"
+                className="pressable flex min-h-[40px] sm:min-h-[36px] items-center gap-2 rounded-[10px] border border-line bg-surface px-2 py-1 text-left shadow-[var(--shadow-sm)] hover:border-accent-border"
               >
-                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--btn-primary-bg)] text-[11px] font-semibold text-[var(--btn-primary-fg)]">
+                <span className="relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent text-[11px] font-semibold text-accent-fg">
                   {userInitial}
+                  {!isFamilyMode && isAdmin && sudoUntil && (
+                    <span
+                      title="Sudo Mode đang mở"
+                      className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-surface bg-[var(--status-warn)]"
+                    />
+                  )}
                 </span>
                 <span className="hidden lg:block max-w-[96px] truncate text-xs font-medium text-ink">
                   {authState.user?.username}
@@ -954,60 +1060,137 @@ export default function App() {
                 <ChevronDown className="hidden sm:block h-3.5 w-3.5 text-muted" />
               </button>
 
-              {accountMenuOpen && (
-                <div className="animate-fade-slide-up absolute right-0 mt-1.5 w-60 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-line bg-surface p-2 shadow-elevated z-30 space-y-2">
-                  <div className="border-b border-line px-2 py-1.5">
-                    <div className="truncate text-xs font-semibold text-ink">
-                      {authState.user?.username}
-                    </div>
-                    <div className="text-[11px] text-muted uppercase">{authState.user?.role}</div>
+              <DropdownMenu
+                open={accountMenuOpen}
+                onClose={() => setAccountMenuOpen(false)}
+                triggerRef={accountTriggerRef}
+                widthClass="sm:w-64"
+                ariaLabel="Menu tài khoản"
+              >
+                <div className="border-b border-line px-2 py-1.5">
+                  <div className="truncate text-xs font-semibold text-ink">
+                    {authState.user?.username}
                   </div>
-                  <div className="px-1">
-                    <div className="mb-1 text-[10px] font-semibold uppercase tracking-[0.06em] text-caption">
-                      Giao diện
-                    </div>
-                    <SegmentedControl
-                      options={THEME_OPTIONS}
-                      value={themePref}
-                      onChange={setThemePref}
-                    />
+                  <div className="text-[11px] text-muted uppercase">{authState.user?.role}</div>
+                </div>
+
+                <div className="px-1 py-1.5">
+                  <div className="mb-1.5 px-1 text-[10px] font-semibold uppercase tracking-[0.06em] text-caption">
+                    Giao diện
                   </div>
-                  <div className="border-t border-line pt-1">
+                  <SegmentedControl
+                    options={THEME_OPTIONS}
+                    value={themePref}
+                    onChange={setThemePref}
+                    accent
+                  />
+                </div>
+
+                <div className="space-y-0.5 border-t border-line pt-1.5">
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={handleToggleUiProfile}
+                      className="flex min-h-[38px] w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs font-medium text-accent-text hover:bg-accent-soft"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Sliders className="h-3.5 w-3.5" />
+                        <span>
+                          {isFamilyMode ? 'Về Giao diện Quản trị' : 'Chế độ Gia đình (Đơn giản)'}
+                        </span>
+                      </span>
+                    </button>
+                  )}
+
+                  {!isFamilyMode && (
+                    <button
+                      type="button"
+                      onClick={toggleFontScale}
+                      className="flex min-h-[38px] w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs text-ink hover:bg-subtle"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Type className="h-3.5 w-3.5 text-muted" />
+                        <span>Cỡ chữ: {fontScale === 'large' ? 'To' : 'Vừa'}</span>
+                      </span>
+                    </button>
+                  )}
+
+                  {!isFamilyMode && isAdmin && (
                     <button
                       type="button"
                       onClick={() => {
                         setAccountMenuOpen(false);
-                        handleNavigate('system');
+                        if (!sudoUntil) requestSudo();
                       }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-ink hover:bg-subtle"
+                      className="flex min-h-[38px] w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs text-ink hover:bg-subtle"
                     >
-                      <Settings className="h-3.5 w-3.5 text-muted" />
-                      <span>Quản trị & Cài đặt</span>
+                      <span className="flex items-center gap-2">
+                        {sudoUntil ? (
+                          <Unlock className="h-3.5 w-3.5 text-[var(--status-warn)]" />
+                        ) : (
+                          <Lock className="h-3.5 w-3.5 text-muted" />
+                        )}
+                        <span>{sudoUntil ? 'Sudo Mode đang mở' : 'Mở khóa Sudo (5p)'}</span>
+                      </span>
+                      {sudoUntil && (
+                        <span className="rounded bg-[var(--status-warn-soft)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--status-warn)]">
+                          {sudoRemainingLabel}
+                        </span>
+                      )}
                     </button>
-                    <button
-                      type="button"
-                      onClick={handleLogout}
-                      className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-[#991B1B] dark:text-[#FCA5A5] hover:bg-subtle"
-                    >
-                      <LogOut className="h-3.5 w-3.5" />
-                      <span>Đăng xuất</span>
-                    </button>
-                  </div>
+                  )}
+
+                  {!isFamilyMode && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAccountMenuOpen(false);
+                          setWallboardOpen(true);
+                        }}
+                        className="flex min-h-[38px] w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-ink hover:bg-subtle"
+                      >
+                        <Maximize2 className="h-3.5 w-3.5 text-muted" />
+                        <span>Màn hình Wallboard TV</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAccountMenuOpen(false);
+                          handleNavigate('system');
+                        }}
+                        className="flex min-h-[38px] w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-ink hover:bg-subtle"
+                      >
+                        <Settings className="h-3.5 w-3.5 text-muted" />
+                        <span>Quản trị & Cài đặt</span>
+                      </button>
+                    </>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    className="flex min-h-[38px] w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs font-medium text-[var(--status-danger)] hover:bg-[var(--status-danger-soft)]"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    <span>Đăng xuất</span>
+                  </button>
                 </div>
-              )}
+              </DropdownMenu>
             </div>
           </div>
         </header>
 
         {/* SSE reconnect banner */}
         {sseBannerVisible && (
-          <div className="no-print animate-fade-slide-up flex items-center justify-center gap-2 border-b border-[#FACC15]/50 bg-[#FEFCE8] px-4 py-1.5 text-xs text-[#854D0E] dark:bg-[#FACC15]/10 dark:text-[#FDE047]">
+          <div className="no-print anim-slide-up flex items-center justify-center gap-2 border-b border-[var(--status-warn-border)] bg-[var(--status-warn-soft)] px-4 py-1.5 text-xs text-[var(--status-warn)]">
             <WifiOff className="h-3.5 w-3.5 shrink-0" />
             <span>Mất kết nối luồng real-time SSE — hệ thống đang tự động kết nối lại...</span>
           </div>
         )}
 
-        {/* Exit Delay & Auto-Revert live strips */}
+        {/* Exit Delay, Auto-Revert & Active Panic SOS strips */}
         {(() => {
           const pendDt = parseServerDate(status?.pending_mode_at);
           const pendSecs =
@@ -1020,9 +1203,9 @@ export default function App() {
           return (
             <>
               {panicActive && (
-                <div className="no-print animate-fade-slide-up flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 border-b border-[#D94E2D] bg-[#FEF2F2] px-3.5 sm:px-4 py-2.5 text-xs text-[#991B1B] dark:bg-[#D94E2D]/20 dark:text-[#FCA5A5]">
-                  <div className="flex items-start sm:items-center gap-2 font-semibold min-w-0">
-                    <Siren className="mt-0.5 sm:mt-0 h-4 w-4 shrink-0 text-[#D94E2D]" />
+                <div className="no-print anim-slide-up flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] px-3.5 sm:px-5 py-2.5 text-xs text-[var(--status-danger)]">
+                  <div className="flex min-w-0 items-start sm:items-center gap-2 font-semibold">
+                    <Siren className="mt-0.5 sm:mt-0 h-4 w-4 shrink-0" />
                     <span className="break-words">
                       KHẨN CẤP SOS ĐANG BẬT
                       {panicBanner?.triggered_by ? ` (${panicBanner.triggered_by})` : ''}
@@ -1035,13 +1218,13 @@ export default function App() {
                         key={i}
                         src={u}
                         alt="SOS"
-                        className="h-7 w-11 rounded border border-[#D94E2D]/50 object-cover"
+                        className="h-7 w-11 rounded border border-[var(--status-danger-border)] object-cover"
                       />
                     ))}
                     <button
                       type="button"
                       onClick={handleClearPanic}
-                      className="min-h-[40px] sm:min-h-0 flex-1 sm:flex-none shrink-0 rounded-lg border border-[#D94E2D] bg-[#D94E2D] px-3 py-1.5 text-xs sm:text-[11px] font-semibold text-white hover:opacity-90"
+                      className="pressable min-h-[40px] sm:min-h-[32px] shrink-0 rounded-lg bg-[#DC2626] px-3 py-1.5 text-xs sm:text-[11px] font-semibold text-white hover:bg-[#B91C1C]"
                     >
                       Tắt SOS (Đã an toàn)
                     </button>
@@ -1050,7 +1233,7 @@ export default function App() {
               )}
 
               {status?.pending_house_mode && pendSecs > 0 && (
-                <div className="no-print animate-fade-slide-up flex flex-wrap items-center justify-center gap-3 border-b border-[#FACC15]/50 bg-[#FEFCE8] px-3.5 sm:px-4 py-2 text-xs text-[#854D0E] dark:bg-[#FACC15]/10 dark:text-[#FDE047]">
+                <div className="no-print anim-slide-up flex flex-wrap items-center justify-center gap-3 border-b border-[var(--status-warn-border)] bg-[var(--status-warn-soft)] px-3.5 sm:px-4 py-2 text-xs text-[var(--status-warn)]">
                   <svg className="h-5 w-5 -rotate-90 shrink-0" viewBox="0 0 24 24">
                     <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" strokeOpacity="0.25" strokeWidth="2.5" />
                     <circle
@@ -1071,7 +1254,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleCancelPending}
-                    className="min-h-[36px] sm:min-h-0 rounded-lg border border-current px-3 py-1 text-xs sm:text-[11px] font-semibold hover:opacity-80"
+                    className="pressable min-h-[36px] sm:min-h-0 rounded-lg border border-current px-3 py-1 text-xs sm:text-[11px] font-semibold hover:opacity-80"
                   >
                     Hủy
                   </button>
@@ -1079,7 +1262,7 @@ export default function App() {
               )}
 
               {revMins > 0 && status?.revert_to_mode && (
-                <div className="no-print flex items-center justify-center gap-2 border-b border-line bg-subtle px-3.5 sm:px-4 py-1 text-[11px] text-muted tabular-nums text-center">
+                <div className="no-print flex flex-wrap items-center justify-center gap-2 border-b border-line bg-subtle px-3.5 sm:px-4 py-1 text-[11px] text-muted tabular-nums text-center">
                   <span>
                     Chế độ tạm thời: tự hoàn nguyên về{' '}
                     <strong className="text-ink">{status.revert_to_mode.toUpperCase()}</strong> lúc{' '}
@@ -1091,15 +1274,20 @@ export default function App() {
           );
         })()}
 
-        <main className="w-full min-w-0 flex-1 px-3.5 py-4 sm:px-5 sm:py-6 lg:px-7">
+        <main className="w-full min-w-0 flex-1 md:min-h-0 md:overflow-y-auto overflow-x-hidden scroll-smooth px-3.5 py-4 sm:px-5 sm:py-6 lg:px-7">
           {activeTab !== 'overview' && (
             <h1 className="mb-4 sm:mb-5 text-xl sm:text-2xl font-semibold tracking-[-0.02em] text-ink">
-              {NAV_ITEMS.find((n) => n.id === activeTab)?.label}
+              {visibleNavItems.find((n) => n.id === activeTab)?.label ||
+                NAV_ITEMS.find((n) => n.id === activeTab)?.label}
             </h1>
           )}
 
-          <div key={activeTab} className="animate-fade-slide-up">
-            {activeTab === 'overview' && (
+          <ErrorBoundary
+            resetKey={`${activeTab}:${uiProfile}`}
+            onGoHome={() => handleNavigate('overview')}
+          >
+            <div key={activeTab} className="animate-fade-slide-up">
+              {activeTab === 'overview' && (
               <CommandCenter
                 user={authState.user}
                 status={status}
@@ -1108,6 +1296,7 @@ export default function App() {
                 todayHourly={todayHourly}
                 sseConnected={sseConnected}
                 isAdmin={isAdmin}
+                uiProfile={uiProfile}
                 onRefresh={loadAll}
                 onOpenWallboard={() => setWallboardOpen(true)}
                 onSetModeWithOptions={handleModeChange}
@@ -1175,7 +1364,18 @@ export default function App() {
               />
             )}
 
-            <Suspense fallback={<Skeleton className="h-64 w-full" />}>
+            <Suspense
+              fallback={
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                    <Skeleton className="h-24 w-full" />
+                    <Skeleton className="h-24 w-full" />
+                    <Skeleton className="h-24 w-full" />
+                  </div>
+                  <Skeleton className="h-64 w-full" />
+                </div>
+              }
+            >
               {activeTab === 'timeline' && (
                 <EventTimeline
                   cameras={cameras}
@@ -1184,6 +1384,12 @@ export default function App() {
                   initialHour={timelineHourFilter}
                   initialEventId={timelineEventIdFilter}
                   isAdmin={isAdmin}
+                  uiProfile={uiProfile}
+                  onOpenCleanup={
+                    isAdmin
+                      ? () => handleNavigate('system', { subTab: 'cleanup' })
+                      : undefined
+                  }
                   onToast={addToast}
                   onDataMutated={loadAll}
                 />
@@ -1194,6 +1400,7 @@ export default function App() {
               {activeTab === 'assistant' && (
                 <AssistantChat
                   cameras={cameras}
+                  uiProfile={uiProfile}
                   telegramHidden={status?.telegram_ui_hidden ?? true}
                   onModeConfirmed={loadAll}
                   onNavigate={handleNavigate}
@@ -1234,37 +1441,37 @@ export default function App() {
                 />
               )}
 
-              {activeTab === 'simulator' && (
-                <TestSimulator
-                  cameras={cameras}
-                  initialCameraId={simulatorCameraId}
-                  telegramHidden={status?.telegram_ui_hidden ?? true}
-                  onEventCreated={() => {
-                    setEventRefreshToken((n) => n + 1);
-                    loadAll();
-                  }}
-                />
-              )}
-
               {activeTab === 'system' && (
                 <AdminSystemView
                   currentUser={authState.user}
                   status={status}
+                  cameras={cameras}
+                  initialSubTab={adminSubTab}
+                  initialSimulatorCameraId={simulatorCameraId}
+                  onEventCreated={() => {
+                    setEventRefreshToken((n) => n + 1);
+                    loadAll();
+                  }}
                   onStatusRefresh={loadAll}
                   onUserRefresh={checkAuth}
                   onToast={addToast}
                   themePref={themePref}
                   onChangeThemePref={setThemePref}
+                  uiProfile={uiProfile}
+                  onChangeUiProfile={setUiProfile}
+                  fontScale={fontScale}
+                  onToggleFontScale={toggleFontScale}
                 />
               )}
             </Suspense>
-          </div>
+            </div>
+          </ErrorBoundary>
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation (>= 44px touch targets) */}
+      {/* Mobile Bottom Navigation (>= 44px touch targets; 3 big tabs for `family`, 5 tabs for `admin`) */}
       <nav className="glass-chrome pb-safe fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-line pt-1.5 md:hidden">
-        {MOBILE_PRIMARY_NAV.map((item) => {
+        {mobileNavList.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
           return (
@@ -1272,37 +1479,47 @@ export default function App() {
               key={item.id}
               type="button"
               onClick={() => handleNavigate(item.id)}
-              className="flex min-h-[44px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px]"
+              className="pressable relative flex min-h-[44px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px]"
             >
               <span
                 className={`flex h-6 w-10 items-center justify-center rounded-full transition-colors ${
-                  active ? 'bg-elevated text-ink' : 'text-muted'
+                  active ? 'bg-accent-soft text-accent-text' : 'text-muted'
                 }`}
               >
                 <Icon className="h-4 w-4" strokeWidth={active ? 2.1 : 1.75} />
               </span>
-              <span className={`whitespace-nowrap ${active ? 'font-semibold text-ink' : 'text-muted'}`}>
+              <span
+                className={`whitespace-nowrap ${
+                  active ? 'font-semibold text-accent-text' : 'text-muted'
+                }`}
+              >
                 {item.mobileLabel || item.label}
               </span>
             </button>
           );
         })}
-        <button
-          type="button"
-          onClick={() => setMobileMenuOpen(true)}
-          className="flex min-h-[44px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px]"
-        >
-          <span
-            className={`flex h-6 w-10 items-center justify-center rounded-full transition-colors ${
-              secondaryActive ? 'bg-elevated text-ink' : 'text-muted'
-            }`}
+        {!isFamilyMode && (
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(true)}
+            className="pressable flex min-h-[44px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px]"
           >
-            <LayoutGrid className="h-4 w-4" />
-          </span>
-          <span className={`whitespace-nowrap ${secondaryActive ? 'font-semibold text-ink' : 'text-muted'}`}>
-            Thêm
-          </span>
-        </button>
+            <span
+              className={`flex h-6 w-10 items-center justify-center rounded-full transition-colors ${
+                secondaryActive ? 'bg-accent-soft text-accent-text' : 'text-muted'
+              }`}
+            >
+              <LayoutGrid className="h-4 w-4" />
+            </span>
+            <span
+              className={`whitespace-nowrap ${
+                secondaryActive ? 'font-semibold text-accent-text' : 'text-muted'
+              }`}
+            >
+              Thêm
+            </span>
+          </button>
+        )}
       </nav>
 
       {/* Mobile Drawer for Secondary Modules */}
@@ -1334,11 +1551,15 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => handleNavigate(item.id)}
-                  className={`flex min-h-[46px] items-center gap-2.5 rounded-xl border px-3 py-2 text-left text-xs font-medium ${
-                    active ? 'border-strong bg-elevated font-semibold text-ink' : 'border-line bg-surface text-ink'
+                  className={`pressable flex min-h-[46px] items-center gap-2.5 rounded-xl border px-3 py-2 text-left text-xs font-medium ${
+                    active
+                      ? 'border-accent-border bg-accent-soft font-semibold text-accent-text'
+                      : 'border-line bg-surface text-ink hover:bg-subtle'
                   }`}
                 >
-                  <Icon className="h-4 w-4 shrink-0 text-muted" />
+                  <Icon
+                    className={`h-4 w-4 shrink-0 ${active ? 'text-accent-text' : 'text-muted'}`}
+                  />
                   <span className="truncate">{item.label}</span>
                 </button>
               );
@@ -1410,6 +1631,7 @@ export default function App() {
         <NotificationDrawer
           open={notifDrawerOpen}
           onClose={() => setNotifDrawerOpen(false)}
+          isAdmin={isAdmin}
           unreadCount={unreadNotifs}
           onUnreadChange={setUnreadNotifs}
           onNavigateDeepLink={(deepLink, eventId) => applyDeepLink(deepLink, eventId)}
@@ -1428,7 +1650,7 @@ export default function App() {
       <CommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
-        navItems={NAV_ITEMS}
+        navItems={visibleNavItems}
         cameras={cameras}
         onSelectTab={handleNavigate}
         onSetMode={handleModeChange}

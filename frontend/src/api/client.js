@@ -396,10 +396,21 @@ export const api = {
         session_id: sessionId || null,
       }),
     }),
+  clearAssistantHistory: (sessionId = null) => {
+    const qs = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : '';
+    return request(`/api/assistant/clear${qs}`, { method: 'POST' });
+  },
 
   // Analytics & Admin
   getAnalytics: (days = 7) => request(`/api/analytics/summary?days=${days}`),
   getSystemHealth: () => request('/api/admin/system-health'),
+  getStorageSummary: () => request('/api/admin/storage-summary'),
+  purgeEvents: (payload) =>
+    request('/api/events/purge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
   triggerCleanup: (retentionDays = null) =>
     request(
       retentionDays !== null
@@ -478,6 +489,14 @@ export const api = {
     request(`/api/notifications/${id}/read`, { method: 'POST' }),
   markAllNotificationsRead: () =>
     request('/api/notifications/read-all', { method: 'POST' }),
+  deleteNotification: (id) =>
+    request(`/api/notifications/${id}`, { method: 'DELETE' }),
+  clearNotifications: (payload) =>
+    request('/api/notifications/clear', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
   actOnNotification: (id, action) =>
     request(`/api/notifications/${id}/action`, {
       method: 'POST',

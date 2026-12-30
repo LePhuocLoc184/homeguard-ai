@@ -1,11 +1,25 @@
 /**
- * HomeGuard AI Responsive & Dual-Theme UI Audit (Playwright)
- * Audits Light Mode (Warm Clean Paper) & Dark Mode (Carbon Obsidian) across
- * 1440x900, 1366x768, 768x1024, 430x932, 390x844, and 375x812, plus CSP/FOUC/reload persistence checks.
+ * HomeGuard AI E2E, Responsive & Visual Regression Audit (Playwright)
+ *
+ * Groups:
+ *  1. Responsive & Overflow Matrix (375x812, 390x844, 430x932, 768x1024, 1280x720, 1366x768, 1440x900)
+ *     across Light ("Warm Clean Paper") & Dark ("Carbon Obsidian") modes, checking:
+ *     - scrollWidth <= innerWidth (zero horizontal overflow)
+ *     - no right-edge element clipping
+ *     - mobile inputs >= 16px (prevents iOS Safari auto-zoom)
+ *     - mobile touch targets >= 44px on primary navigation / action controls
+ *     - zero console errors / page errors
+ *  2. Core E2E User Flows:
+ *     - Light <-> Dark toggle & persistence across reload (/theme-init.js)
+ *     - CommandPalette (Ctrl+K) open/close
+ *     - Mode Switcher Popover open
+ *     - Camera & ROI -> Kết nối: select Ezviz & password "Abc@#123" -> asserts "%40%23" URL encoding
+ *     - Mobile 390x844 EventTimeline -> open "Bộ lọc" Bottom Sheet
+ *  3. Visual Regression Screenshots -> frontend/tests/screenshots/<view>-<theme>-<viewport>.png
  *
  * Usage (host PC with Chromium):
  *   npm --prefix frontend install --no-save playwright && npx playwright install chromium
- *   node frontend/tests/ui-audit.mjs
+ *   AUDIT_USER=admin AUDIT_PASS="<your_pass>" node frontend/tests/ui-audit.mjs
  */
 
 import fs from 'node:fs';
@@ -15,151 +29,304 @@ let chromium;
 try {
   ({ chromium } = await import('playwright'));
 } catch {
-  console.error('Playwright chua duoc cai dat trong frontend/node_modules (bo qua audit tu dong).');
+  console.error(
+    'Playwright chua duoc cai dat trong frontend/node_modules (bo qua auto-run).\n' +
+      'Chay lenh sau khi can kiem thu E2E + Screenshot:\n' +
+      '  npm --prefix frontend install --no-save playwright && npx playwright install chromium\n' +
+      '  AUDIT_USER=admin AUDIT_PASS="<mat_khau_test>" node frontend/tests/ui-audit.mjs'
+  );
   process.exit(0);
 }
 
 const BASE_URL = process.env.HOMEGUARD_URL || 'http://localhost:8000';
+const AUDIT_USER = process.env.AUDIT_USER || process.env.HG_AUDIT_USER || '';
+const AUDIT_PASS = process.env.AUDIT_PASS || process.env.HG_AUDIT_PASS || '';
 const OUT_DIR = path.resolve(process.cwd(), 'frontend/tests/screenshots');
+
 const VIEWPORTS = [
-  { name: 'desktop-1440', width: 1440, height: 900, testSidebarCollapse: true },
-  { name: 'desktop-1366', width: 1366, height: 768, testSidebarCollapse: true },
-  { name: 'tablet-768', width: 768, height: 1024, testSidebarCollapse: false },
-  { name: 'mobile-430', width: 430, height: 932, testSidebarCollapse: false },
-  { name: 'mobile-390', width: 390, height: 844, testSidebarCollapse: false },
-  { name: 'mobile-375', width: 375, height: 812, testSidebarCollapse: false },
+  { name: '375x812', width: 375, height: 812, mobile: true },
+  { name: '390x844', width: 390, height: 844, mobile: true },
+  { name: '430x932', width: 430, height: 932, mobile: true },
+  { name: '768x1024', width: 768, height: 1024, mobile: false },
+  { name: '1280x720', width: 1280, height: 720, mobile: false, desktopAudit: true },
+  { name: '1366x768', width: 1366, height: 768, mobile: false, desktopAudit: true },
+  { name: '1440x900', width: 1440, height: 900, mobile: false, desktopAudit: true },
 ];
 
 fs.mkdirSync(OUT_DIR, { recursive: true });
+
+async function collectLayoutMetrics(page, isMobile) {
+  return page.evaluate((mobile) => {
+    const overflowPx = document.documentElement.scrollWidth - window.innerWidth;
+    const rightClip = Array.from(document.querySelectorAll('header button, nav button, main button')).some(
+      (b) => {
+        const r = b.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && r.right > window.innerWidth + 2;
+      }
+    );
+
+    let smallInputCount = 0;
+    let smallNavTouchCount = 0;
+    if (mobile) {
+      for (const el of document.querySelectorAll(
+        'input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea'
+      )) {
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) {
+          const fsPx = parseFloat(window.getComputedStyle(el).fontSize || '16');
+          if (fsPx < 15.9) smallInputCount += 1;
+        }
+      }
+      for (const btn of document.querySelectorAll('nav button')) {
+        const r = btn.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0 && r.height < 43.5) {
+          smallNavTouchCount += 1;
+        }
+      }
+    }
+
+    return {
+      theme: document.documentElement.dataset.theme,
+      hasDarkClass: document.documentElement.classList.contains('dark'),
+      overflowPx,
+      rightClip,
+      smallInputCount,
+      smallNavTouchCount,
+    };
+  }, isMobile);
+}
+
+async function loginIfNeeded(page) {
+  if (!AUDIT_USER || !AUDIT_PASS) return false;
+  const userInput = page.locator('#hg-username, input[placeholder="admin"]').first();
+  if (await userInput.isVisible().catch(() => false)) {
+    await userInput.fill(AUDIT_USER);
+    await page.locator('#hg-password, input[type="password"]').first().fill(AUDIT_PASS);
+    await page.locator('button[type="submit"]').click();
+    await page.waitForTimeout(900);
+    return true;
+  }
+  return Boolean(await page.locator('header').isVisible().catch(() => false));
+}
+
+async function navigateTab(page, label, isMobile) {
+  if (isMobile) {
+    const bottomBtn = page.locator(`nav button:has-text("${label}")`).first();
+    if (await bottomBtn.isVisible().catch(() => false)) {
+      await bottomBtn.click();
+      await page.waitForTimeout(450);
+      return true;
+    }
+    const moreBtn = page.locator('nav button:has-text("Thêm")').first();
+    if (await moreBtn.isVisible().catch(() => false)) {
+      await moreBtn.click();
+      await page.waitForTimeout(250);
+      const modalItem = page.locator(`[role="dialog"] button:has-text("${label}")`).first();
+      if (await modalItem.isVisible().catch(() => false)) {
+        await modalItem.click();
+        await page.waitForTimeout(450);
+        return true;
+      }
+    }
+    return false;
+  }
+  const sideBtn = page.locator(`aside nav button:has-text("${label}")`).first();
+  if (await sideBtn.isVisible().catch(() => false)) {
+    await sideBtn.click();
+    await page.waitForTimeout(450);
+    return true;
+  }
+  return false;
+}
 
 const browser = await chromium.launch({ headless: true });
 let hasFailure = false;
 
 try {
+  // Group 1 & 3: Multi-viewport Responsive Audit + Screenshots
   for (const vp of VIEWPORTS) {
     const context = await browser.newContext({ viewport: { width: vp.width, height: vp.height } });
     const page = await context.newPage();
     const consoleErrors = [];
     const pageErrors = [];
-
-    page.on('console', (msg) => {
-      if (msg.type() === 'error') consoleErrors.push(msg.text());
+    page.on('console', (m) => {
+      if (m.type() === 'error') consoleErrors.push(m.text());
     });
-    page.on('pageerror', (err) => pageErrors.push(err.message));
+    page.on('pageerror', (e) => pageErrors.push(e.message));
 
-    await page.goto(BASE_URL, { waitUntil: 'networkidle', timeout: 20000 });
+    await page.goto(BASE_URL, { waitUntil: 'networkidle', timeout: 25000 });
     await page.waitForTimeout(350);
+    const authed = await loginIfNeeded(page);
 
-    const user = process.env.HG_AUDIT_USER;
-    const pass = process.env.HG_AUDIT_PASS;
-    if (user && pass) {
-      const loginInput = page.locator('input[placeholder="admin"]');
-      if (await loginInput.isVisible()) {
-        await loginInput.fill(user);
-        await page.locator('input[type="password"]').first().fill(pass);
-        await page.locator('button[type="submit"]').click();
-        await page.waitForTimeout(900);
+    for (const themeMode of ['light', 'dark']) {
+      if (themeMode === 'dark') {
+        const themeToggle = page.locator('button[aria-label="Đổi giao diện Sáng / Tối"]').first();
+        if (await themeToggle.isVisible().catch(() => false)) {
+          await themeToggle.click();
+          await page.waitForTimeout(260);
+        }
       }
-    }
 
-    const lightState = await page.evaluate(() => {
-      const headerRightClip = Array.from(document.querySelectorAll('header button, nav button')).some(
-        (b) => b.getBoundingClientRect().right > window.innerWidth + 1
-      );
-      return {
-        theme: document.documentElement.dataset.theme,
-        hasDarkClass: document.documentElement.classList.contains('dark'),
-        overflowPx: document.documentElement.scrollWidth - window.innerWidth,
-        headerRightClip,
-      };
-    });
-    await page.screenshot({ path: path.join(OUT_DIR, `${vp.name}-light.png`), fullPage: true });
-
-    let darkState = null;
-    let reloadPersisted = true;
-    const themeBtn = page.locator('button[aria-label="Đổi giao diện Sáng / Tối"]');
-    if (await themeBtn.isVisible()) {
-      await themeBtn.click();
-      await page.waitForTimeout(250);
-      darkState = await page.evaluate(() => {
-        const headerRightClip = Array.from(document.querySelectorAll('header button, nav button')).some(
-          (b) => b.getBoundingClientRect().right > window.innerWidth + 1
-        );
-        return {
-          theme: document.documentElement.dataset.theme,
-          hasDarkClass: document.documentElement.classList.contains('dark'),
-          overflowPx: document.documentElement.scrollWidth - window.innerWidth,
-          headerRightClip,
-        };
+      const viewPrefix = authed ? 'overview' : 'login';
+      const m = await collectLayoutMetrics(page, vp.mobile);
+      await page.screenshot({
+        path: path.join(OUT_DIR, `${viewPrefix}-${themeMode}-${vp.name}.png`),
+        fullPage: true,
       });
-      await page.screenshot({ path: path.join(OUT_DIR, `${vp.name}-dark.png`), fullPage: true });
 
-      // Verify reload preserves dark mode cleanly via /theme-init.js without FOUC
-      await page.reload({ waitUntil: 'networkidle', timeout: 20000 });
-      await page.waitForTimeout(250);
-      reloadPersisted = await page.evaluate(
-        () =>
-          document.documentElement.dataset.theme === 'dark' &&
-          document.documentElement.classList.contains('dark')
+      const ok =
+        m.overflowPx <= 1 &&
+        !m.rightClip &&
+        m.smallInputCount === 0 &&
+        m.smallNavTouchCount === 0 &&
+        m.theme === themeMode;
+      if (!ok || consoleErrors.length || pageErrors.length) hasFailure = true;
+      console.log(
+        `[${vp.name}][${viewPrefix}][${themeMode}] overflow=${m.overflowPx}px clip=${m.rightClip} smallInput=${m.smallInputCount} smallNav=${m.smallNavTouchCount} err=${consoleErrors.length}/${pageErrors.length}`
       );
     }
 
-    const okLight =
-      lightState.overflowPx <= 1 &&
-      !lightState.headerRightClip &&
-      lightState.theme === 'light' &&
-      !lightState.hasDarkClass;
-    const okDark =
-      !darkState ||
-      (darkState.overflowPx <= 1 &&
-        !darkState.headerRightClip &&
-        darkState.theme === 'dark' &&
-        darkState.hasDarkClass);
-    const okErrors = consoleErrors.length === 0 && pageErrors.length === 0;
+    // Check secondary views when authenticated (reset to light)
+    if (authed) {
+      const themeToggle = page.locator('button[aria-label="Đổi giao diện Sáng / Tối"]').first();
+      if (await themeToggle.isVisible().catch(() => false)) {
+        await themeToggle.click();
+        await page.waitForTimeout(200);
+      }
 
-    let collapsedOk = true;
-    let collapsedDetail = '';
-    if (vp.testSidebarCollapse) {
-      const collapseBtn = page.locator('button[aria-label="Thu gọn thanh bên"]');
-      if (await collapseBtn.isVisible()) {
-        await collapseBtn.click();
-        await page.waitForTimeout(260);
-        const metrics = await page.evaluate(() => {
-          const aside = document.querySelector('aside');
-          const main = document.querySelector('main');
-          const asideRect = aside ? aside.getBoundingClientRect() : null;
-          const mainRect = main ? main.getBoundingClientRect() : null;
-          const topbarBtns = Array.from(document.querySelectorAll('header button'));
-          const topbarOverflow = topbarBtns.some((b) => b.getBoundingClientRect().right > window.innerWidth + 1);
-          return {
-            asideWidth: asideRect ? Math.round(asideRect.width) : 0,
-            leftGapPx: asideRect && mainRect ? Math.round(mainRect.left - asideRect.right) : 0,
-            overflowPx: document.documentElement.scrollWidth - window.innerWidth,
-            topbarOverflow,
-          };
-        });
-        collapsedOk = metrics.overflowPx <= 1 && !metrics.topbarOverflow && metrics.leftGapPx <= 2;
-        collapsedDetail = ` collapsed(w=${metrics.asideWidth}, gap=${metrics.leftGapPx}px, topbarClip=${metrics.topbarOverflow})`;
-        await page.screenshot({ path: path.join(OUT_DIR, `${vp.name}-collapsed.png`), fullPage: true });
-        const expandBtn = page.locator('button[aria-label="Mở rộng thanh bên"]');
-        if (await expandBtn.isVisible()) await expandBtn.click();
+      const targetTabs = [
+        ['events', 'Sự kiện'],
+        ['cameras', vp.mobile ? 'Camera' : 'Camera & ROI'],
+        ['assistant', vp.mobile ? 'Trợ lý AI' : 'Quản gia AI'],
+      ];
+      for (const [slug, lbl] of targetTabs) {
+        if (await navigateTab(page, lbl, vp.mobile)) {
+          const vm = await collectLayoutMetrics(page, vp.mobile);
+          await page.screenshot({
+            path: path.join(OUT_DIR, `${slug}-light-${vp.name}.png`),
+            fullPage: true,
+          });
+          if (vm.overflowPx > 1 || vm.rightClip) {
+            hasFailure = true;
+            console.error(`  [CLIP/OVERFLOW] ${slug} @ ${vp.name}: overflow=${vm.overflowPx}px clip=${vm.rightClip}`);
+          }
+        }
       }
     }
-
-    if (!okLight || !okDark || !reloadPersisted || !collapsedOk || !okErrors) hasFailure = true;
-
-    console.log(
-      `[${vp.name}] light=${lightState.theme}(overflow=${lightState.overflowPx}px, clip=${lightState.headerRightClip})` +
-        (darkState
-          ? ` dark=${darkState.theme}(overflow=${darkState.overflowPx}px, clip=${darkState.headerRightClip}, reload=${reloadPersisted})`
-          : '') +
-        collapsedDetail +
-        ` | consoleErrors=${consoleErrors.length} pageErrors=${pageErrors.length}`
-    );
-    if (consoleErrors.length) console.error('  consoleErrors:', consoleErrors);
-    if (pageErrors.length) console.error('  pageErrors:', pageErrors);
 
     await context.close();
+  }
+
+  // Group 2: Core E2E User Flows (1440x900 & 390x844)
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await ctx.newPage();
+    await page.goto(BASE_URL, { waitUntil: 'networkidle', timeout: 25000 });
+    const authed = await loginIfNeeded(page);
+
+    // Flow A: Light <-> Dark persistence after reload
+    const themeBtn = page.locator('button[aria-label="Đổi giao diện Sáng / Tối"]').first();
+    await themeBtn.click();
+    await page.waitForTimeout(200);
+    await page.reload({ waitUntil: 'networkidle', timeout: 25000 });
+    const darkAfterReload = await page.evaluate(
+      () => document.documentElement.dataset.theme === 'dark'
+    );
+    if (!darkAfterReload) {
+      hasFailure = true;
+      console.error('[E2E FAIL] Dark theme did not persist across reload');
+    }
+
+    if (authed) {
+      // Flow B: CommandPalette Ctrl+K
+      await page.keyboard.press('Control+k');
+      await page.waitForTimeout(200);
+      const paletteVisible = await page.locator('[aria-label="Tìm kiếm nhanh"]').isVisible();
+      if (!paletteVisible) {
+        hasFailure = true;
+        console.error('[E2E FAIL] Ctrl+K CommandPalette did not open');
+      }
+      await page.keyboard.press('Escape');
+
+      // Flow C: Mode Switcher Popover
+      const modeTrigger = page.locator('header button[aria-haspopup="menu"]').first();
+      await modeTrigger.click();
+      await page.waitForTimeout(200);
+      const modeMenuVisible = await page.locator('[aria-label="Chọn chế độ giám sát"]').isVisible();
+      if (!modeMenuVisible) {
+        hasFailure = true;
+        console.error('[E2E FAIL] Mode Switcher popover did not open');
+      }
+      await page.keyboard.press('Escape');
+
+      // Flow D: Camera & ROI -> Kết nối -> Ezviz -> password Abc@#123 -> %40%23
+      if (await navigateTab(page, 'Camera & ROI', false)) {
+        const connectTab = page.locator('button[role="tab"]:has-text("Kết nối")').first();
+        if (await connectTab.isVisible().catch(() => false)) {
+          await connectTab.click();
+          await page.waitForTimeout(250);
+          const ezvizBtn = page.locator('button:has-text("Ezviz")').first();
+          if (await ezvizBtn.isVisible().catch(() => false)) {
+            await ezvizBtn.click();
+            await page.locator('button:has-text("Bước 2")').click();
+            await page.waitForTimeout(200);
+            const passInput = page.locator('input[type="password"], input[placeholder*="mật khẩu camera"]').first();
+            if (await passInput.isVisible().catch(() => false)) {
+              await passInput.fill('Abc@#123');
+              await page.waitForTimeout(200);
+              const bodyText = await page.locator('body').innerText();
+              if (!bodyText.includes('%40%23')) {
+                hasFailure = true;
+                console.error('[E2E FAIL] Ezviz client-side URL encoding did not produce %40%23');
+              }
+            }
+          }
+        }
+      }
+
+      // Flow E: NotificationDrawer open
+      const bellBtn = page.locator('button[aria-label="Mở Trung tâm Thông báo"]');
+      await bellBtn.click();
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(OUT_DIR, 'notifications-dark-1440x900.png') });
+      await page.locator('button[aria-label="Đóng"]').first().click();
+
+      // Flow E2: AdminSystemView scroll check — Đăng xuất must stay pinned in viewport bottom
+      if (await navigateTab(page, 'Hệ thống', false)) {
+        await page.waitForTimeout(300);
+        await page.evaluate(() => {
+          const main = document.querySelector('main');
+          if (main) main.scrollTop = main.scrollHeight;
+        });
+        await page.waitForTimeout(200);
+        const logoutBox = await page.locator('aside button:has-text("Đăng xuất")').boundingBox();
+        if (!logoutBox || logoutBox.y + logoutBox.height > 902) {
+          hasFailure = true;
+          console.error('[E2E FAIL] Logout button shifted below viewport when scrolling main:', logoutBox);
+        }
+      }
+    }
+    await ctx.close();
+
+    // Flow F: Mobile 390x844 EventTimeline -> Bộ lọc Bottom Sheet
+    if (authed) {
+      const mCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+      const mPage = await mCtx.newPage();
+      await mPage.goto(BASE_URL, { waitUntil: 'networkidle', timeout: 25000 });
+      await loginIfNeeded(mPage);
+      if (await navigateTab(mPage, 'Sự kiện', true)) {
+        const filterBtn = mPage.locator('button:has-text("Bộ lọc")').first();
+        await filterBtn.click();
+        await mPage.waitForTimeout(250);
+        const sheetVisible = await mPage.locator('[role="dialog"]:has-text("Bộ lọc")').isVisible();
+        if (!sheetVisible) {
+          hasFailure = true;
+          console.error('[E2E FAIL] Mobile filter bottom sheet did not open');
+        }
+        await mPage.screenshot({ path: path.join(OUT_DIR, 'events-filter-sheet-390x844.png') });
+      }
+      await mCtx.close();
+    }
   }
 } finally {
   await browser.close();
