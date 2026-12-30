@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
+  ArrowDown,
   ArrowLeft,
   ArrowRight,
   BookOpen,
@@ -9,6 +11,7 @@ import {
   Crosshair,
   Eye,
   EyeOff,
+  HelpCircle,
   KeyRound,
   Lock,
   Pentagon,
@@ -17,7 +20,9 @@ import {
   Radio,
   RefreshCw,
   ShieldAlert,
+  ShieldCheck,
   Video,
+  Wrench,
 } from 'lucide-react';
 import Button from './ui/Button';
 import Badge from './ui/Badge';
@@ -29,14 +34,65 @@ import {
   buildCameraOutputs,
   translateConnectionError,
 } from '../data/cameraBrands';
+import { getGlossaryById, getMethodDoc } from '../data/cameraConnectionDocs';
 import { formatDateTimeVN, parseServerDate } from '../utils/datetime';
 
 const STEP_LABELS = [
-  { id: 1, title: 'Chọn hãng' },
-  { id: 2, title: 'Cấu hình' },
+  { id: 1, title: 'Chọn hãng & kiểu' },
+  { id: 2, title: 'Điền thông số' },
   { id: 3, title: 'Kiểm tra' },
-  { id: 4, title: 'An toàn' },
+  { id: 4, title: 'Hoàn tất' },
 ];
+
+function HelpTipButton({ termId, activeTip, onToggle }) {
+  const item = getGlossaryById(termId);
+  if (!item) return null;
+  const open = activeTip === termId;
+  return (
+    <span className="inline-flex items-center">
+      <button
+        type="button"
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onToggle(open ? '' : termId);
+        }}
+        aria-expanded={open}
+        aria-label={`Giải thích ${item.term}`}
+        title={`Giải thích ${item.term}`}
+        className={`ml-1.5 inline-flex h-7 w-7 sm:h-5 sm:w-5 items-center justify-center rounded-full border text-[11px] transition-colors ${
+          open
+            ? 'border-accent bg-accent text-accent-fg'
+            : 'border-line bg-surface text-muted hover:border-accent-border hover:text-accent-text'
+        }`}
+      >
+        <HelpCircle className="h-3.5 w-3.5" />
+      </button>
+    </span>
+  );
+}
+
+function HelpTipBanner({ termId, activeTip, onClose }) {
+  if (!activeTip || activeTip !== termId) return null;
+  const item = getGlossaryById(termId);
+  if (!item) return null;
+  return (
+    <div className="anim-fade-in rounded-xl border border-accent-border bg-accent-soft/45 px-3 py-2 text-[11px] space-y-1">
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-semibold text-accent-text">{item.term}</span>
+        <button
+          type="button"
+          onClick={onClose}
+          className="text-[11px] font-medium text-muted hover:text-ink"
+        >
+          Đóng
+        </button>
+      </div>
+      <p className="text-ink leading-relaxed">{item.plainMeaning}</p>
+      <p className="text-muted leading-relaxed">{item.whyItMatters}</p>
+    </div>
+  );
+}
 
 export default function CameraSetupWizard({
   cameras = [],
@@ -66,6 +122,13 @@ export default function CameraSetupWizard({
   const [hidePassInExport, setHidePassInExport] = useState(false);
   const [copiedKey, setCopiedKey] = useState('');
   const [guideOpen, setGuideOpen] = useState(false);
+  const [guideInitialTab, setGuideInitialTab] = useState('methods');
+  const [openTipId, setOpenTipId] = useState('');
+
+  const openGuideAt = (tabId = 'methods') => {
+    setGuideInitialTab(tabId);
+    setGuideOpen(true);
+  };
 
   // Step 4 safety checklist & printable sign state
   const [checks, setChecks] = useState({
@@ -241,7 +304,7 @@ export default function CameraSetupWizard({
 
   return (
     <div className="space-y-4 text-xs">
-      {/* Top Wizard Header + Camera Picker + Guide Trigger */}
+      {/* Top Wizard Header + Camera Picker + Prominent Docs Trigger */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-subtle p-2.5">
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <span className="shrink-0 font-semibold text-ink">Camera:</span>
@@ -249,7 +312,7 @@ export default function CameraSetupWizard({
             <select
               value={wizardCam?.id || ''}
               onChange={(e) => onSelectCamera && onSelectCamera(e.target.value)}
-              className="min-h-[40px] sm:min-h-[34px] min-w-0 flex-1 rounded-lg border border-line bg-surface px-2.5 text-xs font-medium text-ink"
+              className="min-h-[44px] sm:min-h-[34px] min-w-0 flex-1 rounded-lg border border-line bg-surface px-2.5 text-base sm:text-xs font-medium text-ink"
             >
               {cameras.map((c) => (
                 <option key={c.id} value={c.id}>
@@ -263,12 +326,13 @@ export default function CameraSetupWizard({
         </div>
         <Button
           type="button"
-          size="xs"
-          variant="secondary"
-          onClick={() => setGuideOpen(true)}
+          size="sm"
+          variant="subtle"
+          onClick={() => openGuideAt(step >= 3 ? 'security' : 'methods')}
+          className="border-accent-border bg-accent-soft text-accent-text hover:opacity-90"
         >
           <BookOpen className="h-3.5 w-3.5" />
-          <span>Hướng dẫn chi tiết 10 hãng</span>
+          <span>Tài liệu kết nối</span>
         </Button>
       </div>
 
@@ -347,11 +411,28 @@ export default function CameraSetupWizard({
             </div>
           </div>
 
-          <div className="space-y-2">
-            <div className="font-semibold text-ink">2. Chọn kiểu kết nối về HomeGuard</div>
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-semibold text-ink">2. Chọn kiểu kết nối về HomeGuard</div>
+              <button
+                type="button"
+                onClick={() => openGuideAt('compare')}
+                className="text-[11px] font-semibold text-accent-text hover:underline"
+              >
+                Không chắc chọn cách nào? So sánh nhanh →
+              </button>
+            </div>
+
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {CONNECTION_MODES.map((m) => {
                 const active = connectionMode === m.id;
+                const doc = getMethodDoc(m.id);
+                const isRecommended = activeBrand.recommendedMode === m.id;
+                const lowFtpSupport =
+                  m.id === 'ftp' &&
+                  activeBrand.recommendedMode === 'rtsp' &&
+                  !['webcam', 'esp32'].includes(activeBrand.id);
+
                 return (
                   <button
                     key={m.id}
@@ -360,20 +441,141 @@ export default function CameraSetupWizard({
                       onChangeConnectionMode &&
                       onChangeConnectionMode(wizardCam?.id || null, m.id)
                     }
-                    className={`pressable min-h-[48px] rounded-xl border p-2.5 text-left transition-colors ${
+                    className={`pressable min-h-[60px] rounded-xl border p-3 text-left transition-colors ${
                       active
-                        ? 'border-accent-border bg-accent-soft text-accent-text'
-                        : 'border-line bg-surface text-muted hover:text-ink'
+                        ? 'border-accent bg-accent-soft text-accent-text ring-1 ring-[var(--accent-ring)]'
+                        : 'border-line bg-surface text-muted hover:border-strong hover:text-ink'
                     }`}
                   >
-                    <div className={`font-semibold ${active ? 'text-accent-text' : 'text-ink'}`}>
-                      {m.label}
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className={`font-semibold ${active ? 'text-accent-text' : 'text-ink'}`}>
+                        {m.label}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1">
+                        {isRecommended && (
+                          <Badge tone="safe">Khuyên dùng cho {activeBrand.name}</Badge>
+                        )}
+                        {lowFtpSupport && (
+                          <Badge tone="warn">Ít model hỗ trợ</Badge>
+                        )}
+                        <Badge tone={active ? 'brand' : 'neutral'}>{doc.shortTag}</Badge>
+                      </div>
                     </div>
-                    <div className="text-[11px] text-muted">{m.desc}</div>
+                    <div className="mt-1 text-[11px] text-muted">{m.desc}</div>
                   </button>
                 );
               })}
             </div>
+
+            {/* Dynamic Inline Explanation Card ("Hiểu nhanh: ...") */}
+            {(() => {
+              const doc = getMethodDoc(connectionMode);
+              return (
+                <div
+                  key={doc.id}
+                  className="anim-fade-in rounded-2xl border border-line bg-subtle/70 p-3.5 sm:p-4 space-y-3"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="space-y-0.5 min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs sm:text-sm font-semibold text-ink">
+                          Hiểu nhanh: {doc.title}
+                        </span>
+                      </div>
+                      <p className="text-[11px] sm:text-xs text-muted leading-relaxed">
+                        {doc.oneLiner}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openGuideAt('compare')}
+                        className="inline-flex min-h-[32px] items-center rounded-lg border border-line bg-surface px-2.5 text-[11px] font-medium text-ink hover:border-accent-border hover:text-accent-text"
+                      >
+                        So sánh cả 4 cách
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openGuideAt('glossary')}
+                        className="inline-flex min-h-[32px] items-center rounded-lg border border-line bg-surface px-2.5 text-[11px] font-medium text-ink hover:border-accent-border hover:text-accent-text"
+                      >
+                        Từ điển thuật ngữ
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* 4-step Visual Data Flow */}
+                  <div className="flex flex-col sm:flex-row sm:items-stretch gap-1.5">
+                    {doc.dataFlowSteps.map((st, idx) => (
+                      <React.Fragment key={st.label}>
+                        <div className="flex-1 rounded-xl border border-line bg-surface px-2.5 py-2">
+                          <div className="text-[10px] font-bold text-accent-text tabular-nums">
+                            {idx + 1}. {st.label}
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-muted leading-snug">
+                            {st.detail}
+                          </div>
+                        </div>
+                        {idx < doc.dataFlowSteps.length - 1 && (
+                          <div className="flex items-center justify-center text-muted py-0.5 sm:py-0">
+                            <ArrowDown className="h-3.5 w-3.5 sm:hidden" />
+                            <ArrowRight className="hidden sm:block h-3.5 w-3.5 shrink-0" />
+                          </div>
+                        )}
+                      </React.Fragment>
+                    ))}
+                  </div>
+
+                  {/* 2-Column Pros vs Requirements/Mistakes */}
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                    <div className="rounded-xl border border-line bg-surface p-3 space-y-1.5">
+                      <div className="font-semibold text-[var(--status-safe)]">
+                        Ưu điểm & Công dụng thực tế
+                      </div>
+                      <p className="text-[11px] text-ink leading-relaxed">
+                        <strong>Phù hợp cho:</strong> {doc.bestFor}
+                      </p>
+                      <ul className="space-y-1 text-[11px] text-muted">
+                        {doc.pros.map((p, idx) => (
+                          <li key={idx} className="flex items-start gap-1.5">
+                            <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-safe)]" />
+                            <span>{p}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    <div className="rounded-xl border border-line bg-surface p-3 space-y-1.5">
+                      <div className="font-semibold text-[var(--status-warn)]">
+                        Cần chuẩn bị & Lỗi hay gặp
+                      </div>
+                      <ul className="space-y-1 text-[11px] text-muted">
+                        {doc.requirements.map((r, idx) => (
+                          <li key={`r-${idx}`} className="flex items-start gap-1.5">
+                            <Wrench className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted" />
+                            <span>{r}</span>
+                          </li>
+                        ))}
+                        {doc.commonMistakes.slice(0, 2).map((err, idx) => (
+                          <li key={`e-${idx}`} className="flex items-start gap-1.5 text-ink">
+                            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-warn)]" />
+                            <span>{err}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+
+                  {/* Compact Security Note */}
+                  <div className="flex items-start gap-2 rounded-xl border border-line bg-surface px-3 py-2 text-[11px] text-muted">
+                    <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-safe)]" />
+                    <span>
+                      <strong className="text-ink">Bảo mật:</strong> {doc.securityNote}
+                    </span>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}
@@ -384,7 +586,10 @@ export default function CameraSetupWizard({
           {/* Quick Server Address Selector (IP LAN / localhost / Tailscale) */}
           <div className="rounded-xl border border-line bg-subtle p-3 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-semibold text-ink">Địa chỉ máy chủ HomeGuard (cho Camera / Script gọi về)</span>
+              <span className="inline-flex items-center font-semibold text-ink">
+                <span>Địa chỉ máy chủ HomeGuard (cho Camera / Script gọi về)</span>
+                <HelpTipButton termId="lan_localhost_tailscale" activeTip={openTipId} onToggle={setOpenTipId} />
+              </span>
               <div className="flex flex-wrap gap-1.5">
                 {[
                   ['lan', 'IP LAN'],
@@ -436,6 +641,7 @@ export default function CameraSetupWizard({
                 </span>
               </div>
             )}
+            <HelpTipBanner termId="lan_localhost_tailscale" activeTip={openTipId} onClose={() => setOpenTipId('')} />
           </div>
 
           {brandId !== 'webcam' && brandId !== 'esp32' && (
@@ -553,8 +759,11 @@ export default function CameraSetupWizard({
           {(connectionMode === 'rtsp' || outputs.subUrl) && brandId !== 'esp32' && brandId !== 'webcam' && (
             <div className="rounded-xl border border-line bg-subtle p-3 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-semibold text-ink">
-                  RTSP URL (Khuyên chọn codec H.264 cho Safari iOS & Bridge)
+                <span className="inline-flex flex-wrap items-center font-semibold text-ink">
+                  <span>RTSP URL (Khuyên chọn codec H.264 cho Safari iOS &amp; Bridge)</span>
+                  <HelpTipButton termId="sub_vs_main" activeTip={openTipId} onToggle={setOpenTipId} />
+                  <HelpTipButton termId="h264" activeTip={openTipId} onToggle={setOpenTipId} />
+                  <HelpTipButton termId="url_encoding" activeTip={openTipId} onToggle={setOpenTipId} />
                 </span>
                 <label className="flex min-h-[32px] items-center gap-1.5 text-[11px] text-muted cursor-pointer">
                   <input
@@ -565,6 +774,9 @@ export default function CameraSetupWizard({
                   <span>Ẩn mật khẩu khi chụp màn hình</span>
                 </label>
               </div>
+              <HelpTipBanner termId="sub_vs_main" activeTip={openTipId} onClose={() => setOpenTipId('')} />
+              <HelpTipBanner termId="h264" activeTip={openTipId} onClose={() => setOpenTipId('')} />
+              <HelpTipBanner termId="url_encoding" activeTip={openTipId} onClose={() => setOpenTipId('')} />
 
               {outputs.subUrl && (
                 <CopyRow
@@ -610,8 +822,10 @@ export default function CameraSetupWizard({
           {connectionMode === 'ftp' && wConn && (
             <div className="rounded-xl border border-line bg-subtle p-3 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-1.5">
-                <span className="font-semibold text-ink">
-                  Thông số FTP / FTPS nhập vào {activeBrand.name}
+                <span className="inline-flex flex-wrap items-center font-semibold text-ink">
+                  <span>Thông số FTP / FTPS nhập vào {activeBrand.name}</span>
+                  <HelpTipButton termId="sftp" activeTip={openTipId} onToggle={setOpenTipId} />
+                  <HelpTipButton termId="passive_ports" activeTip={openTipId} onToggle={setOpenTipId} />
                 </span>
                 <div className="flex flex-wrap items-center gap-1.5">
                   {wConn.secrets_unlocked ? (
@@ -655,6 +869,8 @@ export default function CameraSetupWizard({
                   </span>
                 </div>
               )}
+              <HelpTipBanner termId="sftp" activeTip={openTipId} onClose={() => setOpenTipId('')} />
+              <HelpTipBanner termId="passive_ports" activeTip={openTipId} onClose={() => setOpenTipId('')} />
 
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {[
@@ -709,8 +925,9 @@ export default function CameraSetupWizard({
           {(connectionMode === 'http' || brandId === 'esp32') && (
             <div className="rounded-xl border border-line bg-subtle p-3 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-semibold text-ink">
-                  HTTP Push Endpoint (`POST /api/ingest/{wizardCam?.id || 'cam_id'}`)
+                <span className="inline-flex items-center font-semibold text-ink">
+                  <span>HTTP Push Endpoint (`POST /api/ingest/{wizardCam?.id || 'cam_id'}`)</span>
+                  <HelpTipButton termId="http_push" activeTip={openTipId} onToggle={setOpenTipId} />
                 </span>
                 {wizardCam && wConn && !wConn.secrets_unlocked && (
                   <Button
@@ -724,6 +941,7 @@ export default function CameraSetupWizard({
                   </Button>
                 )}
               </div>
+              <HelpTipBanner termId="http_push" activeTip={openTipId} onClose={() => setOpenTipId('')} />
               <CopyRow
                 label="cURL Multipart (Linux / macOS / Bash)"
                 value={outputs.curlMultipart}
@@ -770,11 +988,13 @@ export default function CameraSetupWizard({
       {/* STEP 3: Test Connection & Vietnamese Error Translator */}
       {step === 3 && (
         <div className="space-y-3.5">
-          <div className="rounded-xl border border-line bg-subtle p-3 space-y-1.5">
+          <div className="rounded-xl border border-line bg-subtle p-3 space-y-2">
             <div className="flex items-center gap-1.5 font-semibold text-ink">
               <Video className="h-4 w-4 text-muted" />
               <span>Test nhanh bằng VLC / ONVIF Device Manager (trên máy LAN của bạn)</span>
+              <HelpTipButton termId="onvif" activeTip={openTipId} onToggle={setOpenTipId} />
             </div>
+            <HelpTipBanner termId="onvif" activeTip={openTipId} onClose={() => setOpenTipId('')} />
             <ol className="list-decimal space-y-1 pl-4 text-[11px] text-muted leading-relaxed">
               <li>Đặt IP tĩnh (DHCP Reservation) trên Router cho camera để tránh đổi IP.</li>
               <li>Nếu VLC báo lỗi sai URL, mở <strong>ONVIF Device Manager</strong> → <em>Live Video</em> để đọc chính xác RTSP URL của máy.</li>
@@ -949,16 +1169,23 @@ export default function CameraSetupWizard({
 
       {/* Footer Prev / Next */}
       <div className="flex items-center justify-between gap-2 border-t border-line pt-3">
-        <Button
-          type="button"
-          size="sm"
-          variant="secondary"
-          disabled={step <= 1}
-          onClick={() => setStep((s) => Math.max(1, s - 1))}
-        >
-          <ArrowLeft className="h-3.5 w-3.5" />
-          <span>Quay lại</span>
-        </Button>
+        {step <= 1 && onDone ? (
+          <Button type="button" size="sm" variant="secondary" onClick={onDone}>
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>Danh sách camera</span>
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={step <= 1}
+            onClick={() => setStep((s) => Math.max(1, s - 1))}
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>Quay lại</span>
+          </Button>
+        )}
         <span className="text-[11px] text-muted tabular-nums">Bước {step} / 4</span>
         <Button
           type="button"
@@ -972,7 +1199,15 @@ export default function CameraSetupWizard({
         </Button>
       </div>
 
-      <CameraBrandsGuideModal open={guideOpen} onClose={() => setGuideOpen(false)} />
+      <CameraBrandsGuideModal
+        open={guideOpen}
+        onClose={() => setGuideOpen(false)}
+        initialTab={guideInitialTab}
+        onSelectMode={(nextMode) =>
+          onChangeConnectionMode &&
+          onChangeConnectionMode(wizardCam?.id || null, nextMode)
+        }
+      />
 
       {/* Printable Camera Privacy Notice Modal */}
       {signModalOpen && (
