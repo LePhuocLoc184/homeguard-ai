@@ -1,10 +1,22 @@
 # HomeGuard AI — Tech Debt & Reliability Backlog
 
-> **Ngày kiểm kê:** `2026-12-30` | **Phạm vi:** Read-only code audit trên `backend/app/` tại `HEAD d78a168` (nhánh `main`, **không** sửa logic app).
+> **Ngày kiểm kê:** `2026-12-30` | **Phạm vi:** Read-only code audit trên `backend/app/` & `frontend/src/` tại `main` (`919be29`, đã merge `feat/ui-ux-v2`).
 
 ---
 
-## 1. Bảng tổng hợp Tech Debt (Xếp theo mức độ tác động)
+## 0. Các hạng mục đã xử lý (`Đã xong` trong UI/UX v2 & Security Hardening)
+
+| Hạng mục | Trạng thái | Kết quả thực tế trong mã nguồn |
+|---|---|---|
+| **Lỗi màn hình đen khi chuyển trang SPA** (`EventTimeline.jsx`, `App.jsx`, `main.jsx`, `sw.js`, `main.py`) | **Đã xong** | Gỡ 4 khối `uiProfile === 'family'` bị chèn nhầm vào `useEffect`/`map` trong `EventTimeline.jsx`; bọc `<main>` bằng [ErrorBoundary.jsx](../frontend/src/components/ui/ErrorBoundary.jsx); thêm `vite:preloadError` (`sessionStorage` 15s guard) trong `main.jsx`; nâng cấp `sw.js` lên `homeguard-shell-v2` (network-first HTML); FastAPI SPA trả `404` cho `/assets/*` & file tĩnh thiếu. |
+| **Sidebar bị kéo dài đẩy nút `Đăng xuất` xuống đáy trang** (`App.jsx`) | **Đã xong** | Khóa wrapper desktop bằng `md:h-[100dvh] md:overflow-hidden` và cho riêng `<main>` cuộn dọc (`md:overflow-y-auto`), kiểm chứng giữ vị trí nút `Đăng xuất` qua `frontend/tests/ui-audit.mjs`. |
+| **`AdminSystemView.jsx` cuộn quá dài & bảng audit không phân trang** | **Đã xong** | Tái cấu trúc thành 5 tab ngang (`Hệ thống`, `Người dùng & Bảo mật`, `Dọn dẹp & Dung lượng`, `Nhật ký kiểm toán` phân trang `20/trang`, `Công cụ & Giao diện` gồm `TestSimulator`). |
+| **Thumbnail ảnh vỡ đè chữ `alt` & cảnh báo SSE/FTP Host** (`EventTimeline.jsx`, `CameraSetupWizard.jsx`) | **Đã xong** | Bổ sung state `brokenImgIds` fallback sang khung `VideoOff`; Wizard cảnh báo rõ `FTP_PUBLIC_HOST=localhost:2121`, hỗ trợ chọn nhanh `IP LAN`/`localhost`/`Tailscale`, xuất `curl.exe` Windows PowerShell và tính độ tươi SSE theo timestamp thật (`> 15 phút` / `OFFLINE`, kèm nguồn `WEBCAM`/`RTSP`/`FTP`/`HTTP`). |
+| **Chốt bảo mật Web Push (`GHSA-6hh9-gv48-g8q6` & `GHSA-w3c4-957q-2jw4`)** (`security_utils.py`, `notification_service.py`, `notifications.py`) | **Đã xong** | Kiểm tra EC P-256 (`p256dh` `65B 0x04` + `auth` `16B`), allowlist subdomain push, public DNS + `max_redirects=0`, validation `VAPID_SUBJECT`, test PASS `5/5` trong `test_web_notifications.py`. |
+
+---
+
+## 1. Bảng tổng hợp Tech Debt còn mở (Xếp theo mức độ tác động)
 
 | # | Mức tác động | Hạng mục & Vị trí (`file:line`) | Vấn đề thực tế trong mã nguồn | Hướng xử lý khuyến nghị |
 |---|---|---|---|---|
@@ -16,3 +28,4 @@
 | 6 | **Vừa** | **`validate_outbound_url` yếu hơn `validate_push_endpoint`** (`backend/app/services/security_utils.py:37-82` vs `:85-118`) | `validate_outbound_url` cho qua `socket.gaierror` (`pass`) và không kiểm tra `ipv4_mapped` hay ghim IP kết nối như `_build_safe_push_session` của Web Push. | Đồng bộ `_is_public_global_ip` + cờ `strict_dns=True` khi gửi Webhook / LLM thật. |
 | 7 | **Vừa** | **`HotCache` & `SSEHub` singleton chưa gắn `tenant_id`** (`cache_service.py:72-95`, `sse_service.py:13-55`) | Key phẳng theo `camera_id`/`event_id` và `Set[asyncio.Queue]` dùng chung toàn cục — là blocker bắt buộc phải tách trước khi bật Multi-Tenant RLS. | Refactor key có tiền tố `tenant_id` theo [MULTI_TENANT_RLS_DESIGN.md](MULTI_TENANT_RLS_DESIGN.md). |
 | 8 | **Thấp** | **Thiếu Lockout trên `/api/auth/reauth` & `TrustedHostMiddleware`** (`auth.py:346-390`, `main.py`) | `sudo_reauth` ghi `audit_logs` `sudo_failed` nhưng chưa khóa tạm theo IP khi đoán mật khẩu/2FA; `main.py` chưa có `TrustedHostMiddleware` nếu chạy không qua reverse proxy. | Gắn `check_persistent_lockout(..., scope="sudo")` và bật `TrustedHostMiddleware` ở `APP_ENV=production`. |
+| 9 | **Thấp** | **Playwright / Chromium chưa cài sẵn trên máy Windows dev** (`frontend/tests/ui-audit.mjs`) | Script audit 3 viewport & visual regression đã hoàn thiện và thoát mã `0` kèm hướng dẫn cài khi thiếu browser, chưa chụp ảnh tự động trong CI. | Cài `playwright` + Chromium tạm hoặc thêm job CI headless chạy `ui-audit.mjs`. |

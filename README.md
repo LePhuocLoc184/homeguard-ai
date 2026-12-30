@@ -1,8 +1,9 @@
-# HomeGuard AI (Phase 1–8.5 — Web-First & iPhone PWA)
+# HomeGuard AI (Phase 1–8.5 + UI/UX v2 — Web-First & iPhone PWA)
 
 > **Trạng thái kiến trúc:** `Single-Household Ready` | **Multi-Tenant SaaS:** `Chưa bật RLS` *(dành cho 1 hộ gia đình hoặc 1 cửa hàng quen dùng chung trên 1 server).*
+> **Ngày đồng bộ tài liệu:** `2026-12-30` (nhánh `main` đã merge `feat/ui-ux-v2`).
 
-Hệ thống giám sát an ninh gia đình thông minh chạy nhẹ 24/7 trên **Cloud VPS cấu hình thấp (1–2 vCPU, 1–2 GB RAM, không GPU)** theo kiến trúc **Event-Driven (Push)** qua **FTP/FTPS**, **HTTP Upload** hoặc **RTSP/Snapshot Bridge** tùy chọn. Tài liệu kiến trúc chi tiết nằm tại [docs/PROJECT_SNAPSHOT.md](docs/PROJECT_SNAPSHOT.md).
+Hệ thống giám sát an ninh gia đình thông minh chạy nhẹ 24/7 trên **Cloud VPS cấu hình thấp (1–2 vCPU, 1–2 GB RAM, không GPU)** theo kiến trúc **Event-Driven (Push)** qua **FTP/FTPS**, **HTTP Upload** hoặc **RTSP/Snapshot Bridge** tùy chọn, cập nhật real-time xuống giao diện qua **SSE (`GET /api/stream/events`, không dùng WebSocket)** và đẩy thông báo nền qua **W3C Web Push (VAPID)**. Tài liệu kiến trúc chi tiết nằm tại [docs/PROJECT_SNAPSHOT.md](docs/PROJECT_SNAPSHOT.md).
 
 ---
 
@@ -20,7 +21,11 @@ Hệ thống giám sát an ninh gia đình thông minh chạy nhẹ 24/7 trên *
   - **Quản gia AI Hub (`AssistantChat.jsx`):** Hybrid Tool-Calling chỉ-đọc (5 tools an toàn, không sinh SQL), nhớ hội thoại 6 lượt, thanh chip lệnh nhanh (`Trạng thái`, `Ở nhà`, `Ban đêm`, `Báo cáo hôm nay`...) và rich cards bấm trực tiếp trong chat.
 - **Web-First Notification Center & Web Push (iPhone PWA):**
   - Mặc định tắt & ẩn Telegram (`TELEGRAM_ENABLED=false`, `TELEGRAM_UI_HIDDEN=true`, giữ nguyên `telegram_bot.py` & cột DB để bật lại bất kỳ lúc nào).
-  - Trung tâm Thông báo hợp nhất (`NotificationDrawer.jsx`) + `sw.js` + W3C Web Push (VAPID) + đồng bộ badge đỏ icon app (`setAppBadge`) + nút thao tác nhanh (`Đã xem`, `Tạm tắt 15p`, `Báo nhầm`, `Lưu sao`, `Bật Ban đêm`, `Tắt SOS`).
+  - Trung tâm Thông báo hợp nhất (`NotificationDrawer.jsx`) với nút xóa từng thông báo + menu **`Dọn gọn ▾`**, `sw.js` (`homeguard-shell-v2`, network-first HTML + không cache `/api/*`/`/assets/*`), W3C Web Push (VAPID), đồng bộ badge đỏ icon app (`setAppBadge`) và nút thao tác nhanh (`Đã xem`, `Tạm tắt 15p`, `Báo nhầm`, `Lưu sao`, `Bật Ban đêm`, `Tắt SOS`).
+- **Giao diện UI/UX v2 (Electric Indigo, Dual-Theme & Chế độ `Gia đình` / `Quản trị`):**
+  - **2 chế độ sử dụng (`ui_profile`):** **`Gia đình`** (mặc định tối giản cho người lớn tuổi: 3 tab lớn `Trang chủ`/`Nhật ký`/`Hỏi đáp`, nút to, nhãn đời thường, toast giữ `6.5s`, hỗ trợ **`Chữ: Vừa/To`**) và **`Quản trị`** (đầy đủ 8 mục; giữ sẵn cấu trúc preset `shop` trong `uiLabels.js` ở trạng thái chờ bật).
+  - **`Quản trị & Cài đặt` 5 tab gọn gàng (`AdminSystemView.jsx`):** `Hệ thống`, `Người dùng & Bảo mật`, **`Dọn dẹp & Dung lượng`** (xem dung lượng đĩa, dọn sự kiện/thùng rác có xem trước `dry_run` + giữ sao mặc định + Sudo `428`, Orphan GC, dọn thông báo; giữ nguyên `audit_logs` Append-Only), `Nhật ký kiểm toán` (phân trang `20/trang`), `Công cụ & Giao diện` (gồm `TestSimulator`).
+  - **Cứng hóa điều hướng SPA:** `ErrorBoundary` bọc vùng nội dung chính, tự reload 1 lần khi lệch hash chunk (`vite:preloadError`), FastAPI trả `404` cho `/assets/*` thiếu thay vì trả `index.html`, và Shell desktop `100dvh` giữ nút `Đăng xuất` cố định đáy cột trái.
 - **Bảo mật & PostgreSQL 17 Dual-Role:** `homeguard_migrator` vs `homeguard_app` (**append-only `audit_logs`** nối chuỗi SHA-256), `scrypt`, HMAC HttpOnly Session Cookie, CSRF Double-Submit, TOTP 2FA + Recovery Codes, Sudo Re-Auth 5 phút, SSRF Guard (cho cả Webhook lẫn Web Push endpoint, kiểm tra khóa EC P-256 `p256dh`/`auth`, chặn redirect), Fernet Secrets, CSP/HSTS & Signed Media URLs.
 
 ---
@@ -42,7 +47,7 @@ homeguard-ai/
 │   ├── public/           # sw.js, manifest.webmanifest, theme-init.js, icons/*.png
 │   └── src/              # App.jsx, NotificationDrawer, AssistantChat, CommandCenter, EventTimeline, CameraManager...
 ├── deploy/               # Caddyfile.example & postgres/init-roles.sh
-├── docs/                 # PROJECT_SNAPSHOT.md, CAMERA_SETUP_GUIDE.md, SECURITY_AUDIT_2026.md, THIRD_PARTY_NOTICES.md
+├── docs/                 # PROJECT_SNAPSHOT.md, CAMERA_SETUP_GUIDE.md, SECURITY_AUDIT_2026.md, TECH_DEBT_BACKLOG.md, THIRD_PARTY_NOTICES.md, MULTI_TENANT_RLS_DESIGN.md, BETA_AND_PRIVACY_PLAN.md
 ├── simulator/            # send_test.py (webcam/folder) & rtsp_bridge.py
 ├── Dockerfile
 └── docker-compose.yml
@@ -93,6 +98,7 @@ docker compose stop
 docker compose up -d
 
 # Chạy bộ kiểm thử & kiểm tra bảo mật bên trong container
+docker compose exec -T homeguard python backend/scripts/test_deep_regression.py
 docker compose exec -T homeguard python backend/scripts/test_web_notifications.py
 docker compose exec -T homeguard python backend/scripts/test_phase8_vision_cascade.py
 docker compose exec -T homeguard python backend/scripts/test_camera_compat.py
@@ -112,9 +118,11 @@ docker compose --profile bridge up -d rtsp-bridge
 
 ---
 
-## Kết nối Camera thật
+## Kết nối Camera thật & Chế độ Gia đình / Quản trị
 
-Xem hướng dẫn từng hãng (Hikvision, Dahua, Imou/EZVIZ/Tapo, HTTP Push, RTSP Bridge, sửa lỗi NAT/Passive FTP & đồng hồ lệch) tại [docs/CAMERA_SETUP_GUIDE.md](docs/CAMERA_SETUP_GUIDE.md) hoặc mở tab **`Kết nối`** ngay trong mục **Camera & ROI** trên giao diện web để xem chẩn đoán real-time.
+- **Kết nối đa camera:** Xem hướng dẫn từng hãng (Hikvision, Dahua, Imou/EZVIZ/Tapo/Yoosee/VIGI/Reolink/KBVision, ESP32-CAM HTTP Push, RTSP Bridge, sửa lỗi NAT/Passive FTP & đồng hồ lệch) tại [docs/CAMERA_SETUP_GUIDE.md](docs/CAMERA_SETUP_GUIDE.md) hoặc mở tab **`Kết nối`** trong **Camera & ROI** để chạy **Wizard 4 bước** kèm chẩn đoán SSE real-time.
+- **Chuyển chế độ `Gia đình` ↔ `Quản trị` & Cỡ chữ:** Người dùng có quyền `admin` chuyển nhanh giữa **`Gia đình`** (dễ dùng cho ông bà/bố mẹ) và **`Quản trị`** (đầy đủ 8 mục) hoặc chỉnh **`Chữ lớn`** ngay trong **Quản trị & Cài đặt → `Công cụ & Giao diện`** (tài khoản `viewer` mặc định dùng giao diện đơn giản).
+- **Dọn dữ liệu an toàn:** Vào **Quản trị & Cài đặt → `Dọn dẹp & Dung lượng`** để xem thống kê đĩa, dọn sự kiện theo Thùng rác/số ngày (có `Xem trước số lượng`, mặc định giữ sự kiện gắn sao, yêu cầu Sudo `428`), chạy Orphan GC hoặc xóa thông báo; bảng `audit_logs` luôn giữ Append-Only để chống xóa dấu vết.
 
 ---
 
@@ -195,4 +203,7 @@ Xem hướng dẫn từng hãng (Hikvision, Dahua, Imou/EZVIZ/Tapo, HTTP Push, R
 - **Tài liệu kỹ thuật chi tiết (Schema, API, ENV, Design System, Changelog):** [docs/PROJECT_SNAPSHOT.md](docs/PROJECT_SNAPSHOT.md)
 - **Hướng dẫn kết nối đa camera (10 hãng VN, FTP/FTPS, RTSP Bridge):** [docs/CAMERA_SETUP_GUIDE.md](docs/CAMERA_SETUP_GUIDE.md)
 - **Kiểm toán bảo mật (Frigate 2025–2026 & OWASP):** [docs/SECURITY_AUDIT_2026.md](docs/SECURITY_AUDIT_2026.md)
+- **Danh mục nợ kỹ thuật & độ tin cậy:** [docs/TECH_DEBT_BACKLOG.md](docs/TECH_DEBT_BACKLOG.md)
 - **Kiểm kê giấy phép mã nguồn mở & AI Model:** [docs/THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md)
+- **Thiết kế mở rộng Multi-Tenant PostgreSQL 17 RLS:** [docs/MULTI_TENANT_RLS_DESIGN.md](docs/MULTI_TENANT_RLS_DESIGN.md)
+- **Kế hoạch Closed Beta (5–20 hộ/shop) & Quyền riêng tư VN:** [docs/BETA_AND_PRIVACY_PLAN.md](docs/BETA_AND_PRIVACY_PLAN.md)

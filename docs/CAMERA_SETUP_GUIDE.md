@@ -58,9 +58,14 @@ $env:CAM_SAN_VUON_TOKEN = "<INGEST_TOKEN_TRONG_WEB>"
 python simulator/rtsp_bridge.py --config simulator/rtsp_cameras.json
 ```
 
-### HTTP Push (`POST /api/ingest/{camera_id}`)
+### HTTP Push (`POST /api/ingest/{camera_id}`) & Công cụ trong Wizard
+Trong **Bước 2–3** của `CameraSetupWizard.jsx`:
+- **Bộ chọn nhanh địa chỉ server:** chọn nhanh giữa `IP LAN`, `localhost` hoặc `Tailscale` (`*.ts.net`); tự động hiển thị cảnh báo nếu backend đang cấu hình `FTP_PUBLIC_HOST=localhost:2121` (`ftp_public_host_is_local=true`).
+- **Tách riêng lệnh PowerShell trên Windows:** ngoài mẫu `curl` Linux/macOS và JSON ESP32-CAM, Wizard xuất sẵn tab **`curl.exe` (Windows PowerShell)** để tránh lỗi alias `Invoke-WebRequest` của `curl` trên Windows.
+- **Badge SSE & độ tươi ảnh thật:** luồng SSE (`GET /api/stream/events`) hiển thị trạng thái kết nối real-time theo dấu thời gian thật — tự gắn nhãn quá hạn nếu ảnh cũ `> 15 phút` hoặc camera đang `OFFLINE`, và ghi rõ nguồn nhận gần nhất (`WEBCAM` / `RTSP` / `FTP` / `HTTP`).
+
 ```bash
-# Multipart (Script / NVR)
+# Multipart (Script / NVR / Linux-macOS)
 curl -X POST "http://localhost:8000/api/ingest/<CAMERA_ID>" \
   -H "X-Camera-Token: <INGEST_TOKEN>" \
   -F "file=@snapshot.jpg"
@@ -70,6 +75,11 @@ curl -X POST "http://localhost:8000/api/ingest/<CAMERA_ID>" \
   -H "Authorization: Bearer <INGEST_TOKEN>" \
   -H "Content-Type: image/jpeg" \
   --data-binary @snapshot.jpg
+```
+
+```powershell
+# Windows PowerShell (dung curl.exe)
+curl.exe -X POST "http://localhost:8000/api/ingest/<CAMERA_ID>" -H "X-Camera-Token: <INGEST_TOKEN>" -F "file=@snapshot.jpg"
 ```
 
 ---

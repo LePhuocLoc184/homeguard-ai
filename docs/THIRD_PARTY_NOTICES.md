@@ -1,6 +1,6 @@
 # HomeGuard AI — Third-Party Notices & License Inventory
 
-> **Ngày kiểm kê:** `2026-12-30` | **Phạm vi:** `backend/requirements.txt`, `backend/requirements-export.txt`, `frontend/package.json`, `simulator/requirements.txt`, và các mô hình AI tham chiếu trong mã nguồn.
+> **Ngày kiểm kê:** `2026-12-30` (đối chiếu sau merge **UI/UX v2**: không bổ sung package runtime mới — giữ nguyên `18` gói Python trong `backend/requirements.txt`, `postcss ^8.4.49`, `tailwindcss ^3.4.17`, không cài `framer-motion` hay UI kit nặng). | **Phạm vi:** `backend/requirements.txt`, `backend/requirements-export.txt`, `frontend/package.json`, `simulator/requirements.txt`, và các mô hình AI tham chiếu trong mã nguồn.
 > Các mục cần đối chiếu tệp `LICENSE`/`METADATA` trong gói cài đặt thực tế được gắn nhãn **`[CẦN XÁC MINH LICENSE GỐC]`**.
 
 ---

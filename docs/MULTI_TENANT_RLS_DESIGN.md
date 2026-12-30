@@ -1,6 +1,7 @@
 # HomeGuard AI — Thiết kế Kiến trúc Multi-Tenant & PostgreSQL 17 RLS
 
-> **Trạng thái hiện tại:** `Single-Household Ready` | **Multi-Tenant SaaS:** `Chưa bật RLS` (tài liệu thiết kế mở rộng từ `HEAD d78a168`, **không** sửa mã nguồn hay database đang chạy).
+> **Trạng thái hiện tại:** `Single-Household Ready` | **Multi-Tenant SaaS:** `Chưa bật RLS` (tài liệu thiết kế mở rộng từ `main` tại `919be29`, **không** sửa mã nguồn hay database đang chạy).
+> **Ghi chú UI/UX v2:** Đã có lớp `ui_profile` (`family` / `admin` + cấu trúc `shop` ở trạng thái disabled trong `frontend/src/data/uiLabels.js`) sẵn sàng ánh xạ theo từng loại `tenant` (`home_4cam` vs `shop_8cam`) khi bật RLS.
 > **Mục tiêu:** Chuyển đổi an toàn từ mô hình 1 hộ gia đình (`15` bảng ORM trong `backend/app/models.py`) sang kiến trúc **Multi-Tenant cách ly cứng ở tầng PostgreSQL 17 (`Row-Level Security`)**, tương thích PgBouncer transaction pooling và không rò rỉ dữ liệu qua RAM/SSE/Storage/FTP.
 
 ---
