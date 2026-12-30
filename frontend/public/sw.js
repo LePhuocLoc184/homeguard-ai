@@ -1,23 +1,61 @@
 /* HomeGuard AI Service Worker — W3C Web Push (VAPID) + iPhone PWA Deep-Linking */
 /* Security rule: NEVER cache /api/*, /storage/*, /api/media/*, or /api/stream/* */
 
-self.addEventListener('install', (event) => {
+const CACHE_NAME = 'homeguard-shell-v2';
+
+self.addEventListener('install', () => {
   self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((k) => k !== CACHE_NAME)
+            .map((k) => caches.delete(k))
+        )
+      )
+      .then(() => self.clients.claim())
+  );
 });
 
 self.addEventListener('fetch', (event) => {
+  if (event.request.method !== 'GET') return;
+
   const url = new URL(event.request.url);
+  if (url.origin !== self.location.origin) return;
+
+  // Never intercept APIs, SSE streams, uploaded media, or hashed JS/CSS assets
   if (
     url.pathname.startsWith('/api/') ||
-    url.pathname.startsWith('/storage/')
+    url.pathname.startsWith('/storage/') ||
+    url.pathname.startsWith('/assets/')
   ) {
     return;
   }
-  // Network-first passthrough (avoid stale JS/CSS chunks)
+
+  // Network-first ONLY for HTML navigation / root shell (fallback cache when offline)
+  const isNav =
+    event.request.mode === 'navigate' ||
+    url.pathname === '/' ||
+    url.pathname === '/index.html';
+
+  if (isNav) {
+    event.respondWith(
+      fetch(event.request)
+        .then((resp) => {
+          if (resp && resp.ok && resp.type === 'basic') {
+            const copy = resp.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy)).catch(() => {});
+          }
+          return resp;
+        })
+        .catch(() => caches.match(event.request).then((hit) => hit || caches.match('/')))
+    );
+  }
 });
 
 self.addEventListener('push', (event) => {

@@ -26,6 +26,8 @@ import Badge from './ui/Badge';
 import Skeleton from './ui/Skeleton';
 import EmptyState from './ui/EmptyState';
 import SegmentedControl from './ui/SegmentedControl';
+import DropdownMenu from './ui/DropdownMenu';
+import ConfirmDialog from './ui/ConfirmDialog';
 import { formatDateTimeVN, formatTimeVN } from '../utils/datetime';
 import {
   detectDeviceContext,
@@ -87,7 +89,8 @@ const PREF_ITEMS = [
 export default function NotificationDrawer({
   open,
   onClose,
-  unreadCount,
+  isAdmin = false,
+  unreadCount = 0,
   onUnreadChange,
   onNavigateDeepLink,
   onToast,
@@ -100,7 +103,11 @@ export default function NotificationDrawer({
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [actingId, setActingId] = useState('');
+  const [clearingBusy, setClearingBusy] = useState(false);
+  const [cleanupMenuOpen, setCleanupMenuOpen] = useState(false);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [brokenThumbs, setBrokenThumbs] = useState({});
+  const cleanupBtnRef = React.useRef(null);
 
   // Push settings state
   const [pushInfo, setPushInfo] = useState(null);
@@ -167,6 +174,41 @@ export default function NotificationDrawer({
       if (onToast) onToast('success', 'Đã đánh dấu đọc hết thông báo.');
     } catch (err) {
       if (onToast) onToast('error', err.message);
+    }
+  };
+
+  const handleDeleteOne = async (n) => {
+    try {
+      const res = await api.deleteNotification(n.id);
+      setItems((prev) => prev.filter((x) => x.id !== n.id));
+      if (onUnreadChange && res?.unread_count !== undefined) {
+        onUnreadChange(res.unread_count);
+      }
+    } catch (err) {
+      if (onToast) onToast('error', err.message);
+    }
+  };
+
+  const handleBulkClear = async (mode, olderThanDays = 7) => {
+    setConfirmClearAll(false);
+    setClearingBusy(true);
+    try {
+      const res = await api.clearNotifications({
+        mode,
+        older_than_days: olderThanDays,
+        dry_run: false,
+      });
+      if (onUnreadChange && res?.unread_count !== undefined) {
+        onUnreadChange(res.unread_count);
+      }
+      await loadNotifications(null, false);
+      if (onToast) {
+        onToast('success', `Đã dọn ${res.deleted_count || 0} thông báo.`);
+      }
+    } catch (err) {
+      if (onToast) onToast('error', err.message);
+    } finally {
+      setClearingBusy(false);
     }
   };
 
@@ -308,16 +350,81 @@ export default function NotificationDrawer({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            {panelView === 'list' && unreadCount > 0 && (
-              <button
-                type="button"
-                onClick={handleMarkAllRead}
-                className="inline-flex min-h-[38px] sm:min-h-[30px] items-center gap-1 rounded-lg border border-line bg-subtle px-2.5 text-[11px] font-medium text-ink hover:border-strong"
-                title="Đánh dấu tất cả đã đọc"
-              >
-                <CheckCheck className="h-3.5 w-3.5" />
-                <span>Đọc hết</span>
-              </button>
+            {panelView === 'list' && (
+              <div className="relative">
+                <button
+                  ref={cleanupBtnRef}
+                  type="button"
+                  disabled={clearingBusy}
+                  onClick={() => setCleanupMenuOpen((v) => !v)}
+                  className="inline-flex min-h-[38px] sm:min-h-[30px] items-center gap-1 rounded-lg border border-line bg-subtle px-2.5 text-[11px] font-medium text-ink hover:border-strong disabled:opacity-50"
+                  title="Dọn gọn thông báo"
+                >
+                  <CheckCheck className="h-3.5 w-3.5" />
+                  <span>{clearingBusy ? 'Đang dọn...' : 'Dọn gọn ▾'}</span>
+                </button>
+                <DropdownMenu
+                  open={cleanupMenuOpen}
+                  onClose={() => setCleanupMenuOpen(false)}
+                  triggerRef={cleanupBtnRef}
+                  align="right"
+                  widthClass="sm:w-56"
+                  ariaLabel="Tùy chọn dọn gọn thông báo"
+                >
+                  <div className="space-y-1 text-xs">
+                    <button
+                      type="button"
+                      disabled={unreadCount === 0}
+                      onClick={() => {
+                        setCleanupMenuOpen(false);
+                        handleMarkAllRead();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-ink hover:bg-subtle disabled:opacity-45"
+                    >
+                      <CheckCheck className="h-3.5 w-3.5 text-muted" />
+                      <span>Đọc hết tất cả</span>
+                    </button>
+                    {isAdmin && (
+                      <>
+                        <div className="my-1 border-t border-line" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCleanupMenuOpen(false);
+                            handleBulkClear('read');
+                          }}
+                          className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-ink hover:bg-subtle"
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-muted" />
+                          <span>Xóa thông báo đã đọc</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCleanupMenuOpen(false);
+                            handleBulkClear('older_than_days', 7);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-ink hover:bg-subtle"
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-muted" />
+                          <span>Xóa thông báo cũ &gt; 7 ngày</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCleanupMenuOpen(false);
+                            setConfirmClearAll(true);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[var(--status-danger)] hover:bg-[var(--status-danger-soft)]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>Xóa tất cả thông báo</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </DropdownMenu>
+              </div>
             )}
             <button
               type="button"
@@ -408,9 +515,23 @@ export default function NotificationDrawer({
                                 <Badge tone="brand">Mới</Badge>
                               )}
                             </div>
-                            <span className="text-[11px] text-muted tabular-nums">
-                              {formatTimeVN(n.created_at)}
-                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[11px] text-muted tabular-nums">
+                                {formatTimeVN(n.created_at)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleDeleteOne(n);
+                                }}
+                                aria-label="Xóa thông báo"
+                                title="Xóa thông báo này"
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted hover:bg-subtle hover:text-[var(--status-danger-ink)] transition-colors"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
                           </div>
 
                           <div
@@ -675,6 +796,15 @@ export default function NotificationDrawer({
           </div>
         )}
       </aside>
+      <ConfirmDialog
+        open={confirmClearAll}
+        title="Xóa tất cả thông báo?"
+        message="Toàn bộ thông báo trong Trung tâm Thông báo sẽ bị xóa vĩnh viễn (không ảnh hưởng lịch sử sự kiện và nhật ký bảo mật). Có thể cần xác nhận Sudo."
+        confirmLabel="Xóa tất cả"
+        danger
+        onConfirm={() => handleBulkClear('all')}
+        onCancel={() => setConfirmClearAll(false)}
+      />
     </div>
   );
 }

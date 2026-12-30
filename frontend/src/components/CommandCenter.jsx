@@ -17,6 +17,10 @@ import {
   MoreVertical,
   Crosshair,
   ShieldCheck,
+  Home,
+  Plane,
+  MoonStar,
+  ZoomIn,
 } from 'lucide-react';
 import { api } from '../api/client';
 import Card from './ui/Card';
@@ -27,12 +31,14 @@ import EmptyState from './ui/EmptyState';
 import AnimatedNumber from './ui/AnimatedNumber';
 import SegmentedControl from './ui/SegmentedControl';
 import HoldSosButton from './ui/HoldSosButton';
+import ImageLightbox from './ui/ImageLightbox';
 import {
   formatTimeVN,
   getVNDateKey,
   parseServerDate,
   remainingMinutesFromUtc,
 } from '../utils/datetime';
+import { formatFriendlyEvent, getAlertLabel, getModeLabel } from '../data/uiLabels';
 
 function formatRelativeAge(isoStr, nowMs) {
   const dt = parseServerDate(isoStr);
@@ -115,6 +121,7 @@ export default function CommandCenter({
   todayHourly = [],
   sseConnected = false,
   isAdmin,
+  uiProfile = 'admin',
   onRefresh,
   onOpenWallboard,
   onSetModeWithOptions,
@@ -134,6 +141,8 @@ export default function CommandCenter({
   const [brokenImgUrls, setBrokenImgUrls] = useState({});
   const [openCamMenuId, setOpenCamMenuId] = useState(null);
   const [camActionBusyId, setCamActionBusyId] = useState(null);
+  const [familyLightboxSlides, setFamilyLightboxSlides] = useState([]);
+  const [familyLightboxIdx, setFamilyLightboxIdx] = useState(-1);
 
   const nowMs = Date.now();
   const todayStr = getVNDateKey(new Date());
@@ -304,6 +313,267 @@ export default function CommandCenter({
 
   const hasAlerts = attentionEvents.length > 0;
 
+  // ================== FAMILY MODE (Elderly-friendly 3-second clarity) ==================
+  if (uiProfile === 'family') {
+    const familyLatest = recentEvents.slice(0, 5);
+    const familyModes = [
+      { id: 'home', label: 'Ở nhà', icon: Home },
+      { id: 'away', label: 'Ra ngoài', icon: Plane },
+      { id: 'night', label: 'Ngủ đêm', icon: MoonStar },
+    ];
+    const currentMode = status?.house_mode || 'home';
+
+    return (
+      <div className="space-y-6">
+        {/* 1. Single Clear Hero Status Card */}
+        <Card
+          elevated
+          padding="p-5 sm:p-6"
+          className={`border-2 ${
+            hasAlerts
+              ? 'border-[var(--status-danger-border)] bg-[var(--status-danger-soft)]'
+              : 'border-[var(--status-safe-border)] bg-[var(--status-safe-soft)]'
+          }`}
+        >
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-3.5">
+              <div
+                className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl ${
+                  hasAlerts
+                    ? 'bg-[#DC2626] text-white'
+                    : 'bg-[#15803D] text-white'
+                }`}
+              >
+                {hasAlerts ? (
+                  <ShieldAlert className="h-6 w-6" />
+                ) : (
+                  <ShieldCheck className="h-6 w-6" />
+                )}
+              </div>
+              <div>
+                <h1 className="text-lg sm:text-xl font-bold text-ink leading-snug">
+                  {hasAlerts
+                    ? `Có ${attentionEvents.length} việc cần xem ngay`
+                    : `Nhà đang an toàn · ${onlineCams}/${activeCams} camera đều ổn`}
+                </h1>
+                <p className="mt-1 text-xs sm:text-sm text-secondary capitalize">
+                  {formatFullDateVN(new Date())} • Cập nhật lúc {formatTimeVN(new Date().toISOString())}
+                </p>
+              </div>
+            </div>
+
+            {hasAlerts && (
+              <Button size="lg" variant="primary" onClick={() => onNavigate('timeline')}>
+                <span>Mở Nhật ký ngay</span>
+                <ArrowRight className="h-4 w-4" />
+              </Button>
+            )}
+          </div>
+        </Card>
+
+        {/* 2. Three Large Equal Mode Buttons (>= 52px) */}
+        <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
+          {familyModes.map((m) => {
+            const Icon = m.icon;
+            const active = currentMode === m.id;
+            return (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => onSetModeWithOptions && onSetModeWithOptions(m.id)}
+                className={`pressable flex min-h-[56px] flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2 rounded-2xl border px-3 py-2.5 text-sm font-semibold transition-colors ${
+                  active
+                    ? 'border-accent bg-accent text-accent-fg shadow-[var(--shadow-md)]'
+                    : 'border-line bg-surface text-ink shadow-[var(--shadow-sm)] hover:border-accent-border hover:bg-subtle'
+                }`}
+              >
+                <Icon className="h-5 w-5 shrink-0" />
+                <span>{m.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* 3. Large Readable Cameras (1 col mobile / 2 col desktop) */}
+        <section className="space-y-3">
+          <h2 className="text-base sm:text-lg font-semibold text-ink">Camera trong nhà</h2>
+          {cameras.length === 0 ? (
+            <EmptyState
+              icon={Camera}
+              title="Chưa có camera nào"
+              description="Nhờ quản trị viên kết nối camera để xem hình tại đây."
+            />
+          ) : (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              {cameras.map((cam) => (
+                <Card
+                  key={cam.id}
+                  padding="p-0"
+                  interactive
+                  onClick={() => onNavigate('timeline', { cameraId: cam.id })}
+                  className="overflow-hidden rounded-2xl"
+                >
+                  <div className="relative aspect-video bg-subtle">
+                    {cam.last_snapshot_url && brokenImgUrls[cam.id] !== cam.last_snapshot_url ? (
+                      <img
+                        src={cam.last_snapshot_url}
+                        alt={cam.name}
+                        loading="lazy"
+                        onError={() =>
+                          setBrokenImgUrls((prev) => ({
+                            ...prev,
+                            [cam.id]: cam.last_snapshot_url,
+                          }))
+                        }
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-full flex-col items-center justify-center gap-1.5 text-muted">
+                        <VideoOff className="h-6 w-6 opacity-70" />
+                        <span className="text-sm">Chưa có ảnh mới</span>
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex items-center justify-between gap-3 p-4">
+                    <div className="min-w-0">
+                      <div className="truncate text-base font-semibold text-ink">{cam.name}</div>
+                      <div
+                        className={`text-sm font-medium ${
+                          cam.is_offline ? 'text-[var(--status-danger)]' : 'text-[var(--status-safe)]'
+                        }`}
+                      >
+                        {cam.is_offline ? 'Đang mất kết nối' : 'Đang xem ổn'}
+                      </div>
+                    </div>
+                    <Badge dot tone={cam.is_offline ? 'danger' : 'safe'}>
+                      {cam.is_offline ? 'Mất kết nối' : 'Ổn định'}
+                    </Badge>
+                  </div>
+                </Card>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* 4. Recent Friendly Events (3-5 latest, 2 large buttons: Ổn rồi / Xem ảnh to) */}
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-base sm:text-lg font-semibold text-ink">Việc mới vừa diễn ra</h2>
+            <Button size="sm" variant="secondary" onClick={() => onNavigate('timeline')}>
+              <span>Xem tất cả</span>
+              <ArrowRight className="h-4 w-4" />
+            </Button>
+          </div>
+
+          {familyLatest.length === 0 ? (
+            <EmptyState
+              icon={CheckCircle2}
+              title="Chưa có sự việc nào mới"
+              description="Nhà cửa đang yên ổn."
+            />
+          ) : (
+            <div className="space-y-3">
+              {familyLatest.map((ev) => {
+                const imgSrc = ev.annotated_image_url || ev.thumbnail_url || ev.raw_image_url;
+                return (
+                  <Card key={ev.id} padding="p-4" className="space-y-3">
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+                      {imgSrc && brokenImgUrls[`ev-${ev.id}`] !== imgSrc ? (
+                        <img
+                          src={imgSrc}
+                          alt={ev.camera_name || 'Ảnh sự kiện'}
+                          loading="lazy"
+                          onError={() =>
+                            setBrokenImgUrls((prev) => ({ ...prev, [`ev-${ev.id}`]: imgSrc }))
+                          }
+                          className="aspect-video w-full sm:w-44 shrink-0 rounded-xl border border-line object-cover bg-subtle"
+                        />
+                      ) : (
+                        <div className="flex aspect-video w-full sm:w-44 shrink-0 items-center justify-center rounded-xl border border-line bg-subtle text-muted">
+                          <VideoOff className="h-5 w-5 opacity-70" />
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge
+                            dot
+                            tone={ev.alert_level === 'RED' || ev.fall_detected ? 'danger' : ev.alert_level === 'YELLOW' ? 'warn' : 'safe'}
+                          >
+                            {getAlertLabel(ev.alert_level, ev.fall_detected, 'family')}
+                          </Badge>
+                          <span className="text-xs text-muted tabular-nums">
+                            {formatTimeVN(ev.created_at).slice(0, 5)}
+                          </span>
+                        </div>
+                        <p className="text-base font-semibold text-ink leading-snug">
+                          {formatFriendlyEvent(ev, 'family')}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <Button
+                        size="lg"
+                        variant={ev.acknowledged ? 'subtle' : 'success'}
+                        disabled={ev.acknowledged}
+                        onClick={() => onQuickActionEvent && onQuickActionEvent(ev.id, 'ack')}
+                      >
+                        <CheckCircle2 className="h-4 w-4" />
+                        <span>{ev.acknowledged ? 'Đã yên tâm' : 'Ổn rồi'}</span>
+                      </Button>
+                      <Button
+                        size="lg"
+                        variant="secondary"
+                        disabled={!imgSrc}
+                        onClick={() => {
+                          if (!imgSrc) return;
+                          setFamilyLightboxSlides([
+                            {
+                              src: imgSrc,
+                              title: ev.camera_name || 'Camera',
+                              subtitle: formatFriendlyEvent(ev, 'family'),
+                            },
+                          ]);
+                          setFamilyLightboxIdx(0);
+                        }}
+                      >
+                        <ZoomIn className="h-4 w-4" />
+                        <span>Xem ảnh to</span>
+                      </Button>
+                    </div>
+                  </Card>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* 5. Isolated Bottom SOS Card (Hold 1.5s prevents accidental scroll taps) */}
+        {onTriggerPanic && (
+          <Card className="border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <div className="text-sm font-bold text-[var(--status-danger)]">
+                Cần trợ giúp khẩn cấp?
+              </div>
+              <p className="text-xs text-secondary">
+                Nhấn và giữ nút đỏ 1,5 giây để báo động tới người thân.
+              </p>
+            </div>
+            <HoldSosButton onTrigger={() => onTriggerPanic('Gia đình SOS')} />
+          </Card>
+        )}
+
+        <ImageLightbox
+          open={familyLightboxIdx >= 0}
+          slides={familyLightboxSlides}
+          index={Math.max(0, familyLightboxIdx)}
+          onIndexChange={setFamilyLightboxIdx}
+          onClose={() => setFamilyLightboxIdx(-1)}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       {/* 1. Welcome & Hero Status Strip (scannable in 2 seconds) */}
@@ -393,7 +663,7 @@ export default function CommandCenter({
                     : 'Hệ thống bình thường'}
                 </span>
                 <Badge tone="brand" dot>
-                  {MODE_LABELS[status?.house_mode || 'home'] || 'Ở nhà'}
+                  {getModeLabel(status?.house_mode || 'home', uiProfile)}
                 </Badge>
               </div>
               <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-muted tabular-nums">
@@ -1149,7 +1419,7 @@ export default function CommandCenter({
                         dot
                         tone={ev.alert_level === 'RED' || ev.fall_detected ? 'danger' : 'warn'}
                       >
-                        {ev.fall_detected ? 'TÉ NGÃ' : ev.alert_level}
+                        {getAlertLabel(ev.alert_level, ev.fall_detected, uiProfile)}
                       </Badge>
                       <span className="truncate text-xs font-semibold text-ink">
                         {ev.camera_name}
@@ -1159,7 +1429,7 @@ export default function CommandCenter({
                       </span>
                     </div>
                     <div className="line-clamp-2 text-xs font-medium text-secondary leading-snug">
-                      {ev.ai_description || ev.notes}
+                      {formatFriendlyEvent(ev, uiProfile)}
                     </div>
                   </div>
                 </div>

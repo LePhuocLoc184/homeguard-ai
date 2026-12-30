@@ -18,6 +18,7 @@ import {
   Sparkles,
   VideoOff,
   MoreHorizontal,
+  ZoomIn,
 } from 'lucide-react';
 import { api } from '../api/client';
 import Card from './ui/Card';
@@ -36,6 +37,7 @@ import {
   formatTimeVN,
   getDateGroupLabelVN,
 } from '../utils/datetime';
+import { formatFriendlyEvent, getAlertLabel, getUiProfileConfig } from '../data/uiLabels';
 
 const VIEW_TABS = [
   { id: 'list', label: 'Danh sách đơn' },
@@ -52,6 +54,8 @@ export default function EventTimeline({
   initialHour = null,
   initialEventId = null,
   isAdmin = true,
+  uiProfile = 'admin',
+  onOpenCleanup,
   onToast,
   onDataMutated,
 }) {
@@ -417,6 +421,160 @@ export default function EventTimeline({
     (startDate ? 1 : 0) +
     (endDate ? 1 : 0);
 
+  // Family Mode simplified 3-chip filter & 2-button large card layout
+  if (uiProfile === 'family') {
+    return (
+      <section className="space-y-4">
+        <div className="grid grid-cols-3 gap-2">
+          {[
+            ['', 'Tất cả'],
+            ['unack', 'Cần xem'],
+            ['starred', 'Đã lưu'],
+          ].map(([val, label]) => {
+            const active = quickFilter === val;
+            return (
+              <button
+                key={val}
+                type="button"
+                onClick={() => setQuickFilter(val)}
+                className={`pressable min-h-[48px] rounded-xl border px-3 py-2 text-sm font-semibold transition-colors ${
+                  active
+                    ? 'border-accent bg-accent text-accent-fg shadow-[var(--shadow-sm)]'
+                    : 'border-line bg-surface text-ink hover:bg-subtle'
+                }`}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
+
+        {loading ? (
+          <div className="space-y-3">
+            <EventCardSkeleton />
+            <EventCardSkeleton />
+          </div>
+        ) : groupedEvents.length === 0 ? (
+          <EmptyState
+            icon={CheckCircle2}
+            title="Không có sự việc nào"
+            description="Nhà cửa đang bình thường."
+          />
+        ) : (
+          <div className="space-y-5">
+            {groupedEvents.map((group) => (
+              <div key={group.label} className="space-y-3">
+                <div className="text-xs font-bold uppercase tracking-wider text-muted">
+                  {group.label} ({group.items.length})
+                </div>
+                <div className="space-y-3">
+                  {group.items.map(({ ev, idx }) => {
+                    const imgSrc = ev.thumbnail_url || ev.annotated_image_url;
+                    return (
+                      <Card key={ev.id} padding="p-4" className="space-y-3">
+                        <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+                          <div
+                            onClick={() => {
+                              setLightboxIdx(idx);
+                              setBurstIdx(0);
+                            }}
+                            className="aspect-video w-full sm:w-56 shrink-0 cursor-pointer overflow-hidden rounded-xl border border-line bg-subtle"
+                          >
+                            {imgSrc && !brokenImgIds[ev.id] ? (
+                              <img
+                                src={imgSrc}
+                                alt={ev.camera_name || `Sự kiện ${ev.id}`}
+                                loading="lazy"
+                                onError={() => setBrokenImgIds((p) => ({ ...p, [ev.id]: true }))}
+                                className="h-full w-full object-cover"
+                              />
+                            ) : (
+                              <div className="flex h-full w-full flex-col items-center justify-center gap-1 text-muted">
+                                <VideoOff className="h-6 w-6 opacity-70" />
+                                <span className="text-xs">Không có ảnh</span>
+                              </div>
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1 space-y-1.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Badge
+                                dot
+                                tone={
+                                  ev.alert_level === 'RED' || ev.fall_detected
+                                    ? 'danger'
+                                    : ev.alert_level === 'YELLOW'
+                                      ? 'warn'
+                                      : 'safe'
+                                }
+                              >
+                                {getAlertLabel(ev.alert_level, ev.fall_detected, 'family')}
+                              </Badge>
+                              <span className="text-xs font-medium text-muted tabular-nums">
+                                {ev.camera_name || ev.camera_id} • {formatTimeVN(ev.created_at).slice(0, 5)}
+                              </span>
+                            </div>
+                            <p className="text-base font-semibold text-ink leading-snug">
+                              {formatFriendlyEvent(ev, 'family')}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <Button
+                            size="lg"
+                            variant={ev.acknowledged ? 'subtle' : 'success'}
+                            disabled={ev.acknowledged}
+                            onClick={() =>
+                              runActionWithOptimisticUndo([ev.id], 'ack', 'Đã đánh dấu Ổn rồi.')
+                            }
+                          >
+                            <CheckCircle2 className="h-4 w-4" />
+                            <span>{ev.acknowledged ? 'Đã yên tâm' : 'Ổn rồi'}</span>
+                          </Button>
+                          <Button
+                            size="lg"
+                            variant="secondary"
+                            onClick={() => {
+                              setLightboxIdx(idx);
+                              setBurstIdx(0);
+                            }}
+                          >
+                            <ZoomIn className="h-4 w-4" />
+                            <span>Xem ảnh to</span>
+                          </Button>
+                        </div>
+                      </Card>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <ImageLightbox
+          open={Boolean(selectedEvent)}
+          slides={events.map((item) => {
+            const imgs =
+              item.id === selectedEvent?.id
+                ? getPairImages(item)
+                : { raw: item.raw_image_url, ann: item.annotated_image_url };
+            return {
+              src: imgs.ann || imgs.raw || item.thumbnail_url,
+              title: `${item.camera_name || item.camera_id} • ${formatTimeVN(item.created_at).slice(0, 5)}`,
+              subtitle: formatFriendlyEvent(item, 'family'),
+            };
+          })}
+          index={Math.max(0, lightboxIdx)}
+          onIndexChange={(nextIdx) => {
+            setLightboxIdx(nextIdx);
+            setBurstIdx(0);
+          }}
+          onClose={() => setLightboxIdx(-1)}
+        />
+      </section>
+    );
+  }
+
   return (
     <section className="space-y-4">
       {/* Print Header */}
@@ -600,6 +758,13 @@ export default function EventTimeline({
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
               <span className="tabular-nums">({total})</span>
             </Button>
+
+            {isAdmin && onOpenCleanup && (
+              <Button variant="subtle" size="sm" onClick={onOpenCleanup}>
+                <Trash2 className="h-3.5 w-3.5 text-muted" />
+                <span className="hidden lg:inline">Dọn lịch sử</span>
+              </Button>
+            )}
           </div>
         </div>
 
@@ -807,7 +972,7 @@ export default function EventTimeline({
         <div className="space-y-6">
           {groupedEvents.map((group) => (
             <div key={group.label} className="space-y-3">
-              <div className="sticky top-[calc(3.5rem+env(safe-area-inset-top))] sm:top-[60px] z-10 -mx-1 bg-canvas/90 px-2 py-1.5 backdrop-blur">
+              <div className="sticky top-[calc(3.5rem+env(safe-area-inset-top))] md:top-0 z-10 -mx-1 bg-canvas/90 px-2 py-1.5 backdrop-blur">
                 <span className="text-xs font-bold uppercase tracking-wider text-muted">
                   {group.label} ({group.items.length})
                 </span>
@@ -863,15 +1028,15 @@ export default function EventTimeline({
                         )}
                         <div className="relative z-10 pointer-events-none absolute left-2 top-2 flex flex-wrap gap-1">
                           <Badge tone={LEVEL_TONE[ev.alert_level] || 'green'}>
-                            {ev.fall_detected ? 'TÉ NGÃ' : ev.alert_level}
+                            {getAlertLabel(ev.alert_level, ev.fall_detected, uiProfile)}
                           </Badge>
                           {ev.burst_frames?.length > 1 && (
                             <Badge tone="neutral" className="tabular-nums bg-black/65 text-white border-white/15">
-                              Burst {ev.burst_frames.length}
+                              {getUiProfileConfig(uiProfile).badges.burst} ({ev.burst_frames.length})
                             </Badge>
                           )}
                           {(ev.suspicious_flags || []).some((fl) => fl.startsWith('tamper_')) && (
-                            <Badge tone="danger">Lệch / Che cam</Badge>
+                            <Badge tone="danger">{getUiProfileConfig(uiProfile).badges.tamper}</Badge>
                           )}
                           {(ev.suspicious_flags || []).includes('package_missing') && (
                             <Badge tone="danger">Mất hàng</Badge>
@@ -924,10 +1089,7 @@ export default function EventTimeline({
 
                         {/* Tier 2: Prominent AI Description (2-line scannable) */}
                         <p className="line-clamp-2 text-sm font-medium text-ink leading-snug">
-                          {ev.ai_description ||
-                            (ev.person_count > 0
-                              ? `Phát hiện ${ev.person_count} người trong chế độ ${ev.house_mode.toUpperCase()}.`
-                              : 'Không phát hiện người trong vùng giám sát.')}
+                          {formatFriendlyEvent(ev, uiProfile)}
                         </p>
 
                         {/* Tier 3: Streamlined Actions (An toàn, Lưu sao, Chi tiết, ... Overflow Menu) */}

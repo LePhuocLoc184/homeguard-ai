@@ -290,6 +290,21 @@ try {
       await page.waitForTimeout(300);
       await page.screenshot({ path: path.join(OUT_DIR, 'notifications-dark-1440x900.png') });
       await page.locator('button[aria-label="Đóng"]').first().click();
+
+      // Flow E2: AdminSystemView scroll check — Đăng xuất must stay pinned in viewport bottom
+      if (await navigateTab(page, 'Hệ thống', false)) {
+        await page.waitForTimeout(300);
+        await page.evaluate(() => {
+          const main = document.querySelector('main');
+          if (main) main.scrollTop = main.scrollHeight;
+        });
+        await page.waitForTimeout(200);
+        const logoutBox = await page.locator('aside button:has-text("Đăng xuất")').boundingBox();
+        if (!logoutBox || logoutBox.y + logoutBox.height > 902) {
+          hasFailure = true;
+          console.error('[E2E FAIL] Logout button shifted below viewport when scrolling main:', logoutBox);
+        }
+      }
     }
     await ctx.close();
 

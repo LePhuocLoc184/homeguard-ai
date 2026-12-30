@@ -22,6 +22,7 @@ from app.schemas import (
     IncidentStepResponse,
 )
 from app.services.auth_service import sign_media_url
+from app.services.cache_service import get_hot_cache
 from app.services.camera_service import storage_url_to_path, to_storage_url
 
 
@@ -591,3 +592,98 @@ def acknowledge_incident(db: Session, incident_id: str, username: str) -> int:
         db.add(ev)
     db.commit()
     return len(events)
+
+
+def _collect_event_storage_paths(event: Event) -> List[Path]:
+    """Resolve only canonical file paths strictly inside settings.storage_dir."""
+    settings = get_settings()
+    storage_root = settings.storage_dir.resolve()
+    candidates: List[Path] = []
+    seen = set()
+
+    def _add(raw_str: Optional[str]) -> None:
+        if not raw_str:
+            return
+        p = storage_url_to_path(raw_str)
+        if p is None:
+            return
+        try:
+            resolved = p.resolve()
+        except OSError:
+            return
+        if not resolved.is_relative_to(storage_root):
+            return
+        if resolved not in seen and resolved.is_file():
+            seen.add(resolved)
+            candidates.append(resolved)
+
+    for p_str in (
+        event.raw_image_path,
+        event.annotated_image_path,
+        event.thumbnail_path,
+        event.vehicle_crop_path,
+    ):
+        _add(p_str)
+    for fr in _safe_json_list(event.burst_frames_json):
+        for key in ("raw_image_url", "annotated_image_url", "thumbnail_url"):
+            _add(fr.get(key))
+    return candidates
+
+
+def purge_events(
+    db: Session,
+    mode: str,
+    older_than_days: int = 30,
+    include_starred: bool = False,
+    dry_run: bool = True,
+) -> dict:
+    """Preview or permanently purge events + storage files while optionally preserving starred events."""
+    q = db.query(Event)
+    if mode == "trash":
+        q = q.filter(Event.deleted_at.is_not(None))
+    elif mode == "older_than_days":
+        cutoff = datetime.now(timezone.utc) - timedelta(days=max(1, older_than_days))
+        q = q.filter(Event.created_at < cutoff)
+
+    preserved_starred = 0
+    if not include_starred:
+        preserved_starred = int(q.filter(Event.is_starred.is_(True)).count())
+        q = q.filter(Event.is_starred.is_(False))
+
+    targets = q.all()
+    unique_paths: set[Path] = set()
+    total_bytes = 0
+    for ev in targets:
+        for p in _collect_event_storage_paths(ev):
+            if p not in unique_paths:
+                unique_paths.add(p)
+                try:
+                    total_bytes += p.stat().st_size
+                except OSError:
+                    pass
+
+    deleted_events = 0
+    deleted_files = 0
+    if not dry_run:
+        for p in unique_paths:
+            try:
+                p.unlink(missing_ok=True)
+                deleted_files += 1
+            except OSError:
+                pass
+        for ev in targets:
+            db.delete(ev)
+            deleted_events += 1
+        db.flush()
+        get_hot_cache().invalidate("events")
+        get_hot_cache().invalidate("analytics")
+
+    return {
+        "dry_run": dry_run,
+        "mode": mode,
+        "matched_events": len(targets),
+        "deleted_events": deleted_events,
+        "deleted_files": deleted_files,
+        "estimated_freed_mb": round(total_bytes / (1024 * 1024), 2),
+        "preserved_starred": preserved_starred,
+    }

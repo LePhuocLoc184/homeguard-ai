@@ -11,6 +11,7 @@ import {
   ExternalLink,
   VideoOff,
   Clock,
+  Trash2,
 } from 'lucide-react';
 import { api } from '../api/client';
 import Card from './ui/Card';
@@ -19,7 +20,7 @@ import Badge from './ui/Badge';
 import { Input, Select } from './ui/Input';
 import ImageLightbox from './ui/ImageLightbox';
 
-const QUICK_CHIPS = [
+const QUICK_CHIPS_ADMIN = [
   { label: 'Trạng thái', cmd: '/status' },
   { label: 'Ở nhà', cmd: '/home' },
   { label: 'Vắng nhà', cmd: '/away' },
@@ -28,6 +29,13 @@ const QUICK_CHIPS = [
   { label: 'Dài ngày', cmd: '/vacation' },
   { label: 'Kiểm tra cam', cmd: 'Kiểm tra các camera lúc này' },
   { label: 'Báo cáo hôm nay', cmd: '/digest' },
+];
+
+const QUICK_CHIPS_FAMILY = [
+  { label: 'Nhà đang ổn không?', cmd: 'Nhà đang ổn không?' },
+  { label: 'Hôm nay ai về nhà?', cmd: 'Hôm nay ai về nhà?' },
+  { label: 'Tối nay bật ngủ đêm', cmd: '/night' },
+  { label: 'Có gì lạ không?', cmd: 'Hôm nay có gì lạ hay cảnh báo đáng chú ý không?' },
 ];
 
 function makeSessionId() {
@@ -44,6 +52,7 @@ const LEVEL_TONE = { GREEN: 'green', YELLOW: 'yellow', RED: 'red' };
 export default function AssistantChat({
   cameras = [],
   telegramHidden = true,
+  uiProfile = 'admin',
   onModeConfirmed,
   onNavigate,
   onToast,
@@ -65,9 +74,15 @@ export default function AssistantChat({
     }
   }, [messages, loading]);
 
-  const handleResetSession = () => {
+  const handleResetSession = async () => {
+    try {
+      await api.clearAssistantHistory(sessionId);
+    } catch {
+      // ignore offline session cache clear failure
+    }
     setSessionId(makeSessionId());
     setMessages([INITIAL_MSG]);
+    if (onToast) onToast('info', 'Đã xóa cuộc trò chuyện.');
   };
 
   const sendQuestion = async (textToSend) => {
@@ -172,27 +187,29 @@ export default function AssistantChat({
         </div>
 
         <div className="flex w-full sm:w-auto flex-wrap items-center gap-2">
-          <Select
-            value={cameraId}
-            onChange={(e) => setCameraId(e.target.value)}
-            className="min-w-0 flex-1 sm:w-56 sm:flex-none"
-          >
-            <option value="">Tự nhận diện camera trong câu hỏi</option>
-            {cameras.map((c) => (
-              <option key={c.id} value={c.id}>
-                Ưu tiên: {c.name}
-              </option>
-            ))}
-          </Select>
+          {uiProfile !== 'family' && (
+            <Select
+              value={cameraId}
+              onChange={(e) => setCameraId(e.target.value)}
+              className="min-w-0 flex-1 sm:w-56 sm:flex-none"
+            >
+              <option value="">Tự nhận diện camera trong câu hỏi</option>
+              {cameras.map((c) => (
+                <option key={c.id} value={c.id}>
+                  Ưu tiên: {c.name}
+                </option>
+              ))}
+            </Select>
+          )}
           <Button
             type="button"
             size="sm"
             variant="secondary"
             onClick={handleResetSession}
-            title="Xóa ngữ cảnh phiên chat hiện tại"
+            title="Xóa toàn bộ nội dung cuộc trò chuyện hiện tại"
           >
-            <RotateCcw className="h-3.5 w-3.5" />
-            <span>Phiên mới</span>
+            <Trash2 className="h-3.5 w-3.5" />
+            <span>Xóa cuộc trò chuyện</span>
           </Button>
         </div>
       </div>
@@ -490,15 +507,19 @@ export default function AssistantChat({
         )}
       </div>
 
-      {/* Horizontal Quick Command Chips (replaces /home ../digest bot commands) */}
+      {/* Horizontal Quick Command Chips */}
       <div className="touch-scroll-x flex shrink-0 items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
-        {QUICK_CHIPS.map((chip) => (
+        {(uiProfile === 'family' ? QUICK_CHIPS_FAMILY : QUICK_CHIPS_ADMIN).map((chip) => (
           <button
             key={chip.label}
             type="button"
             disabled={loading}
             onClick={() => sendQuestion(chip.cmd)}
-            className="pressable min-h-[40px] sm:min-h-[34px] shrink-0 whitespace-nowrap rounded-full border border-line bg-subtle px-3 py-1 text-xs font-medium text-ink transition-colors hover:border-accent-border hover:bg-accent-soft hover:text-accent-text disabled:opacity-50"
+            className={`pressable shrink-0 whitespace-nowrap rounded-full border border-line bg-subtle font-medium text-ink transition-colors hover:border-accent-border hover:bg-accent-soft hover:text-accent-text disabled:opacity-50 ${
+              uiProfile === 'family'
+                ? 'min-h-[46px] px-4 py-2 text-sm'
+                : 'min-h-[40px] sm:min-h-[34px] px-3 py-1 text-xs'
+            }`}
           >
             {chip.label}
           </button>

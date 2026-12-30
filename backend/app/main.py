@@ -6,7 +6,7 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
@@ -216,12 +216,27 @@ if frontend_dist.exists() and (frontend_dist / "index.html").exists():
 
     @app.get("/{full_path:path}", include_in_schema=False)
     def serve_spa(full_path: str):
-        candidate = frontend_dist / full_path
-        if full_path and candidate.is_file():
+        normalized = (full_path or "").lstrip("/")
+        candidate = (frontend_dist / normalized).resolve()
+        dist_root = frontend_dist.resolve()
+        if normalized and candidate.is_relative_to(dist_root) and candidate.is_file():
             resp = FileResponse(candidate)
-            if full_path in {"sw.js", "manifest.webmanifest"}:
+            if normalized in {"sw.js", "manifest.webmanifest"}:
                 resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
-            if full_path == "sw.js":
+            if normalized == "sw.js":
                 resp.headers["Service-Worker-Allowed"] = "/"
             return resp
-        return FileResponse(frontend_dist / "index.html")
+
+        static_exts = (
+            ".js", ".mjs", ".css", ".map", ".png", ".jpg", ".jpeg",
+            ".webp", ".svg", ".ico", ".woff", ".woff2", ".json", ".webmanifest",
+        )
+        if (
+            normalized.startswith(("assets/", "api/", "storage/"))
+            or Path(normalized).suffix.lower() in static_exts
+        ):
+            raise HTTPException(status_code=404, detail="Not Found")
+
+        resp = FileResponse(frontend_dist / "index.html")
+        resp.headers["Cache-Control"] = "no-cache, must-revalidate"
+        return resp

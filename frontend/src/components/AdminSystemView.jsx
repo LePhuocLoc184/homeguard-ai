@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, lazy, Suspense } from 'react';
 import {
   Server,
   Trash2,
@@ -21,7 +21,15 @@ import {
   Send,
   HardDrive,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Database,
+  FlaskConical,
+  Sparkles,
+  Sliders,
+  BellOff,
+  Store,
+  Users,
 } from 'lucide-react';
 import { api } from '../api/client';
 import Card from './ui/Card';
@@ -29,7 +37,10 @@ import Badge from './ui/Badge';
 import Button from './ui/Button';
 import ConfirmDialog from './ui/ConfirmDialog';
 import SegmentedControl from './ui/SegmentedControl';
+import Skeleton from './ui/Skeleton';
 import { formatDateTimeVN } from '../utils/datetime';
+
+const TestSimulator = lazy(() => import('./TestSimulator'));
 
 const inputCls =
   'w-full rounded-lg border border-line bg-elevated px-3 py-2 text-xs text-ink placeholder:text-muted/70';
@@ -110,16 +121,39 @@ function useCopy() {
   return [copied, copy];
 }
 
+const AUDIT_LIMIT = 20;
+
 export default function AdminSystemView({
   currentUser,
   status,
+  cameras = [],
+  initialSubTab = 'system',
+  initialSimulatorCameraId = '',
+  onEventCreated,
   onStatusRefresh,
   onToast,
   onUserRefresh,
   themePref,
   onChangeThemePref,
+  uiProfile = 'admin',
+  onChangeUiProfile,
+  fontScale = 'normal',
+  onToggleFontScale,
 }) {
   const isAdmin = currentUser?.role === 'admin';
+  const normalizeSubTab = useCallback(
+    (raw) => {
+      const allowed = isAdmin
+        ? ['system', 'security', 'cleanup', 'audit', 'tools']
+        : ['security', 'tools'];
+      return allowed.includes(raw) ? raw : isAdmin ? 'system' : 'security';
+    },
+    [isAdmin]
+  );
+  const [subTab, setSubTab] = useState(() => normalizeSubTab(initialSubTab));
+  useEffect(() => {
+    if (initialSubTab) setSubTab(normalizeSubTab(initialSubTab));
+  }, [initialSubTab, normalizeSubTab]);
   const [copied, copy] = useCopy();
 
   // Shared
@@ -137,6 +171,7 @@ export default function AdminSystemView({
   const [auditLogs, setAuditLogs] = useState([]);
   const [auditTotal, setAuditTotal] = useState(0);
   const [auditFilter, setAuditFilter] = useState('');
+  const [auditOffset, setAuditOffset] = useState(0);
   const [auditVerify, setAuditVerify] = useState(null);
   const [users, setUsers] = useState([]);
   const [newUser, setNewUser] = useState({ username: '', password: '', role: 'viewer' });
@@ -144,7 +179,7 @@ export default function AdminSystemView({
   const [newToken, setNewToken] = useState({ name: 'iPhone Shortcuts', scopes: ['mode:write'], expires_in_days: 365 });
   const [createdToken, setCreatedToken] = useState(null);
 
-  // Backup
+  // Backup & Cleanup
   const [includeSnapshots, setIncludeSnapshots] = useState(false);
   const [backupPass, setBackupPass] = useState('');
   const [restoreFile, setRestoreFile] = useState(null);
@@ -154,6 +189,16 @@ export default function AdminSystemView({
   const [confirmCleanup, setConfirmCleanup] = useState(false);
   const [orphanResult, setOrphanResult] = useState(null);
   const [confirmOrphanPurge, setConfirmOrphanPurge] = useState(false);
+  const [storageSummary, setStorageSummary] = useState(null);
+  const [purgeMode, setPurgeMode] = useState('trash');
+  const [purgeDays, setPurgeDays] = useState(30);
+  const [purgeIncludeStarred, setPurgeIncludeStarred] = useState(false);
+  const [purgePreview, setPurgePreview] = useState(null);
+  const [confirmEventPurge, setConfirmEventPurge] = useState(false);
+  const [notifClearMode, setNotifClearMode] = useState('read');
+  const [notifClearDays, setNotifClearDays] = useState(7);
+  const [notifPreview, setNotifPreview] = useState(null);
+  const [confirmNotifClear, setConfirmNotifClear] = useState(false);
   const [busy, setBusy] = useState('');
 
   // AI / Escalation settings
@@ -183,21 +228,27 @@ export default function AdminSystemView({
   const loadAdminData = useCallback(async () => {
     if (!isAdmin) return;
     try {
-      const [h, logs, u, toks] = await Promise.all([
+      const [h, logs, u, toks, stSummary] = await Promise.all([
         api.getSystemHealth(),
-        api.listAuditLogs({ action: auditFilter || undefined, limit: 30 }),
+        api.listAuditLogs({
+          action: auditFilter || undefined,
+          limit: AUDIT_LIMIT,
+          offset: auditOffset,
+        }),
         api.listUsers(),
         api.listApiTokens(),
+        api.getStorageSummary(),
       ]);
       setHealth(h);
       setAuditLogs(logs.items || []);
       setAuditTotal(logs.total || 0);
       setUsers(u);
       setApiTokens(toks);
+      setStorageSummary(stSummary);
     } catch (err) {
       onToast('error', err.message);
     }
-  }, [isAdmin, auditFilter, onToast]);
+  }, [isAdmin, auditFilter, auditOffset, onToast]);
 
   useEffect(() => {
     loadSessions();
@@ -330,6 +381,64 @@ export default function AdminSystemView({
       if (!dryRun) await loadAdminData();
     });
 
+  const handleEventPurgePreview = () =>
+    run('purge_events', async () => {
+      const res = await api.purgeEvents({
+        mode: purgeMode,
+        older_than_days: Number(purgeDays),
+        include_starred: purgeIncludeStarred,
+        dry_run: true,
+      });
+      setPurgePreview(res);
+      onToast(
+        'info',
+        `Dự kiến dọn ${res.matched_events} sự kiện (~${res.estimated_freed_mb} MB, giữ ${res.preserved_starred} gắn sao).`
+      );
+    });
+
+  const handleEventPurgeExecute = () =>
+    run('purge_events', async () => {
+      setConfirmEventPurge(false);
+      const res = await api.purgeEvents({
+        mode: purgeMode,
+        older_than_days: Number(purgeDays),
+        include_starred: purgeIncludeStarred,
+        dry_run: false,
+      });
+      setPurgePreview(null);
+      onToast(
+        'success',
+        `Đã xóa ${res.deleted_events} sự kiện & ${res.deleted_files} file (~${res.estimated_freed_mb} MB).`
+      );
+      if (onEventCreated) onEventCreated();
+      await loadAdminData();
+    });
+
+  const handleNotifClearPreview = () =>
+    run('clear_notifs', async () => {
+      const res = await api.clearNotifications({
+        mode: notifClearMode,
+        older_than_days: Number(notifClearDays),
+        dry_run: true,
+      });
+      setNotifPreview(res);
+      onToast('info', `Dự kiến xóa ${res.matched_count} thông báo.`);
+    });
+
+  const handleNotifClearExecute = () =>
+    run('clear_notifs', async () => {
+      setConfirmNotifClear(false);
+      const res = await api.clearNotifications({
+        mode: notifClearMode,
+        older_than_days: Number(notifClearDays),
+        dry_run: false,
+      });
+      setNotifPreview(null);
+      onToast('success', `Đã xóa ${res.deleted_count} thông báo.`);
+      if (onStatusRefresh) onStatusRefresh();
+      await loadAdminData();
+    });
+
   const handleCreateUser = (e) => {
     e.preventDefault();
     run('user', async () => {
@@ -370,30 +479,165 @@ export default function AdminSystemView({
   const tokenForGuide = createdToken?.raw_token || '<TOKEN_MODE_WRITE>';
   const curlSample = `curl -X POST "${hookUrl}" \\\n  -H "Authorization: Bearer ${tokenForGuide}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"house_mode":"away","source_label":"iphone"}'`;
 
+  const tabOptions = isAdmin
+    ? [
+        { id: 'system', label: 'Hệ thống', icon: Server },
+        { id: 'security', label: 'Người dùng & Bảo mật', icon: Shield },
+        { id: 'cleanup', label: 'Dọn dẹp & Dung lượng', icon: Trash2 },
+        { id: 'audit', label: 'Nhật ký kiểm toán', icon: ShieldCheck },
+        { id: 'tools', label: 'Công cụ & Giao diện', icon: Sliders },
+      ]
+    : [
+        { id: 'security', label: 'Tài khoản & Bảo mật', icon: Shield },
+        { id: 'tools', label: 'Giao diện', icon: Sliders },
+      ];
+
   return (
-    <div className="space-y-6">
-      {themePref && onChangeThemePref && (
-        <Card className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-semibold text-ink">Giao diện & Hiển thị</h2>
-            <p className="text-xs text-muted">
-              Warm Clean Paper (Sáng) hoặc Carbon Obsidian (Tối) — tự đồng bộ không chớp nền.
-            </p>
-          </div>
-          <SegmentedControl
-            options={[
-              { id: 'light', label: 'Sáng' },
-              { id: 'dark', label: 'Tối' },
-              { id: 'system', label: 'Hệ thống' },
-            ]}
-            value={themePref}
-            onChange={onChangeThemePref}
-            accent
-            className="w-full sm:w-64"
-          />
-        </Card>
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <SegmentedControl
+          options={tabOptions}
+          value={subTab}
+          onChange={setSubTab}
+          scrollable
+          accent
+          className="w-full"
+        />
+      </div>
+
+      {subTab === 'tools' && (
+        <div className="space-y-6">
+          <Card className="space-y-4">
+            <SectionTitle icon={Sliders} color="text-muted">
+              Chế độ giao diện & Trải nghiệm sử dụng
+            </SectionTitle>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+              {[
+                {
+                  id: 'family',
+                  title: 'Gia đình (Dễ dùng)',
+                  desc: 'Ít nút, chữ to rõ, thông báo giữ lâu hơn — phù hợp cho ông bà / người lớn tuổi.',
+                  icon: Users,
+                  disabled: false,
+                },
+                {
+                  id: 'admin',
+                  title: 'Quản trị (Đầy đủ)',
+                  desc: 'Đầy đủ biểu đồ, cài đặt ROI, khuôn mặt, lịch trình và nhật ký hệ thống.',
+                  icon: Shield,
+                  disabled: !isAdmin,
+                  badge: !isAdmin ? 'Chỉ Admin' : '',
+                },
+                {
+                  id: 'shop',
+                  title: 'Cửa hàng (Sắp bật)',
+                  desc: 'Preset theo dõi quầy thu ngân, giờ mở/đóng cửa hàng và lưu lượng khách.',
+                  icon: Store,
+                  disabled: true,
+                  badge: 'Sắp ra mắt',
+                },
+              ].map((opt) => {
+                const Icon = opt.icon;
+                const active = uiProfile === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={opt.disabled || !onChangeUiProfile}
+                    onClick={() => {
+                      if (!opt.disabled && onChangeUiProfile) {
+                        onChangeUiProfile(opt.id);
+                        onToast('success', `Đã chuyển sang chế độ ${opt.title}.`);
+                      }
+                    }}
+                    className={`flex flex-col items-start gap-1.5 rounded-xl border p-3.5 text-left transition ${
+                      opt.disabled
+                        ? 'cursor-not-allowed border-line bg-subtle/60 opacity-60'
+                        : active
+                          ? 'border-accent bg-accent-soft/50'
+                          : 'border-line bg-surface hover:border-strong'
+                    }`}
+                  >
+                    <div className="flex w-full items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink">
+                        <Icon className="h-4 w-4 text-muted" />
+                        <span>{opt.title}</span>
+                      </span>
+                      {active ? (
+                        <Badge tone="brand">Đang bật</Badge>
+                      ) : opt.badge ? (
+                        <Badge tone="neutral">{opt.badge}</Badge>
+                      ) : null}
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-muted">{opt.desc}</p>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 border-t border-line pt-4 sm:grid-cols-2">
+              {onToggleFontScale && (
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-semibold text-ink">Cỡ chữ dễ đọc</div>
+                    <div className="text-[11px] text-muted">
+                      Phóng to chữ và tăng vùng chạm nút (tối ưu cho điện thoại).
+                    </div>
+                  </div>
+                  <SegmentedControl
+                    options={[
+                      { id: 'normal', label: 'Chuẩn' },
+                      { id: 'large', label: 'Chữ lớn' },
+                    ]}
+                    value={fontScale}
+                    onChange={(v) => {
+                      if (v !== fontScale) onToggleFontScale();
+                    }}
+                    accent
+                    className="w-44 shrink-0"
+                  />
+                </div>
+              )}
+
+              {themePref && onChangeThemePref && (
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-semibold text-ink">Giao diện Sáng / Tối</div>
+                    <div className="text-[11px] text-muted">
+                      Warm Clean Paper hoặc Carbon Obsidian.
+                    </div>
+                  </div>
+                  <SegmentedControl
+                    options={[
+                      { id: 'light', label: 'Sáng' },
+                      { id: 'dark', label: 'Tối' },
+                      { id: 'system', label: 'Hệ thống' },
+                    ]}
+                    value={themePref}
+                    onChange={onChangeThemePref}
+                    accent
+                    className="w-56 shrink-0"
+                  />
+                </div>
+              )}
+            </div>
+          </Card>
+
+          {isAdmin && (
+            <Suspense fallback={<Skeleton className="h-64 w-full" />}>
+              <TestSimulator
+                cameras={cameras}
+                initialCameraId={initialSimulatorCameraId}
+                telegramHidden={status?.telegram_ui_hidden ?? true}
+                onEventCreated={onEventCreated}
+              />
+            </Suspense>
+          )}
+        </div>
       )}
 
+      {subTab === 'security' && (
+        <>
       {/* ============ ACCOUNT SECURITY (all roles) ============ */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         {/* 2FA */}
@@ -576,8 +820,10 @@ export default function AdminSystemView({
           ))}
         </div>
       </Card>
+        </>
+      )}
 
-      {isAdmin && (
+      {isAdmin && subTab === 'system' && (
         <>
           {/* ============ SYSTEM & MODEL HEALTH ============ */}
           <Card className="space-y-4">
@@ -994,7 +1240,11 @@ export default function AdminSystemView({
               )}
             </Card>
           </div>
+        </>
+      )}
 
+      {isAdmin && subTab === 'security' && (
+        <>
           {/* ============ AUTOMATION TOKENS & iPHONE SHORTCUTS ============ */}
           <Card className="space-y-4">
             <SectionTitle icon={Link2} color="text-muted">
@@ -1253,7 +1503,262 @@ export default function AdminSystemView({
               </table>
             </div>
           </Card>
+        </>
+      )}
 
+      {isAdmin && subTab === 'cleanup' && (
+        <div className="space-y-6">
+          {/* Storage Summary */}
+          <Card className="space-y-4">
+            <SectionTitle
+              icon={HardDrive}
+              color="text-muted"
+              right={
+                <Button size="xs" variant="ghost" onClick={loadAdminData}>
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>Làm mới</span>
+                </Button>
+              }
+            >
+              Tổng quan dung lượng & Dữ liệu hiện có
+            </SectionTitle>
+            {storageSummary ? (
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 tabular-nums">
+                <div className="rounded-xl border border-line bg-subtle p-3">
+                  <div className="text-[11px] text-muted">Sự kiện</div>
+                  <div className="mt-1 text-lg font-semibold text-ink">{storageSummary.events_total}</div>
+                  <div className="mt-0.5 text-[11px] text-muted">
+                    Đang giữ {storageSummary.events_active} • Thùng rác {storageSummary.events_trashed} • Sao {storageSummary.events_starred}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-line bg-subtle p-3">
+                  <div className="text-[11px] text-muted">Ảnh trên đĩa</div>
+                  <div className="mt-1 text-lg font-semibold text-ink">{storageSummary.storage_mb} MB</div>
+                  <div className="mt-0.5 text-[11px] text-muted">{storageSummary.storage_files_count} tệp trong storage/</div>
+                </div>
+                <div className="rounded-xl border border-line bg-subtle p-3">
+                  <div className="text-[11px] text-muted">Thông báo Web</div>
+                  <div className="mt-1 text-lg font-semibold text-ink">{storageSummary.notifications_total}</div>
+                  <div className="mt-0.5 text-[11px] text-muted">
+                    Chưa đọc {storageSummary.notifications_unread} • Đã đọc {storageSummary.notifications_read}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-line bg-subtle p-3">
+                  <div className="text-[11px] text-muted">Nhật ký bảo mật</div>
+                  <div className="mt-1 text-lg font-semibold text-ink">{storageSummary.audit_logs_count}</div>
+                  <div className="mt-0.5 text-[11px] text-muted">Append-Only (không xóa từ web)</div>
+                </div>
+              </div>
+            ) : (
+              <Skeleton className="h-20 w-full" />
+            )}
+          </Card>
+
+          {/* Event Purge + Disk GC */}
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            <Card className="space-y-4">
+              <SectionTitle icon={Trash2} color="text-rose-400">
+                Dọn lịch sử sự kiện & ảnh đính kèm
+              </SectionTitle>
+              <div className="space-y-3 text-xs">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  {[
+                    { id: 'trash', label: 'Chỉ dọn Thùng rác' },
+                    { id: 'older_than_days', label: 'Cũ hơn N ngày' },
+                    { id: 'all', label: 'Xóa toàn bộ sự kiện' },
+                  ].map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => {
+                        setPurgeMode(m.id);
+                        setPurgePreview(null);
+                      }}
+                      className={`rounded-xl border px-3 py-2 text-left font-medium transition ${
+                        purgeMode === m.id
+                          ? 'border-accent bg-accent-soft text-accent-text'
+                          : 'border-line bg-surface text-ink hover:border-strong'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+
+                {purgeMode === 'older_than_days' && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-muted">Chọn mốc:</span>
+                    {[7, 30, 90].map((d) => (
+                      <Button
+                        key={d}
+                        size="xs"
+                        variant={purgeDays === d ? 'primary' : 'secondary'}
+                        onClick={() => {
+                          setPurgeDays(d);
+                          setPurgePreview(null);
+                        }}
+                      >
+                        &gt; {d} ngày
+                      </Button>
+                    ))}
+                  </div>
+                )}
+
+                <label className="flex items-center gap-2 text-xs text-ink">
+                  <input
+                    type="checkbox"
+                    checked={purgeIncludeStarred}
+                    onChange={(e) => {
+                      setPurgeIncludeStarred(e.target.checked);
+                      setPurgePreview(null);
+                    }}
+                  />
+                  <span>Bao gồm cả sự kiện đã gắn sao (mặc định luôn giữ lại ảnh quan trọng)</span>
+                </label>
+
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={busy === 'purge_events'}
+                    onClick={handleEventPurgePreview}
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>Xem trước số lượng</span>
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    disabled={busy === 'purge_events'}
+                    onClick={() => setConfirmEventPurge(true)}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Xóa vĩnh viễn (cần Sudo)</span>
+                  </Button>
+                </div>
+
+                {purgePreview && (
+                  <div className="rounded-xl border border-line bg-subtle p-3 tabular-nums text-xs text-ink">
+                    Sẽ xóa <strong>{purgePreview.matched_events}</strong> sự kiện (~
+                    <strong>{purgePreview.estimated_freed_mb} MB</strong> trên đĩa). Giữ lại{' '}
+                    <strong>{purgePreview.preserved_starred}</strong> sự kiện gắn sao.
+                  </div>
+                )}
+              </div>
+            </Card>
+
+            <div className="space-y-6">
+              <Card className="space-y-3">
+                <SectionTitle icon={BellOff} color="text-muted">
+                  Dọn Trung tâm Thông báo
+                </SectionTitle>
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    { id: 'read', label: 'Thông báo đã đọc' },
+                    { id: 'older_than_days', label: 'Cũ hơn 7 ngày' },
+                    { id: 'all', label: 'Xóa tất cả thông báo' },
+                  ].map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => {
+                        setNotifClearMode(m.id);
+                        setNotifClearDays(7);
+                        setNotifPreview(null);
+                      }}
+                      className={`rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                        notifClearMode === m.id
+                          ? 'border-accent bg-accent-soft text-accent-text'
+                          : 'border-line bg-surface text-ink hover:border-strong'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={busy === 'clear_notifs'}
+                    onClick={handleNotifClearPreview}
+                  >
+                    Xem trước
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    disabled={busy === 'clear_notifs'}
+                    onClick={() => setConfirmNotifClear(true)}
+                  >
+                    Xóa thông báo
+                  </Button>
+                </div>
+                {notifPreview && (
+                  <div className="rounded-xl border border-line bg-subtle p-2.5 text-xs text-ink tabular-nums">
+                    Dự kiến xóa <strong>{notifPreview.matched_count}</strong> thông báo.
+                  </div>
+                )}
+              </Card>
+
+              <Card className="space-y-3">
+                <SectionTitle icon={HardDrive} color="text-muted">
+                  Dọn file ảnh mồ côi & Theo hạn lưu trữ
+                </SectionTitle>
+                <p className="text-xs text-muted">
+                  Quét các tệp ảnh không còn bản ghi DB (&gt; 24h) hoặc chạy dọn tự động theo <code>RETENTION_DAYS</code> (vẫn giữ sự kiện gắn sao).
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={busy === 'orphan'}
+                    onClick={() => handleOrphanScan(true)}
+                  >
+                    <HardDrive className="h-3.5 w-3.5" />
+                    <span>Quét file mồ côi (Dry-run)</span>
+                  </Button>
+                  <Button size="sm" variant="danger" onClick={() => setConfirmCleanup(true)}>
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Dọn theo hạn lưu trữ</span>
+                  </Button>
+                </div>
+                {orphanResult && (
+                  <div className="rounded-xl border border-line bg-subtle p-3 text-xs space-y-2 tabular-nums">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-ink">
+                        Mồ côi: <strong>{orphanResult.orphan_count}</strong> file ({orphanResult.freed_mb} MB)
+                      </span>
+                      {orphanResult.dry_run && orphanResult.orphan_count > 0 && (
+                        <Button size="xs" variant="danger" onClick={() => setConfirmOrphanPurge(true)}>
+                          Xóa thật ({orphanResult.orphan_count} file)
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </Card>
+            </div>
+          </div>
+
+          <Card className="border-line bg-subtle/60">
+            <div className="flex items-start gap-3 text-xs">
+              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
+              <div className="space-y-1">
+                <div className="font-semibold text-ink">
+                  Nhật ký bảo mật (audit_logs) được khóa Append-Only SHA-256
+                </div>
+                <p className="text-muted leading-relaxed">
+                  Hiện có <strong>{storageSummary?.audit_logs_count ?? auditTotal}</strong> bản ghi. Tài khoản ứng dụng (<code>homeguard_app</code>) không có quyền sửa/xóa <code>audit_logs</code> nhằm chống xóa dấu vết truy cập. Nếu cần cắt lưu trữ dài hạn sau nhiều năm, quản trị viên thực hiện offline bằng role <code>homeguard_migrator</code>.
+                </p>
+              </div>
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {isAdmin && subTab === 'audit' && (
+        <>
           {/* ============ HASH-CHAINED AUDIT LOGS ============ */}
           <Card className="space-y-3">
             <SectionTitle
@@ -1263,7 +1768,10 @@ export default function AdminSystemView({
                 <div className="flex flex-wrap items-center gap-2">
                   <select
                     value={auditFilter}
-                    onChange={(e) => setAuditFilter(e.target.value)}
+                    onChange={(e) => {
+                      setAuditFilter(e.target.value);
+                      setAuditOffset(0);
+                    }}
                     className="rounded-lg border border-line bg-elevated px-3 py-1.5 text-xs text-ink"
                   >
                     <option value="">Tất cả hành động</option>
@@ -1350,9 +1858,69 @@ export default function AdminSystemView({
                 </tbody>
               </table>
             </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3 text-xs text-muted tabular-nums">
+              <span>
+                Hiển thị {auditTotal === 0 ? 0 : auditOffset + 1}–{Math.min(auditOffset + auditLogs.length, auditTotal)} / {auditTotal} bản ghi
+              </span>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  disabled={auditOffset === 0}
+                  onClick={() => setAuditOffset((o) => Math.max(0, o - AUDIT_LIMIT))}
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                  <span>Trước</span>
+                </Button>
+                <span className="px-2 text-ink font-medium">
+                  Trang {Math.floor(auditOffset / AUDIT_LIMIT) + 1} / {Math.max(1, Math.ceil(auditTotal / AUDIT_LIMIT))}
+                </span>
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  disabled={auditOffset + AUDIT_LIMIT >= auditTotal}
+                  onClick={() => setAuditOffset((o) => o + AUDIT_LIMIT)}
+                >
+                  <span>Sau</span>
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </Button>
+              </div>
+            </div>
           </Card>
         </>
       )}
+
+      <ConfirmDialog
+        open={confirmEventPurge}
+        title="Xóa vĩnh viễn sự kiện & ảnh?"
+        message={
+          purgeMode === 'all'
+            ? 'Toàn bộ lịch sử sự kiện và ảnh liên quan sẽ bị xóa vĩnh viễn khỏi DB và đĩa (trừ ảnh gắn sao nếu không chọn xóa kèm).'
+            : purgeMode === 'trash'
+              ? 'Dọn vĩnh viễn tất cả sự kiện đang nằm trong Thùng rác và xóa tệp ảnh đính kèm.'
+              : `Xóa vĩnh viễn sự kiện cũ hơn ${purgeDays} ngày và tệp ảnh đính kèm.`
+        }
+        confirmLabel="Xác nhận xóa"
+        danger
+        onConfirm={handleEventPurgeExecute}
+        onCancel={() => setConfirmEventPurge(false)}
+      />
+      <ConfirmDialog
+        open={confirmNotifClear}
+        title="Xóa thông báo?"
+        message={
+          notifClearMode === 'all'
+            ? 'Xóa toàn bộ thông báo trong Trung tâm Thông báo (cần xác nhận Sudo). Nhật ký bảo mật audit_logs không bị ảnh hưởng.'
+            : notifClearMode === 'read'
+              ? 'Xóa các thông báo đã đọc.'
+              : `Xóa các thông báo cũ hơn ${notifClearDays} ngày.`
+        }
+        confirmLabel="Xóa thông báo"
+        danger
+        onConfirm={handleNotifClearExecute}
+        onCancel={() => setConfirmNotifClear(false)}
+      />
 
       <ConfirmDialog
         open={confirmCleanup}

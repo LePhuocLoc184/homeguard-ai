@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -16,6 +16,8 @@ from app.models import Notification, PushSubscription, User
 from app.schemas import (
     NotificationActionRequest,
     NotificationActionResponse,
+    NotificationClearRequest,
+    NotificationClearResponse,
     NotificationListResponse,
     NotificationResponse,
     PushDeviceResponse,
@@ -27,9 +29,12 @@ from app.schemas import (
 from app.services.auth_service import (
     enforce_ip_allowlist,
     get_client_ip,
+    is_sudo_active,
     record_audit,
+    require_admin,
     require_auth,
     require_sudo,
+    resolve_user_and_session,
 )
 from app.services.cache_service import get_hot_cache
 from app.services.notification_service import (
@@ -148,6 +153,74 @@ def mark_all_notifications_read(
     db.commit()
     get_sse_hub().publish_threadsafe("notification_badge", {"unread_count": 0})
     return {"status": "ok", "marked_count": int(updated), "unread_count": 0}
+
+
+@router.post("/clear", response_model=NotificationClearResponse)
+def clear_notifications_bulk(
+    payload: NotificationClearRequest,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> NotificationClearResponse:
+    """Preview or bulk-delete notifications (Admin; `mode='all'` requires Sudo 428)."""
+    if payload.mode == "all" and not payload.dry_run:
+        _u, sess = resolve_user_and_session(request, db)
+        sudo_on, _ = is_sudo_active(sess)
+        if not sudo_on:
+            raise HTTPException(
+                status_code=status.HTTP_428_PRECONDITION_REQUIRED,
+                detail="SUDO_REQUIRED: Vui lòng xác thực lại để xóa toàn bộ thông báo.",
+            )
+
+    q = db.query(Notification)
+    if payload.mode == "read":
+        q = q.filter(Notification.is_read.is_(True))
+    elif payload.mode == "older_than_days":
+        cutoff = datetime.now(timezone.utc) - timedelta(days=max(1, payload.older_than_days))
+        q = q.filter(Notification.created_at < cutoff)
+
+    matched_count = int(q.count())
+    deleted_count = 0
+    if not payload.dry_run:
+        deleted_count = int(q.delete(synchronize_session=False))
+        record_audit(
+            db,
+            action="notifications_cleared",
+            username=admin.username,
+            role=admin.role,
+            target=f"mode={payload.mode}",
+            ip_address=get_client_ip(request),
+            detail=f"deleted_count={deleted_count}",
+        )
+        db.commit()
+
+    unread = get_unread_count(db)
+    if not payload.dry_run:
+        get_sse_hub().publish_threadsafe("notification_badge", {"unread_count": unread})
+
+    return NotificationClearResponse(
+        dry_run=payload.dry_run,
+        mode=payload.mode,
+        matched_count=matched_count,
+        deleted_count=deleted_count,
+        unread_count=unread,
+    )
+
+
+@router.delete("/{notif_id}")
+def delete_single_notification(
+    notif_id: int,
+    _user: User = Depends(require_auth),
+    db: Session = Depends(get_db),
+) -> dict:
+    notif = db.query(Notification).filter(Notification.id == notif_id).first()
+    if notif is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy thông báo.")
+    db.delete(notif)
+    db.commit()
+    unread = get_unread_count(db)
+    get_sse_hub().publish_threadsafe("notification_badge", {"unread_count": unread})
+    return {"status": "ok", "unread_count": unread}
 
 
 @router.post("/{notif_id}/action", response_model=NotificationActionResponse)

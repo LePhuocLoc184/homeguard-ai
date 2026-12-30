@@ -179,6 +179,21 @@ html {
   -webkit-text-size-adjust: 100%;
 }
 
+/* Senior-friendly accessible large font scale & bigger touch targets for `family` profile */
+html[data-font-scale="large"] {
+  font-size: 17.5px;
+}
+
+html[data-ui-profile="family"] nav button,
+html[data-ui-profile="family"] main .pressable {
+  min-height: 44px;
+}
+
+html[data-ui-profile="family"][data-font-scale="large"] nav button,
+html[data-ui-profile="family"][data-font-scale="large"] main button.pressable {
+  min-height: 48px;
+}
+
 body {
   background-color: var(--bg-canvas);
   color: var(--text-primary);
@@ -443,6 +458,19 @@ html.dark .hg-shimmer::after,
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+  .anim-fade-in,
+  .anim-slide-up,
+  .animate-fade-slide-up,
+  .animate-stagger-item,
+  .anim-scale-in,
+  .anim-sheet-up,
+  .animate-sheet-up,
+  .anim-drawer-in,
+  .animate-toast-in {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
   }
 }
 
