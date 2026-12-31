@@ -1,6 +1,6 @@
 # HomeGuard AI — Third-Party Notices & License Inventory
 
-> **Ngày kiểm kê:** `2026-12-30` (đối chiếu sau merge **UI/UX v2**: không bổ sung package runtime mới — giữ nguyên `18` gói Python trong `backend/requirements.txt`, `postcss ^8.4.49`, `tailwindcss ^3.4.17`, không cài `framer-motion` hay UI kit nặng). | **Phạm vi:** `backend/requirements.txt`, `backend/requirements-export.txt`, `frontend/package.json`, `simulator/requirements.txt`, và các mô hình AI tham chiếu trong mã nguồn.
+> **Ngày kiểm kê:** `2026-12-31` (đối chiếu trên `main`: giữ nguyên `18` gói Python trong `backend/requirements.txt` runtime Docker, không cài PyTorch/Ultralytics vào runtime; gói training tách hoàn toàn sang `ml_training/requirements-train.txt`; giữ `postcss ^8.4.49`, `tailwindcss ^3.4.17`). | **Phạm vi:** `backend/requirements.txt`, `backend/requirements-export.txt`, `ml_training/requirements-train.txt`, `frontend/package.json`, `simulator/requirements.txt`, và các mô hình AI tham chiếu trong mã nguồn.
 > Các mục cần đối chiếu tệp `LICENSE`/`METADATA` trong gói cài đặt thực tế được gắn nhãn **`[CẦN XÁC MINH LICENSE GỐC]`**.
 
 ---
@@ -42,8 +42,9 @@
 
 ---
 
-## 3. Export-Only Dependencies (`backend/requirements-export.txt` — chỉ dùng trên PC, không có trong Docker runtime)
+## 3. Export & Training Dependencies (CHỈ dùng trên PC / GPU Colab — KHÔNG cài vào Docker runtime)
 
+### 3.1. `backend/requirements-export.txt` (Export `.pt -> .onnx` trên PC)
 | Gói | Ràng buộc phiên bản | Giấy phép chính | Ghi chú |
 |---|---|---|---|
 | `torch`, `torchvision` | *(unpinned)* | `BSD-3-Clause` | `[CẦN XÁC MINH LICENSE GỐC]` |
@@ -51,6 +52,14 @@
 | `onnx` | `>=1.17.0` | `Apache-2.0` | Đã biết |
 | `onnxslim` | `>=0.1.50` | `Apache-2.0` | `[CẦN XÁC MINH LICENSE GỐC]` |
 | `onnxscript` | `>=0.1.0` | `MIT` | `[CẦN XÁC MINH LICENSE GỐC]` |
+
+### 3.2. `ml_training/requirements-train.txt` (Fine-tune Active Learning trên GPU / Google Colab)
+| Gói | Ràng buộc phiên bản | Giấy phép chính | Ghi chú |
+|---|---|---|---|
+| `ultralytics` | `>=8.3.0` | **`AGPL-3.0`** | Tách khỏi container runtime; cân nhắc chuyển `RT-DETR` / `YOLOX` (`Apache-2.0`) nếu thương mại hóa đóng nguồn |
+| `onnx`, `onnxslim` | `>=1.16.0`, `>=0.1.34` | `Apache-2.0` | Xuất mô hình `.onnx` tương thích `_OrtYoloSession` |
+| `pyyaml` | `>=6.0.1` | `MIT` | Đọc/ghi `data.yaml` dataset YOLO |
+| `albumentations` | `>=1.4.0` | `MIT` | `[CẦN XÁC MINH LICENSE GỐC]` — tăng cường dữ liệu đêm/IR/mờ |
 
 ---
 

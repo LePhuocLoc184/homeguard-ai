@@ -1,13 +1,13 @@
 # HomeGuard AI — Security Audit 2026 (Đối chiếu Frigate 2025–2026 & OWASP)
 
-> **Ngày kiểm toán:** `2026-12-30` | **Phạm vi:** Read-only audit toàn bộ mã nguồn `backend/app/`, `backend/scripts/`, `frontend/src/`, `simulator/`, `deploy/`, `docker-compose.yml` tại `main` (`919be29`, đã merge `feat/ui-ux-v2` `246f749`).
+> **Ngày kiểm toán:** `2026-12-31` | **Phạm vi:** Read-only audit toàn bộ mã nguồn `backend/app/`, `backend/scripts/`, `frontend/src/`, `simulator/`, `ml_training/`, `deploy/`, `docker-compose.yml` trên nhánh `main`.
 > **Trạng thái kiến trúc:** `Single-Household Ready` | **Multi-Tenant SaaS:** `Chưa bật RLS`.
 
 ---
 
 ## 1. Tóm tắt điều hành (Executive Summary)
 
-- Hệ thống đã có nền tảng phòng thủ tốt cho mô hình **1 hộ gia đình / 1 cửa hàng**: PostgreSQL 17 dual-role (`homeguard_migrator` vs `homeguard_app` với `audit_logs` Append-Only), `scrypt` + HMAC HttpOnly Cookie, CSRF Double-Submit, Sudo `428`, TOTP 2FA, SSRF Guard, và vừa vá cứng Web Push VAPID (kiểm tra khóa P-256 + allowlist subdomain + DNS công khai + `max_redirects=0`).
+- Hệ thống đã có nền tảng phòng thủ vững cho mô hình **1 hộ gia đình / 1 cửa hàng**: PostgreSQL 17 dual-role (`homeguard_migrator` vs `homeguard_app` với `audit_logs` Append-Only), `scrypt` + HMAC HttpOnly Cookie, CSRF Double-Submit, Sudo `428`, TOTP 2FA, cách ly IP đăng nhập qua Trusted Proxy (Docker Bridge `172.16/12` + Tailscale `100.64/10` duyệt `XFF` từ phải sang trái), SSRF Guard + vá cứng Web Push VAPID (EC P-256 + allowlist subdomain + DNS công khai + `max_redirects=0`), Privacy Mask trước cả Tamper/AI/Export dataset, và lọc Prompt Injection + Safety Guardrails cho Gemini Vision.
 - **Không** tồn tại bề mặt tấn công sidecar `mediamtx`/`go2rtc` hoặc `exec:`/`ffprobe` backend như các lỗ hổng phổ biến trên NVR mã nguồn mở.
 - Còn **5 điểm `MỘT PHẦN`** cần gia cố theo mức ưu tiên `P1` → `P2` trước khi mở rộng triển khai ngoài gia đình.
 
@@ -17,14 +17,16 @@
 
 | # | Lớp lỗ hổng / Hạng mục | Đánh giá | Ưu tiên | Bằng chứng mã nguồn (`file:line`) |
 |---|---|---|---|---|
-| 1 | **RBAC theo ID thay vì tên camera & Sudo `428` trên API dọn dữ liệu** (Anti-IDOR / Destructive Ops Guard) | `ĐẠT` | — | `backend/app/routers/cameras.py:88-255`, `backend/app/routers/admin.py:664-765`, `backend/app/routers/events.py:514-550`, `backend/app/routers/notifications.py:159-208` |
-| 2 | **Thu hồi Session khi đổi mật khẩu / 2FA / hạ quyền user** | `MỘT PHẦN` | `P1` | `backend/app/routers/auth.py:416-479, 574-606`, `backend/app/services/auth_service.py:460`, `backend/app/routers/admin.py:725-741` |
+| 1 | **RBAC theo ID thay vì tên camera & Sudo `428` trên API dọn dữ liệu** (Anti-IDOR / Destructive Ops Guard) | `ĐẠT` | — | `backend/app/routers/cameras.py:88-255`, `backend/app/routers/admin.py:664-765`, `backend/app/routers/events.py:561`, `backend/app/routers/notifications.py:159-208` |
+| 2 | **Thu hồi Session khi đổi mật khẩu / 2FA / hạ quyền user** | `MỘT PHẦN` | `P1` | `backend/app/routers/auth.py:416-479, 574-606`, `backend/app/services/auth_service.py:485`, `backend/app/routers/admin.py:725-741` |
 | 3 | **Lộ URL / Secret / Token trong Log & API** | `ĐẠT` | — | `backend/app/main.py`, `backend/app/routers/cameras.py:121-158`, `simulator/rtsp_bridge.py:35-41` |
-| 4 | **Path Traversal (Media / Purge Storage / SPA Static / Export ZIP / Backup Restore / FTP)** | `MỘT PHẦN` | `P1` | `backend/app/routers/media.py:29-35`, `backend/app/services/event_service.py:597-688`, `backend/app/main.py:218-241`, `backend/app/routers/admin.py:535-596`, `backend/app/services/ingestion_service.py:119, 252, 295`, `backend/app/services/camera_service.py:67-76` |
+| 4 | **Path Traversal (Media / Purge Storage / SPA Static / Export ZIP / Backup Restore / FTP)** | `MỘT PHẦN` | `P1` | `backend/app/routers/media.py:29-35`, `backend/app/services/event_service.py:597-688`, `backend/app/main.py:218-241`, `backend/app/routers/admin.py:535-596`, `backend/app/services/ingestion_service.py:119`, `backend/app/services/camera_service.py:67-76` |
 | 5 | **Proxy API Sidecar (`mediamtx`/`go2rtc`) & `exec:`/`source` Injection** | `ĐẠT` | — | `docker-compose.yml:1-131`, `simulator/rtsp_bridge.py` |
-| 6 | **CSRF / Origin / Host Header / Security Headers** | `MỘT PHẦN` | `P2` | `backend/app/services/auth_service.py:429-437`, `backend/app/main.py:160-191` |
-| 7 | **SSRF trên toàn bộ Outbound Calls (Web Push, Webhook, Vision LLM)** | `MỘT PHẦN` | `P1` | `backend/app/services/notification_service.py:217, 252-253, 349-350`, `backend/app/services/security_utils.py:39-118, 150-248`, `backend/app/services/escalation_service.py:46-55`, `backend/app/ai_pipeline/vision_llm.py:440-445` |
-| 8 | **Rate Limit / Persistent Lockout Brute-Force (Web, FTP, Sudo, Ingest)** | `MỘT PHẦN` | `P2` | `backend/app/routers/auth.py:238-286, 346-390`, `backend/app/services/ftp_server.py:60-105`, `backend/app/services/ingestion_service.py:423-428` |
+| 6 | **CSRF / Origin / Host Header / Security Headers** | `MỘT PHẦN` | `P2` | `backend/app/services/auth_service.py:457-483`, `backend/app/main.py:160-191` |
+| 7 | **SSRF trên toàn bộ Outbound Calls (Web Push, Webhook, Vision LLM)** | `MỘT PHẦN` | `P1` | `backend/app/services/notification_service.py:217, 252-253, 349-350`, `backend/app/services/security_utils.py:39-118, 150-248`, `backend/app/services/escalation_service.py:46-55`, `backend/app/ai_pipeline/vision_llm.py` |
+| 8 | **Rate Limit / Lockout Brute-Force & Cách ly IP sau Trusted Proxy (Tailscale/Docker)** | `MỘT PHẦN` | `P2` | `backend/app/services/auth_service.py:163-197`, `backend/app/config.py:51-52, 229-239`, `backend/app/routers/auth.py:238-286, 346-390`, `backend/app/services/ftp_server.py:60-105`, `backend/app/services/ingestion_service.py` |
+| 9 | **Privacy Masking (Ingest & Dataset Export) + Chống Prompt Injection & LLM Guardrails** | `ĐẠT` | — | `backend/app/services/ingestion_service.py:468-471`, `backend/scripts/export_training_dataset.py:175`, `backend/app/services/ai_feedback_service.py:37-55`, `backend/app/ai_pipeline/vision_llm.py:611-740, 786-850` |
+| 10 | **An toàn kết nối DB SSE & Worker AI (Chống cạn PG Pool / `IdleInTransactionSessionTimeout`)** | `ĐẠT` | — | `backend/app/routers/stream.py:16-31`, `backend/app/database.py:103-132`, `backend/app/routers/ingest.py:191-196`, `backend/app/routers/events.py`, `backend/app/routers/faces.py` |
 
 ---
 
@@ -74,7 +76,16 @@
   2. Không ghim IP đã resolve khi mở kết nối (nguy cơ DNS rebinding TOCTOU).
 - **Hướng vá ngắn:** Tách cờ `strict_dns=True` khi gửi thật cho `validate_outbound_url` và áp dụng transport/verify IP kết nối tương tự Web Push.
 
-### 3.8. Rate Limit / Persistent Lockout Brute-Force — `MỘT PHẦN` (`P2`)
-- **Điểm đạt:** `backend/app/routers/auth.py:238-286` (Web Login) và `backend/app/services/ftp_server.py:60-105` (FTP) dùng `check_persistent_lockout` theo `(ip, scope, username)` trả HTTP `429`; `ingestion_service.py:423-428` có rate-limit `min_ingest_interval_ms` theo camera.
+### 3.8. Rate Limit / Persistent Lockout Brute-Force & Cách ly IP Proxy — `MỘT PHẦN` (`P2`)
+- **Điểm đạt:**
+  - `backend/app/services/auth_service.py:163-197` & `backend/app/config.py:51-52, 229-239`: chỉ tin `X-Forwarded-For` / `X-Real-IP` khi socket peer thuộc `TRUSTED_PROXIES` (tự bao gồm Docker bridge `172.16.0.0/12` và Tailscale CGNAT `100.64.0.0/10`), duyệt `X-Forwarded-For` từ **phải sang trái** chống header injection và tránh khóa lây giữa PC LAN với iPhone Tailscale; IP công khai giả mạo header bị bỏ qua hoàn toàn (đã kiểm chứng ở `test_deep_regression.py` Group 6).
+  - `backend/app/routers/auth.py:238-286` (Web Login) và `backend/app/services/ftp_server.py:60-105` (FTP) dùng `check_persistent_lockout` theo `(ip, scope, username)` trả HTTP `429`; `ingestion_service.py` có rate-limit `min_ingest_interval_ms` theo camera.
 - **Điểm thiếu (`P2`):** `POST /api/auth/reauth` (`auth.py:346-390`) chưa áp dụng `check_persistent_lockout` khi thử sai mật khẩu/OTP nhiều lần; `POST /api/ingest/{camera_id}` chưa chặn tạm IP khi spam `bad_token` liên tiếp.
 - **Hướng vá ngắn:** Gắn `check_persistent_lockout(..., scope="sudo")` vào `/api/auth/reauth` và lockout nhẹ theo IP cho `bad_token` tại `ingest.py`.
+
+### 3.9. Privacy Masking, Anti Prompt-Injection & Safety Guardrails — `ĐẠT`
+- **Privacy Mask ưu tiên:** `ingestion_service.py:468-471` áp dụng `apply_privacy_masks` và ghi đè `raw_path` ngay trước Tamper/Illumination/Frame-Diff/AI; `export_training_dataset.py:175` bắt buộc chạy lại `apply_privacy_masks` trước khi ghi ảnh xuất dataset.
+- **Chống Prompt Injection & LLM Guardrails:** `ai_feedback_service.py:37-55` (`sanitize_prompt_text`) lọc ký tự điều khiển, code fence và các mệnh lệnh chèn prompt trên tên camera/ghi chú `Báo nhầm`; `vision_llm.py:786-850` cách ly ngữ cảnh trong thẻ `<CAMERA_CONTEXT_DATA>`; `vision_llm.py:703-725` chặn LLM hạ mức `té ngã` hoặc xâm nhập vùng cấm chế độ `away`/`night`/`vacation` xuống `GREEN` (đã kiểm chứng ở `eval_ai_pipeline.py` `S14`–`S15`).
+
+### 3.10. Vòng đời DB Session trên SSE & Worker AI — `ĐẠT`
+- `stream.py:16-31` xác thực cookie bằng phiên `with db_session()` ngắn hạn (`<2ms`) rồi đóng ngay trước khi trả `StreamingResponse`; `ingest.py`, `events.py`, `faces.py` gọi `db.rollback()` giải phóng transaction trước khi chờ worker CPU/LLM, loại bỏ triệt để lỗi PostgreSQL `IdleInTransactionSessionTimeout`.

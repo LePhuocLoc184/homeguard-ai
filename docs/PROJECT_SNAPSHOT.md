@@ -9,11 +9,11 @@
 | Thuộc tính | Giá trị thực tế |
 |---|---|
 | **Dự án** | HomeGuard AI — Cloud Event-Driven Family AI Surveillance |
-| **Phiên bản / Phase** | `v5.0.0` runtime — **Phase 8 + Phase 8.5 + UI/UX v2 (Wave A + Wave B)** |
-| **Ngày cập nhật** | `2026-12-30` |
+| **Phiên bản / Phase** | `v5.0.0` runtime — **Phase 8.5 + UI/UX v2 + Branding + Full-Stack Audit + AI Intelligence & Active Presence** |
+| **Ngày cập nhật** | `2026-12-31` |
 | **Kiến trúc Tenant** | **Single-Household Ready** \| Multi-Tenant SaaS: **Chưa bật RLS** |
 | **Real-time Transport** | **SSE (`GET /api/stream/events`, `sse_service.py`)** + W3C Web Push (VAPID) — **không sử dụng WebSocket** |
-| **Git HEAD** | Nhánh `main` tại `919be29` (đã merge `--no-ff` từ `feat/ui-ux-v2` `246f749`) |
+| **Git HEAD** | Nhánh `main` (đã merge `feat/ui-ux-v2`, tích hợp Camera Wizard Guide, Family UX fix, Branding, Audit & AI Upgrade) |
 | **Python Runtime** | `Python 3.11.9` — Runtime Docker **không còn PyTorch/Ultralytics** (`detector.py` và `pose_estimator.py` chạy trực tiếp `onnxruntime.InferenceSession` + OpenCV + NumPy); gói export `.pt -> .onnx` tách riêng sang `backend/requirements-export.txt` |
 | **Frontend Runtime** | `Node v24.12.0` • `react ^18.3.1` • `vite ^6.0.5` • `tailwindcss ^3.4.17` • `postcss ^8.4.49` • `lucide-react ^0.468.0` |
 | **Database / Container** | Full Docker Compose: `homeguard-postgres` (`postgres:17-alpine`, khóa kín `5432/tcp` trong `internal_net`, RAM đo gần nhất `49.17 MiB / 384 MiB`), `homeguard-ai` (RAM sau boot `121.1 MiB / 1.367 GiB`, image `1.48 GB`), và service `[TÙY CHỌN]` `homeguard-rtsp-bridge` (`profiles: ["bridge"]`) |
@@ -25,17 +25,18 @@
 | Embedded FTP / FTPS Server | Hoạt động | `pyftpdlib` + lockout `(IP, username)`, nested dir, `.txt` test, `.dav`/0-byte ignore, `masquerade_address` |
 | HTTP Ingest + Storm Guard + Bounded AI Queue | Hoạt động | `POST /api/ingest/{camera_id}` (`file`/`image`/`snapshot`/raw binary, Bearer/`X-Camera-Token`, EXIF transpose, BMP->JPEG) |
 | RTSP / Snapshot Bridge | `[TÙY CHỌN]` | `simulator/rtsp_bridge.py` (`rtsp_transport;tcp`, motion gate `160x90`) + profile `bridge` trong Compose |
-| AI Object + Enhancer + Frame-Diff + Tamper | Hoạt động | `yolo11n`/`yolo11s` ONNX CPU, Illumination Guard (`skipped_illumination_frames`), Adaptive Backlight, Multi-Frame IoU Ghost Filter, Tamper |
-| Zone Studio + Tripwire + Heatmap + Package Watch | Hoạt động | `forbidden`/`warning`/`ignore`/`privacy` + gợi ý `ignore` từ cụm FP 14d, Tripwire Vào/Ra, Heatmap `32x18`, Package Watch |
-| Face ID (YuNet + SFace + TTA + Active Learning) | Hoạt động | Quality-Weighted Voting, Anti-Spoof FFT/Moiré (`spoof_risk_score`), nhãn sáng mẫu (`dark`/`normal`/`bright`), gợi ý 1 chạm (giữ `RED`) |
-| Tier 2 Smart LLM Cascade & Hybrid Tool-Calling | Hoạt động / `[TÙY CHỌN]` | Mặc định `ambiguous_only` + Quota Reserve (`25` RED), khử trùng Burst & Re-ID, `POST /analyze-ai`; mặc định `.env.example` dùng `mock` cho tới khi cấu hình API key thật |
+| AI Object + Enhancer + Frame-Diff + Tamper | Hoạt động | `yolo11n`/`yolo11s` ONNX CPU (ngưỡng per-class + geometry filter), `compute_frame_quality` (`p50=2.6ms`), Illumination Guard, Adaptive Backlight, Multi-Frame IoU Ghost Filter, Tamper |
+| Active Presence Session & Smart Cooldown | Hoạt động | `presence_service.py` chống spam khi di chuyển liên tục (`home`/`guest` `600s`/`240s`, Absence Reset `180s`, `away` loitering `60s` + realert `105s`, Safety Bypass tức thì cho té ngã/người lạ mới/ROI/tamper/đổi chế độ/`force_ai`) |
+| Zone Studio + Tripwire + Heatmap + Package Watch | Hoạt động | `forbidden`/`warning`/`ignore`/`privacy` (áp dụng trước cả Tamper/Frame-Diff & trước xuất dataset) + gợi ý `ignore` từ cụm FP 14d, Tripwire Vào/Ra, Heatmap `32x18`, Package Watch |
+| Face ID (YuNet + SFace + TTA + Active Learning) | Hoạt động | EXIF transpose cho ảnh dọc iPhone, lọc mặt `<28px` / `Laplacian < 18`, Quality-Weighted Voting, Anti-Spoof FFT/Moiré (`spoof_risk_score`), nhãn sáng mẫu (`dark`/`normal`/`bright`), Active Learning gợi ý 1 chạm |
+| Smart Offline Engine & Adaptive Gemini Cascade | Hoạt động / `[TÙY CHỌN]` | `offline_inference.py` thay Mock cứng & fallback tự động khi Gemini lỗi/hết quota; `ai_feedback_service.py` tiêm bài học `Báo nhầm`/`An toàn` lọc Prompt Injection trong `<CAMERA_CONTEXT_DATA>`, Structured JSON + Safety Guardrails + hoàn quota khi lỗi HTTP |
 | Offline Fall Pose & Cross-Cam Appearance Re-ID | Hoạt động / `[TÙY CHỌN]` | `pose_estimator.py` (tự `[FALLBACK]` `not_installed` nếu chưa xuất `yolo11n-pose.onnx`) + Re-ID HSV 60-D nối `incident_id` (`>=0.72`) |
 | Unified Notification Center & Web Push (VAPID) | Hoạt động | Bảng `notifications` & `push_subscriptions`, `pywebpush 2.5.0` VAPID, kiểm tra khóa EC P-256 (`65B 0x04`/`16B auth`), SSRF label-boundary + public DNS + chặn redirect + cô lập lỗi từng thiết bị, `VAPID_SUBJECT` validator (`vapid_subject_valid`) |
 | Telegram Bot ("Quản gia AI") | `[TẠM NGẮT MẶC ĐỊNH]` | Giữ nguyên `telegram_bot.py`, biến `.env` & cột DB cũ; mặc định `TELEGRAM_ENABLED=false` & `TELEGRAM_UI_HIDDEN=true`, bật lại bất kỳ lúc nào |
 | Surveillance Modes, Profiles, Delay & Panic SOS | Hoạt động | 5 chế độ (`home`/`away`/`night`/`guest`/`vacation`), `mode_profiles_json`, Exit Delay + Auto-Revert, SOS giữ `1.5s` & `Tắt SOS` (`/panic/clear`) |
 | Multi-Member Presence, Night-Watch & Incidents | Hoạt động | `POST /api/hooks/presence` (`member_presences`), nhắc Night-Watch qua Notification Center (+ Telegram nếu bật), gộp `incident_id` đa camera |
 | PostgreSQL Dual-Role, Orphan GC & Telemetry | Hoạt động (Verified Docker) | `homeguard-postgres` PG 17 migration `012_web_notifications_push`, `audit_logs` Append-Only `166/166`, Telemetry tiết kiệm token LLM + `p50`/`p95` |
-| Web Dashboard Dual-Theme, UI Profiles & Chat Hub | Hoạt động | Electric Indigo Design Tokens (`60–30–10`, Light *Warm Clean Paper* + Dark *Carbon Obsidian*), Shell khóa `100dvh`, `ui_profile` (`family` mặc định cho người lớn tuổi vs `admin`, sẵn preset `shop` disabled), `AdminSystemView` 5 tab, `ErrorBoundary` + `vite:preloadError` + `sw.js` `homeguard-shell-v2` |
+| Web Dashboard Dual-Theme, UI Profiles & Chat Hub | Hoạt động | Electric Indigo (`60–30–10`, Light *Warm Clean Paper* + Dark *Carbon Obsidian*), bộ nhận diện `BrandLogo` + PWA v3, Shell `100dvh`, `ui_profile` (`family` 3 nấc cỡ chữ `normal`/`large`/`xlarge` + `FamilyEventCard` vs `admin`, sẵn preset `shop` disabled), `AdminSystemView` 5 tab, `ErrorBoundary` + `vite:preloadError` + `sw.js` `homeguard-shell-v3` |
 | Multi-Channel Escalation | Hoạt động / `[TÙY CHỌN]` | Web Notification + Web Push chạy ngay; Webhook (`https://` + SSRF Guard), SMTP & Telegram kích hoạt khi cấu hình `.env` |
 
 ---
@@ -52,21 +53,28 @@ homeguard-ai/
 ├── Dockerfile                        # Multi-stage Node 20 -> Python 3.11-slim + postgresql-client, user non-root
 ├── docker-compose.yml                # Services: postgres:17-alpine, homeguard, và rtsp-bridge (profile bridge)
 ├── README.md                         # Hướng dẫn Docker Compose, test iPhone LAN/HTTPS, camera & checklist VPS
+├── branding/
+│   ├── homeguard-logo-banner.png     # Banner logo ngang gắn trong README.md
+│   └── homeguard-logo-source.png     # Ảnh logo gốc độ phân giải cao (nguồn tạo favicon/PWA/logo-mark)
 ├── deploy/
 │   ├── Caddyfile.example             # Reverse proxy HTTPS + SSE flush_interval -1 + filter query log
 │   └── postgres/
 │       └── init-roles.sh             # Init scram-sha-256, dual-role homeguard_migrator/homeguard_app, pg_trgm
 ├── docs/
-│   ├── BETA_AND_PRIVACY_PLAN.md    # Kế hoạch Closed Beta (5–20 hộ/shop) & checklist quyền riêng tư VN
+│   ├── AI_TRAINING_AND_TUNING.md     # Hướng dẫn tinh chỉnh PRESENCE_*, Active Learning Colab & bản quyền AGPL-3.0 vs Apache-2.0
+│   ├── BETA_AND_PRIVACY_PLAN.md      # Kế hoạch Closed Beta (5–20 hộ/shop) & checklist quyền riêng tư VN
 │   ├── CAMERA_SETUP_GUIDE.md         # Hướng dẫn kết nối đa camera (10 hãng VN, FTP/FTPS, RTSP Bridge, HTTP Push, Sửa lỗi)
 │   ├── MULTI_TENANT_RLS_DESIGN.md    # Thiết kế mở rộng PostgreSQL 17 FORCE RLS cho tương lai Multi-Tenant
 │   ├── PROJECT_SNAPSHOT.md           # Tài liệu nguồn sự thật duy nhất (file này)
 │   ├── SECURITY_AUDIT_2026.md        # Kiểm toán bảo mật đối chiếu Frigate 2025–2026 & OWASP (file:line)
 │   ├── TECH_DEBT_BACKLOG.md          # Danh mục nợ kỹ thuật & các lỗi đã xử lý
 │   └── THIRD_PARTY_NOTICES.md        # Kiểm kê giấy phép dependency, AI model (AGPL-3.0/MIT/Apache-2.0) & lộ trình thay thế
+├── ml_training/                      # Tách hoàn toàn khỏi Docker runtime (chỉ chạy trên GPU / Google Colab)
+│   ├── requirements-train.txt        # ultralytics, onnx, onnxslim, pyyaml, albumentations
+│   └── train_detector.py             # Fine-tune CCTV low-light/IR/blur & xuất .onnx tương thích _OrtYoloSession
 ├── simulator/
 │   ├── requirements.txt              # Dependency tối giản cho script simulator client
-│   ├── rtsp_bridge.py                # Bridge RTSP/HTTP Snapshot nhẹ (TCP + motion gate 160x90 + backoff)
+│   ├── rtsp_bridge.py                # Bridge RTSP/HTTP Snapshot nhẹ (TCP + stimeout 10s + motion cooldown >=3s/4s + backoff)
 │   ├── rtsp_cameras.example.json     # Cấu hình mẫu đa camera RTSP/Snapshot dùng biến môi trường
 │   └── send_test.py                  # Giả lập camera local: webcam/folder + motion gate -> HTTP/FTP
 ├── backend/
@@ -75,7 +83,9 @@ homeguard-ai/
 │   ├── scripts/
 │   │   ├── download_face_models.py   # Tải YuNet & SFace ONNX từ opencv_zoo vào backend/models/
 │   │   ├── download_yolo_model.py    # Export/tải yolo11n / yolo11s / yolo11n-pose (--pose) sang ONNX
+│   │   ├── eval_ai_pipeline.py       # Benchmark ONNX CPU (p50/p95) + 15 kịch bản AI & Presence Anti-Spam (15/15 PASS)
 │   │   ├── eval_ai_quality.py        # Golden Benchmark + đánh giá data/eval_set & DB thực 14 ngày (FP Rate / Recall / LLM Savings)
+│   │   ├── export_training_dataset.py # Xuất dataset YOLO + hard negatives rỗng (tự che Privacy Mask, hỗ trợ --dry-run)
 │   │   ├── generate_env_secrets.py   # Sinh AUTH_SECRET_KEY, Fernet key & mật khẩu 2 role PostgreSQL
 │   │   ├── generate_pwa_icons.py     # Sinh bộ PNG icon iPhone/Android (180x180, 192x192, 512x512) vào frontend/public/icons/
 │   │   ├── generate_vapid_keys.py    # Sinh thủ công cặp khóa VAPID ECDSA P-256 cho .env nếu muốn cố định
@@ -83,106 +93,113 @@ homeguard-ai/
 │   │   ├── backup_pg.py              # pg_dump -Fc + mã hóa .hgbackup (scrypt+Fernet) + --verify + giữ N bản
 │   │   ├── security_check.py         # Audit CLI xuất PASS/WARN/FAIL cho .env, DB role, append-only & hash chain
 │   │   ├── test_camera_compat.py     # Smoke tests tương thích FTP/HTTP Ingest đa camera
-│   │   ├── test_deep_regression.py   # Kiểm thử hồi quy 5 nhóm (RBAC/CSRF/Sudo, SSRF/Traversal, Rule/TZ, Audit chain, Cleanup/Purge)
+│   │   ├── test_data_sync_audit.py   # Đối chiếu đồng bộ summary/list_events/heatmap/badge VN +07:00 (isolated & --readonly-live)
+│   │   ├── test_deep_regression.py   # Kiểm thử hồi quy 6 nhóm (RBAC/CSRF/Sudo, SSRF/Traversal, Rule/TZ, Audit chain, Cleanup/Purge, Proxy IP/AI Queue/EXIF/LLM Refund)
 │   │   ├── test_phase8_ai.py         # Smoke tests Phase 8 nền tảng (Pose, Re-ID, Active Learning, Tool-Calling)
 │   │   ├── test_phase8_vision_cascade.py # 10 bài test Offline Vision-First & Smart LLM Cascade (0 token mạng)
 │   │   ├── test_wave2_features.py    # Smoke tests Wave 2 (Frame-Diff, Tamper, Tripwire, Lịch cam, Heatmap, Package State)
 │   │   ├── test_wave3_features.py    # Smoke tests Wave 3 (Guest/Vacation, Exit Delay, SOS, Presence, Incident, Orphan GC, ETag)
 │   │   └── test_web_notifications.py # Smoke tests Web-First Notification Center, VAPID Push 410 Gone, SSRF & TELEGRAM_ENABLED=false
 │   └── app/
-│       ├── config.py                 # Pydantic Settings + tự neo path tương đối theo PROJECT_ROOT
-│       ├── database.py               # Engine PostgreSQL/SQLite, connection pool, slow-SQL monitor, advisory migrations (006-012)
+│       ├── config.py                 # Pydantic Settings + tự neo path theo PROJECT_ROOT + PRESENCE_* + YOLO_CONF_* + Trusted Proxies
+│       ├── database.py               # Engine PostgreSQL/SQLite, pool, slow-SQL, defensive close(), advisory migrations (006-012)
 │       ├── models.py                 # 15 bảng ORM với JsonbText (JSONB/Text), FloatArrayText (DOUBLE[]/Text)
-│       ├── schemas.py                # Request/Response Pydantic schemas (5 HouseModes, Notifications, Push, Assistant cards)
+│       ├── schemas.py                # Request/Response Pydantic schemas (5 HouseModes, Notifications, Push, Assistant ui_profile/cards)
 │       ├── main.py                   # FastAPI lifespan, GZip (bỏ /api/stream/*), Security Headers + CSP/HSTS, SPA fallback trả 404 cho /assets/* thiếu
 │       ├── ai_pipeline/
-│       │   ├── interfaces.py         # DetectionBox, PipelineContext (prev_centroids), PipelineResult (crossed_in/out)
-│       │   ├── image_enhancer.py     # Privacy Mask, CLAHE+Gamma ban đêm/ngược sáng, Thumbnail WebP/JPEG 480px
-│       │   ├── detector.py           # YOLO11n/s thuần ONNXRuntime InferenceSession + 2-Pass Zoom Re-check (không cần PyTorch)
+│       │   ├── interfaces.py         # DetectionBox, PipelineContext, PipelineResult (frame_quality, roi_zones_hit, crossed_in/out)
+│       │   ├── image_enhancer.py     # Privacy Mask, compute_frame_quality (<5ms), CLAHE+Gamma ban đêm/ngược sáng, Thumbnail WebP 480px
+│       │   ├── detector.py           # YOLO11n/s thuần ONNXRuntime + per-class thresholds + geometry filter + 2-Pass Zoom
+│       │   ├── offline_inference.py  # Smart Offline Inference Engine (thay Mock cứng & fallback Gemini tự động, có family_summary_vi)
 │       │   ├── yolo_detector.py      # [COMPAT ALIAS] Re-export YoloObjectDetector từ detector.py
 │       │   ├── pose_estimator.py     # Offline Fall Pose 17-keypoint (yolo11n-pose.onnx tùy chọn, 4 nhãn tư thế, fallback sạch)
 │       │   ├── reid_appearance.py    # Cross-Camera 60-D HSV 3-stripe + aspect ratio appearance descriptor
 │       │   ├── tamper_detector.py    # OpenCV+NumPy Tamper + Static Frame-Diff + Illumination Guard (Sobel edge stability)
 │       │   ├── roi_filter.py         # Zone Studio: forbidden, warning, ignore, privacy, tripwire đếm Vào/Ra
-│       │   ├── face_recognizer.py    # YuNet + SFace TTA, Quality-Weighted Voting, FFT/Moiré spoof risk, Active Learning hint
-│       │   ├── vision_llm.py         # Smart LLM Cascade (ambiguous_only, RED quota reserve, crop+JSON context, httpx REST)
-│       │   └── pipeline.py           # Điều phối Privacy -> Enhancer -> YOLO -> ROI/Tripwire -> Pose -> Face -> Thumbnail
+│       │   ├── face_recognizer.py    # YuNet + SFace TTA, lọc mặt nhỏ/mờ, Quality-Weighted Voting, FFT/Moiré spoof risk, Active Learning hint
+│       │   ├── vision_llm.py         # Adaptive Gemini Cascade (<CAMERA_CONTEXT_DATA>, Structured JSON, Guardrails, hoàn quota khi lỗi)
+│       │   └── pipeline.py           # Điều phối Privacy -> FrameQuality -> Enhancer -> YOLO -> ROI/Tripwire -> Pose -> Face -> Thumbnail
 │       ├── routers/
-│       │   ├── admin.py              # Telemetry p50/p95 + LLM savings + PG tables, cleanup, orphans, backup, audit, users
+│       │   ├── admin.py              # Telemetry p50/p95 + LLM savings + PG tables, storage-summary, cleanup, orphans, backup, audit, users
 │       │   ├── analytics.py          # Thống kê giờ/ngày, today_hourly 24h, Camera Reliability Score 7d (ETag micro-cache)
-│       │   ├── assistant.py          # POST /api/assistant/ask ("Quản gia AI" tiếng Việt + rich cards)
+│       │   ├── assistant.py          # POST /api/assistant/ask (ui_profile family/admin) & POST /clear
 │       │   ├── auth.py               # Setup Admin, Login+2FA, Re-Auth Sudo 5m, 2FA Setup(qr_matrix)/Enable/Disable, Sessions
 │       │   ├── cameras.py            # CRUD camera, rotate credentials, ROI/Tripwire, /set-reference, /diagnostics, /heatmap, /suggested-ignore-zones
-│       │   ├── events.py             # List (q/hour/cursor/trash), GET/ack /incidents, /analyze-ai, enroll-face, restore, bulk, CSV/ZIP
-│       │   ├── faces.py              # CRUD thành viên, multi-sample lighting/quality upload (async thread), /compare
+│       │   ├── events.py             # List, GET /summary (ETag 304), /incidents, /analyze-ai, enroll-face, restore, purge, bulk, CSV/ZIP
+│       │   ├── faces.py              # CRUD thành viên, multi-sample EXIF upload (async thread), /compare
 │       │   ├── hooks.py              # POST /api/hooks/mode & POST /api/hooks/presence (Bearer mode:write)
 │       │   ├── ingest.py             # POST /api/ingest/{camera_id} (multipart mọi field/raw binary, Bearer & X-Camera-Token)
 │       │   ├── media.py              # GET /storage/* & /api/media/* (auth cookie hoặc Signed Media URL HMAC)
 │       │   ├── notifications.py      # GET/POST /api/notifications/* & Web Push VAPID /push/* (devices, subscribe, test, rotate)
 │       │   ├── schedules.py          # CRUD lịch chuyển chế độ nhà tự động (F14)
-│       │   ├── stream.py             # GET /api/stream/events (SSE real-time push + keepalive)
+│       │   ├── stream.py             # GET /api/stream/events (SSE real-time push, auth short-lived DB session)
 │       │   └── system.py             # /status (ETag), PUT /mode (Exit Delay/Auto-Revert), /mode-profiles, /panic & /panic/clear, /presence
 │       └── services/
-│           ├── ai_queue.py           # Bounded ThreadPoolExecutor (AI_QUEUE_MAX_SIZE=30) chống block event loop & OOM
-│           ├── assistant_service.py  # Rule-First + Hybrid Tool-Calling chỉ-đọc (5 tools), rich cards & nhớ 6 lượt
-│           ├── auth_service.py       # scrypt, HMAC session cookie, CSRF, Sudo, IP Lockout, CIDR allowlist, hash-chained audit
+│           ├── ai_feedback_service.py # Adaptive Feedback Memory (Báo nhầm/An toàn) + sanitize_prompt_text chống Prompt Injection
+│           ├── ai_queue.py           # Bounded ThreadPoolExecutor (AI_QUEUE_MAX_SIZE=30, an toàn BaseException/CancelledError)
+│           ├── assistant_service.py  # Rule-First + Hybrid Tool-Calling chỉ-đọc (5 tools), văn phong family/admin, rich cards & nhớ 6 lượt
+│           ├── auth_service.py       # scrypt, HMAC session cookie, Trusted Proxy right-to-left XFF, CSRF, Sudo, IP Lockout, hash-chained audit
 │           ├── cache_service.py      # HotCache: SFace quality weights, IoU Tracker, Re-ID HSV cache, Heatmap, Latency p50/p95
 │           ├── camera_service.py     # Helper Camera, diagnostics, heatmap 32x18, set_reference, Sudo secret masking
 │           ├── crypto_service.py     # Fernet secrets DB + .hgbackup mã hóa khóa dẫn xuất từ scrypt
-│           ├── escalation_service.py # Nhắc lại RED/Té ngã theo Mode Profile qua Web Push + Webhook + SMTP (+ Telegram nếu bật)
-│           ├── event_service.py      # Keyset cursor, full-text query, trash 7d, Incident correlation/ack, FP 14d IoU clustering
+│           ├── escalation_service.py # Nhắc lại RED/Té ngã theo Mode Profile qua Web Push (đúng unread_count) + Webhook + SMTP
+│           ├── event_service.py      # Keyset cursor, summary ETag, trash 7d, purge canonical storage, Incident correlation, FP 14d IoU clustering
 │           ├── ftp_server.py         # Embedded FTP/FTPS server (pyftpdlib), nested dir, .txt test, lockout (IP, username)
-│           ├── health_service.py     # F05 Offline alert -> Notification Center, tự tắt Maintenance, cảnh báo đĩa <15%
-│           ├── ingestion_service.py  # Storm guard, Illumination Guard, IoU Ghost Filter, Re-ID Dedup, Cascade Gate, Notification
-│           ├── notification_service.py # Unified Notification DB + SSE + W3C Web Push (pywebpush VAPID, thread pool, tự tắt 410 Gone)
+│           ├── health_service.py     # F05 Offline alert + HotCache invalidate, tự tắt Maintenance, cảnh báo đĩa <15%
+│           ├── ingestion_service.py  # Privacy pre-tamper, Storm guard, Illumination Guard, Active Presence Session, Smart Offline + Cascade
+│           ├── notification_service.py # Unified Notification DB + SSE + W3C Web Push (pywebpush VAPID, tự tắt 410 Gone)
+│           ├── presence_service.py   # Active Presence Session & Smart Cooldown per-camera + Safety Bypass tức thì
 │           ├── retention_service.py  # Tự dọn sự kiện (trừ Starred), Trash 7d, thông báo cũ & Orphan Storage GC (dry_run=true)
 │           ├── rule_engine.py        # Mode Profiles động, đánh giá GREEN/YELLOW/RED, Offline Risk Score (0-100), Per-Cam Schedule
 │           ├── scheduler_service.py  # Exit Delay, Auto-Revert, Lịch F14, Digest 21:00/07:30 & Night-Watch Check -> Web/TG
-│           ├── security_utils.py     # validate_outbound_url + validate_push_endpoint chống SSRF (metadata, private IP, push host allowlist)
+│           ├── security_utils.py     # validate_outbound_url + validate_push_endpoint + validate_web_push_keys + validate_vapid_subject
 │           ├── sse_service.py        # Pub/Sub SSE (new_event, new_notification, notification_badge, tamper_alert, panic, camera_connection_event)
 │           ├── telegram_bot.py       # [GIỮ NGUYÊN / TẠM NGẮT MẶC ĐỊNH] Bot Telegram bật lại được qua TELEGRAM_ENABLED=true
 │           └── totp_service.py       # 100% stdlib RFC 6238 TOTP, Recovery Codes & Pure-Python ISO-18004 QR matrix/SVG
 └── frontend/
-    ├── index.html                    # Entry HTML + theme-init.js + apple-touch-icon-180 + manifest PWA
+    ├── index.html                    # Entry HTML + theme-init.js + favicon.ico/16/32 + apple-touch-icon-180?v=3 + manifest PWA
     ├── package.json                  # React 18, Vite 6, Tailwind 3, PostCSS 8.4.49, Lucide icons
     ├── tailwind.config.js            # Design tokens mapped từ CSS variables Dual-Theme
     ├── vite.config.js                # Proxy /api & /storage (SSE /api/stream timeout: 0) -> localhost:8000 trong dev
     ├── public/
-    │   ├── icons/                    # apple-touch-icon-180.png, icon-192.png, icon-512.png
-    │   ├── manifest.webmanifest      # PWA metadata standalone + icons PNG đa kích thước
-    │   ├── sw.js                     # Service Worker v2 (homeguard-shell-v2): network-first HTML, không cache /api/* & /assets/*, giữ Web Push VAPID & badge
+    │   ├── favicon.ico / favicon-16x16.png / favicon-32x32.png
+    │   ├── icons/                    # apple-touch-icon-180.png, icon-192.png, icon-512.png, icon-512-maskable.png
+    │   ├── manifest.webmanifest      # PWA metadata standalone (#4F46E5) + icons PNG v3 + maskable
+    │   ├── sw.js                     # Service Worker v3 (homeguard-shell-v3): network-first HTML, không cache /api/* & /assets/*, giữ Web Push VAPID & badge
     │   └── theme-init.js             # Script tĩnh gắn theme từ localStorage trước khi React render (an toàn CSP)
     ├── tests/
     │   └── ui-audit.mjs              # Playwright responsive/layout audit (1440x900, 768x1024, 390x844 + check neo Đăng xuất)
     └── src/
+        ├── assets/                   # logo-mark.png (ảnh thương hiệu dùng trong BrandLogo.jsx)
         ├── main.jsx                  # ReactDOM root + vite:preloadError 15s reload guard + đăng ký /sw.js
-        ├── index.css                 # Electric Indigo & Dual-Theme tokens, family/large-font CSS, tabular-nums, print CSS
-        ├── App.jsx                   # Fixed 100dvh Shell, Topbar, ErrorBoundary, đóng menu khi đổi route, HoldSosButton, Bottom Nav
-        ├── api/client.js             # Fetch wrapper + CSRF + auto-Sudo 428 retry + Cleanup/Notifications/Assistant APIs
+        ├── index.css                 # Electric Indigo & Dual-Theme tokens, family/large/xlarge CSS, tabular-nums, print CSS
+        ├── App.jsx                   # Fixed 100dvh Shell, BrandLogo, Topbar, ErrorBoundary, SSE ổn định qua refs + debounce 250ms, HoldSosButton, Bottom Nav
+        ├── api/client.js             # Fetch wrapper + CSRF + auto-Sudo 428 retry + events/summary + Cleanup/Notifications/Assistant(uiProfile) APIs
         ├── data/
         │   ├── cameraBrands.js       # Dữ liệu cấu hình 10 hãng camera phổ biến VN & template URL RTSP client-side
+        │   ├── cameraConnectionDocs.js # Sổ tay 5 tab giải thích luồng 4 kiểu kết nối, bảng so sánh & từ điển thuật ngữ
         │   └── uiLabels.js           # Bộ nhãn UI_PROFILES (`family`, `admin`, `shop` disabled) & formatFriendlyEvent
         ├── hooks/
-        │   └── useUiProfile.js       # Quản lý uiProfile (`family`/`admin`) & fontScale (`normal`/`large`) theo role/localStorage
+        │   └── useUiProfile.js       # Quản lý uiProfile (`family`/`admin`) & 3 nấc fontScale (`normal`/`large`/`xlarge`)
         └── components/
             ├── AdminSystemView.jsx   # [LAZY] 5 tab: Hệ thống, Bảo mật, Dọn dẹp & Dung lượng, Nhật ký (20/trang), Công cụ & Giao diện (TestSimulator)
             ├── AnalyticsView.jsx     # [LAZY] Hourly/Daily charts, Camera Reliability Score, FP rates, Print PDF
-            ├── AssistantChat.jsx     # [LAZY] Hub Chat Quản gia AI: chip lệnh riêng family/admin, Xóa cuộc trò chuyện, rich cards
-            ├── CameraBrandsGuideModal.jsx # Modal tra cứu nhanh hướng dẫn 10 hãng camera ngay trên Web
+            ├── AssistantChat.jsx     # [LAZY] Hub Chat Quản gia AI: truyền uiProfile, chip lệnh riêng family/admin, Xóa cuộc trò chuyện, rich cards
+            ├── CameraBrandsGuideModal.jsx # Sổ tay tài liệu kết nối 5 tab & tra cứu nhanh 10 hãng camera ngay trên Web
             ├── CameraManager.jsx     # [LAZY] 5-tab SegmentedControl (Cơ bản/Kết nối/AI & Lọc/Lịch riêng/Chẩn đoán), group, sort_order
-            ├── CameraSetupWizard.jsx # Trình hướng dẫn 4 bước kết nối camera (10 hãng VN, IP LAN/Tailscale, curl.exe PowerShell, SSE tươi thật)
-            ├── CommandCenter.jsx     # Giao diện riêng Family (Hero + 3 chế độ lớn + 2 nút) & Admin (KPI, Hatched chart, Risk matrix, Grid 16:9)
+            ├── CameraSetupWizard.jsx # Trình hướng dẫn 4 bước kết nối camera (10 hãng VN, giải thích trực quan, IP LAN/Tailscale, curl.exe, SSE tươi thật)
+            ├── CommandCenter.jsx     # Giao diện riêng Family (Hero + 3 chế độ lớn + FamilyEventCard + Lightbox) & Admin (KPI, Hatched chart, Risk matrix, Grid 16:9)
             ├── CommandPalette.jsx    # Phím tắt Ctrl+K điều hướng nhanh & đổi 5 chế độ nhà
-            ├── EventTimeline.jsx     # [LAZY] Chế độ Family & Admin, nút Dọn lịch sử, fallback VideoOff cho ảnh vỡ, Incident, Phân tích AI, Lightbox
+            ├── EventTimeline.jsx     # [LAZY] Chế độ Family & Admin, đồng bộ bộ lọc sạch, nút Dọn lịch sử, fallback VideoOff, Incident, Phân tích AI, Lightbox
             ├── FaceManager.jsx       # [LAZY] Danh bạ F08/F09/F22, nhãn sáng mẫu mặt + cảnh báo thiếu mẫu tối, Threshold Lab
-            ├── LoginScreen.jsx       # First-Run Admin Setup + Login + 2FA TOTP / Recovery Code
+            ├── LoginScreen.jsx       # First-Run Admin Setup + Login + 2FA TOTP / Recovery Code + BrandLogo
             ├── NotificationDrawer.jsx # [LAZY] Thông báo + xóa lẻ (`Trash2`) + menu `Dọn gọn ▾` + Cài đặt đẩy iPhone PWA (VAPID)
             ├── RoiEditorModal.jsx    # [LAZY] Zone Studio (Polygon + Tripwire + gợi ý Ignore Zone cụm FP 14d + Heatmap 7 ngày 32x18)
             ├── ScheduleManager.jsx   # [LAZY] 3 tab SegmentedControl (Lịch & Vision LLM / Kịch bản 5 Modes / Hiện diện & Night-Watch)
             ├── SudoModal.jsx         # Modal Re-Auth 5 phút khi gặp HTTP 428
-            ├── TestSimulator.jsx     # [LAZY] Giả lập Webcam (Motion Gate + Heartbeat) & Upload (nhúng trong tab Công cụ của AdminSystemView)
-            ├── WallboardModal.jsx    # [LAZY] Toàn màn hình treo tường + đồng hồ + SOS + nút Tắt SOS + Marquee Ticker
-            └── ui/                   # AnimatedNumber, Badge, Button, Card, ConfirmDialog, DropdownMenu, EmptyState, ErrorBoundary, HoldSosButton, ImageLightbox, Input, Modal, SegmentedControl, Skeleton, Switch, Toast
+            ├── TestSimulator.jsx     # [LAZY] Giả lập Webcam (Motion Gate + Heartbeat) & Upload (`Luôn chạy AI` bypass Presence Cooldown)
+            ├── WallboardModal.jsx    # [LAZY] Toàn màn hình treo tường + BrandLogo + đồng hồ + SOS + nút Tắt SOS + Marquee Ticker
+            └── ui/                   # AnimatedNumber, Badge, BrandLogo, Button, Card, ConfirmDialog, DropdownMenu, EmptyState, ErrorBoundary, FamilyEventCard, HoldSosButton, ImageLightbox, Input, Modal, SegmentedControl, Skeleton, Switch, Toast
         └── utils/
             ├── datetime.js           # parseServerDate (auto-UTC 'Z'), formatTimeVN/DateTimeVN, getDateGroupLabelVN (+07:00)
             ├── theme.js              # Quản lý preference Sáng / Tối / Theo hệ thống & đồng bộ meta theme-color
@@ -280,8 +297,9 @@ homeguard-ai/
 | **Postgres Init** | `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_MIGRATOR_*`, `POSTGRES_APP_*` | `homeguard`, `homeguard_migrator`, `homeguard_app` | Dùng bởi `postgres` container & `init-roles.sh` |
 | **Security** | `AUTH_SECRET_KEY`, `SECRETS_ENCRYPTION_KEY`, `ADMIN_PASSWORD`, `COOKIE_SECURE`, `SESSION_TTL_HOURS`, `SESSION_IDLE_TIMEOUT_MINUTES`, `SUDO_TTL_MINUTES`, `SIGNED_MEDIA_TTL_SECONDS`, `ALLOWED_ORIGINS`, `TRUSTED_PROXIES`, `ADMIN_IP_ALLOWLIST`, `REQUIRE_CAMERA_TOKEN`, `ALLOW_LOCAL_LLM_HTTP`, `MAX_UPLOAD_MB`, `MAX_IMAGE_PIXELS`, `FTP_MAX_FAILED_ATTEMPTS`, `FTP_BLOCK_SECONDS` | `COOKIE_SECURE=false`, `IDLE=60`, `SUDO=5`, `MEDIA_TTL=600`, `MAX_UPLOAD_MB=8`, `REQUIRE_CAMERA_TOKEN=false` | VPS bật `COOKIE_SECURE=true`, `REQUIRE_CAMERA_TOKEN=true`, `TRUSTED_PROXIES` IP Caddy |
 | **Storage** | `STORAGE_DIR`, `FTP_ROOT_DIR`, `FRONTEND_DIST_DIR`, `MODELS_DIR`, `PG_BACKUP_DIR`, `PG_BACKUP_KEEP_COUNT` | `./storage`, `./ftp_root`, `./frontend/dist`, `./backend/models`, `./data/pg_backups`, `7` | Neo theo `PROJECT_ROOT` nên chạy từ đâu cũng khớp |
-| **AI & Queue** | `YOLO_MODEL_VARIANT`, `YOLO_MODEL_PATH`, `YOLO_USE_ONNX`, `YOLO_IMGSZ`, `DEFAULT_CONFIDENCE`, `YOLO_TWOPASS_ENABLED`, `YOLO_TWOPASS_LOW_CONF`, `AUTO_ENHANCE_LOW_LIGHT`, `AI_QUEUE_MAX_SIZE`, `AI_WORKER_THREADS`, `ONNX_INTRA_THREADS`, `ONNX_INTER_THREADS`, `THUMBNAIL_MAX_SIDE`, `THUMBNAIL_WEBP_QUALITY` | `yolo11n`, `ONNX=true`, `640`, `0.45`, `twopass=true (0.28)`, `queue=30`, `workers=2`, `thumb=480/72` | PC/VPS 2GB+ có thể nâng `YOLO_MODEL_VARIANT=yolo11s` |
-| **Face ID** | `FACE_MATCH_THRESHOLD`, `FACE_DETECTION_THRESHOLD`, `FACE_AMBIGUITY_MARGIN`, `ANTI_SPOOF_ENABLED` | `0.363`, `0.60`, `0.05`, `true` | Tinh chỉnh trực tiếp trong Visual Threshold Lab |
+| **AI & Queue** | `YOLO_MODEL_VARIANT`, `YOLO_MODEL_PATH`, `YOLO_USE_ONNX`, `YOLO_IMGSZ`, `DEFAULT_CONFIDENCE`, `YOLO_CONF_PERSON`, `YOLO_CONF_VEHICLE`, `YOLO_CONF_PET`, `YOLO_CONF_PACKAGE`, `YOLO_MIN_AREA_RATIO`, `YOLO_TWOPASS_ENABLED`, `YOLO_TWOPASS_LOW_CONF`, `AUTO_ENHANCE_LOW_LIGHT`, `AI_QUEUE_MAX_SIZE`, `AI_WORKER_THREADS`, `ONNX_INTRA_THREADS`, `ONNX_INTER_THREADS`, `THUMBNAIL_MAX_SIDE`, `THUMBNAIL_WEBP_QUALITY` | `yolo11n`, `ONNX=true`, `640`, `0.45/0.42/0.48/0.40`, `min_area=0.0025`, `twopass=true (0.28)`, `queue=30`, `workers=2`, `thumb=480/72` | Ngưỡng theo từng lớp & lọc hộp nhiễu; PC/VPS 2GB+ có thể nâng `yolo11s` |
+| **Face ID** | `FACE_MATCH_THRESHOLD`, `FACE_DETECTION_THRESHOLD`, `FACE_AMBIGUITY_MARGIN`, `FACE_MIN_SIZE_PX`, `FACE_MIN_LAPLACIAN_VAR`, `ANTI_SPOOF_ENABLED` | `0.363`, `0.60`, `0.05`, `28`, `18.0`, `true` | Lọc mặt quá nhỏ/mờ trước SFace + EXIF transpose cho ảnh dọc iPhone |
+| **Presence Anti-Spam** | `PRESENCE_ENABLED`, `PRESENCE_ABSENCE_RESET_SEC`, `PRESENCE_HOME_COOLDOWN_SEC`, `PRESENCE_STEADY_COOLDOWN_SEC`, `PRESENCE_INTRUDER_REALERT_SEC`, `PRESENCE_LOITERING_SEC` | `true`, `180`, `600`, `240`, `105`, `60` | Chống spam khi sinh hoạt liên tục; Safety Bypass tức thì cho té ngã / người lạ mới / ROI / tamper / `force_ai` |
 | **Vision LLM** | `VISION_LLM_PROVIDER`, `VISION_LLM_API_KEY`, `VISION_LLM_MODEL`, `VISION_LLM_MODEL_DEEP`, `VISION_LLM_ENABLE_DEEP_ON_RED`, `VISION_LLM_GATE_MODE`, `VISION_LLM_MIN_RISK_SCORE`, `VISION_LLM_RESERVE_RED_CALLS`, `VISION_LLM_CONTEXT_EVENTS`, `VISION_LLM_INCLUDE_CROP`, `VISION_LLM_DEDUP_INCIDENT`, `VISION_LLM_BASE_URL`, `VISION_MAX_IMAGE_SIDE`, `VISION_JPEG_QUALITY`, `VISION_LLM_TIMEOUT_SECONDS`, `VISION_LLM_COOLDOWN_SECONDS`, `VISION_LLM_MAX_DAILY_CALLS`, `VISION_ENABLE_ON_YELLOW`, `VEHICLE_PLATE_HINT_ENABLED`, `FALL_ALERT_MIN_CONFIDENCE`, `FALL_COOLDOWN_SECONDS`, `SNAPSHOT_STALE_MINUTES` | `mock`, `gemini-2.5-flash`, `gate=ambiguous_only`, `min_risk=50`, `reserve_red=25`, `context=3`, `include_crop=true`, `dedup=true`, `896px/Q78`, `12s`, `max=200/ngày`, `fall>=0.75` | Smart LLM Cascade routing + tiết kiệm token; hỗ trợ `gemini` / `openai_compatible` (kiểm tra SSRF) |
 | **Ops & Alerts** | `BURST_WINDOW_SECONDS`, `DAILY_DIGEST_ENABLED`, `DAILY_DIGEST_TIME`, `ESCALATION_DELAY_MINUTES`, `LOITERING_THRESHOLD_SECONDS`, `CLOCK_DRIFT_WARN_SECONDS`, `LOW_DISK_WARN_PERCENT`, `TRASH_RETENTION_DAYS`, `WEBHOOK_ESCALATION_URL`, `SMTP_*` | `8s`, `21:00`, `3m`, `90s`, `120s`, `15%`, `trash=7d` | Email/Webhook dự phòng khi RED/Té ngã quá hạn |
 | **FTP/FTPS, TG & Push** | `FTP_ENABLED`, `FTP_HOST`, `FTP_PORT`, `FTP_PUBLIC_HOST`, `FTP_PASSIVE_PORTS_START/END`, `FTP_TLS_CERT`, `FTP_TLS_KEY`, `TELEGRAM_ENABLED`, `TELEGRAM_UI_HIDDEN`, `TELEGRAM_BOT_TOKEN`, `ALLOWED_CHAT_IDS`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | `2121`, `30000-30010`, `FTP_TLS_*=''`, `TELEGRAM_ENABLED=false`, `TELEGRAM_UI_HIDDEN=true`, `VAPID_*=''` | VPS mở `80`, `443`, `2121`, `30000-30010`; **không** mở `5432`. VAPID tự sinh & mã hóa trong DB nếu bỏ trống |
@@ -300,7 +318,7 @@ homeguard-ai/
 | **System** | `GET /api/system/status`, `PUT /mode`, `POST /mode/cancel-pending`, `PUT/POST /mode-profiles(/reset)`, `POST /panic`, `POST /panic/clear`, `GET /presence`, `POST /maintenance`, `PUT /settings` | Status (ETag), Exit Delay & Auto-Revert, 5 Mode Profiles, Bật/Tắt SOS Panic, Hiện diện, Bảo trì | `Auth` (GET/mode/panic/panic-clear/maint), `Admin+Sudo` (profiles/key/webhook) | ETag `304` + micro-cache; `panic/clear` phát SSE `panic_cleared`; SSRF Guard |
 | **Notifications & Push** | `GET /api/notifications`, `POST /{id}/read`, `POST /read-all`, `POST /clear`, `DELETE /{id}`, `POST /{id}/action`, `GET /push/public-key`, `GET /push/devices`, `POST /push/subscribe`, `PATCH/DELETE /push/devices/{device_id}`, `POST /push/test`, `POST /push/rotate-vapid` | Trung tâm thông báo web, xóa lẻ/hàng loạt (cập nhật SSE `notification_badge`), thao tác nhanh inline (`ack`/`snooze`/`fp`/`star`/`nw_night`/`nw_skip`/`panic_clear`), quản lý thiết bị Web Push VAPID | `Auth` (`Admin` cho `clear`/`rotate-vapid`, + `Sudo` khi `clear` `mode="all"`) | Đẩy W3C Web Push qua `pywebpush` (tự động tắt endpoint `404`/`410`) |
 | **Cameras** | `GET/POST /api/cameras`, `PATCH/DELETE /{id}`, `POST /rotate-credentials`, `PUT /roi`, `POST /add-ignore-zone`, `POST /set-reference`, `GET /diagnostics`, `GET /heatmap`, `GET /suggested-ignore-zones`, `POST /snooze`, `POST /maintenance` | CRUD camera, Zone/Tripwire Studio, Chấp nhận ignore zone gợi ý, Đặt góc chuẩn, Chẩn đoán, Heatmap `32x18` (TTL 5p) | `Auth` (GET/snooze/maint), `Admin` (CRUD/ROI/ignore/ref), `Sudo` (rotate/delete) | Mật khẩu FTP & Token chỉ hiện khi Sudo mở |
-| **Events** | `GET /api/events`, `GET /incidents`, `POST /incidents/{id}/ack`, `POST /{id}/ack`, `POST /{id}/analyze-ai`, `POST /{id}/restore`, `DELETE /{id}/permanent`, `POST /{id}/enroll-face`, `POST /bulk`, `POST /purge`, `GET /export.csv`, `GET /{id}/evidence.zip` | Timeline (`q`, `hour`, `cursor`, `only_deleted`), Incident đa camera, **Phân tích sâu AI thủ công**, Active Learning, Bulk, **Purge sự kiện & ảnh đính kèm**, CSV/ZIP | `Auth`, `Admin` (enroll-face), `Admin+Sudo` (`delete`/`permanent`/`purge` khi `dry_run=false`) | `purge` hỗ trợ `dry_run`, mặc định giữ sự kiện gắn sao, kiểm tra canonical `storage/` |
+| **Events** | `GET /api/events`, `GET /summary`, `GET /incidents`, `POST /incidents/{id}/ack`, `POST /{id}/ack`, `POST /{id}/analyze-ai`, `POST /{id}/restore`, `DELETE /{id}/permanent`, `POST /{id}/enroll-face`, `POST /bulk`, `POST /purge`, `GET /export.csv`, `GET /{id}/evidence.zip` | Timeline (`q`, `hour`, `cursor`, `only_deleted`), **Summary chuẩn ETag `304`**, Incident đa camera, Phân tích sâu AI thủ công, Active Learning, Bulk, Purge sự kiện & ảnh đính kèm, CSV/ZIP | `Auth`, `Admin` (enroll-face), `Admin+Sudo` (`delete`/`permanent`/`purge` khi `dry_run=false`) | `purge` hỗ trợ `dry_run`, mặc định giữ sự kiện gắn sao, kiểm tra canonical `storage/` |
 | **Faces** | `GET/POST /api/faces`, `PATCH/DELETE /{id}`, `POST /{id}/samples`, `DELETE /samples/{sid}`, `POST /compare` | Danh bạ khuôn mặt + Threshold Lab so sánh 2 ảnh | `Auth` (GET/compare), `Admin` (CRUD/upload) | Extract trên thread pool + invalidate `HotCache` |
 | **Schedules / AI / Stream** | `CRUD /api/schedules`, `POST /api/assistant/ask`, `POST /api/assistant/clear`, `GET /api/analytics/summary`, `GET /api/stream/events` | Lịch F14, Quản gia AI Hybrid Tool-Calling & xóa session memory, Analytics (ETag `304`) + Reliability Score, SSE real-time (không WebSocket) | `Auth` (`Admin` cho sửa lịch) | Analytics loại bỏ soft-deleted events |
 | **Media** | `GET /storage/{subpath}`, `GET /api/media/{subpath}` | Trả ảnh gốc, annotated, thumbnail, crop | Signed URL (`?exp=&sig=`) hoặc Session Cookie | Canonical path traversal check + `Cache-Control: private, no-store` |
@@ -352,19 +370,19 @@ backend\.venv\Scripts\python.exe simulator\send_test.py --source webcam --index 
 ---
 
 ## 8. Frontend Structure & Design System
-- **Code Splitting, Phục hồi lỗi & PWA:** `App.jsx` tải sẵn `LoginScreen` & `CommandCenter`; các view/drawer còn lại dùng `React.lazy` + `Suspense` bọc trong [ErrorBoundary.jsx](../frontend/src/components/ui/ErrorBoundary.jsx) (bundle chính sau UI/UX v2: `299.91 kB` / `87.59 kB` gzip; CSS `58.51 kB` / `11.90 kB` gzip; `EventTimeline` `37.87 kB`; `AdminSystemView` `58.45 kB`; `NotificationDrawer` `20.23 kB`; `AssistantChat` `13.74 kB`). `main.jsx` gắn `vite:preloadError` chống lặp 15s khi lệch hash chunk; `sw.js` (`homeguard-shell-v2`) chạy network-first HTML + không cache `/api/*`/`/assets/*`, giữ nguyên Web Push VAPID + `navigator.setAppBadge`, `pt-safe`/`pb-safe`, chống auto-zoom iOS (`16px`), và tối ưu `100dvh`.
+- **Code Splitting, Phục hồi lỗi & PWA:** `App.jsx` tải sẵn `LoginScreen` & `CommandCenter`; các view/drawer còn lại dùng `React.lazy` + `Suspense` bọc trong [ErrorBoundary.jsx](../frontend/src/components/ui/ErrorBoundary.jsx) (bundle chính sau Branding & UI/UX v2: `315.74 kB` / `92.41 kB` gzip; CSS `60.70 kB` / `12.27 kB` gzip; `CameraManager` `117.07 kB`; `AdminSystemView` `58.53 kB`; `EventTimeline` `44.95 kB`; `NotificationDrawer` `20.23 kB`; `AssistantChat` `13.90 kB`). `main.jsx` gắn `vite:preloadError` chống lặp 15s khi lệch hash chunk; `sw.js` (`homeguard-shell-v3`) chạy network-first HTML + không cache `/api/*`/`/assets/*`, bộ icon v3 (`favicon.ico`, `16/32/180/192/512/512-maskable`) + `BrandLogo.jsx`, giữ nguyên Web Push VAPID + `navigator.setAppBadge`, `pt-safe`/`pb-safe`, chống auto-zoom iOS (`16px`), và tối ưu `100dvh`.
 - **Dual-Theme Electric Indigo (`60–30–10`) & Chế độ `Gia đình` / `Quản trị`:**
   - Light Mode mặc định (*Warm Clean Paper*: `--bg-canvas: #FFFFFF`, `--bg-subtle: #F6F7F9`, `--border-subtle: #ECEEF2`, accent Electric Indigo `#4F46E5`).
   - Dark Mode (*Carbon Obsidian*: `--bg-canvas: #0A0A0B`, `--bg-surface: #111113`, `--bg-elevated: #1C1C1F`, viền hairline `rgba(255,255,255,0.08)`, accent `#818CF8`).
-  - Chế độ sử dụng (`ui_profile` trong `uiLabels.js` / `useUiProfile.js`): **`family`** (mặc định đơn giản cho người lớn tuổi, toast `6.5s`, hỗ trợ `Chữ lớn`), **`admin`** (đầy đủ 8 mục), và khung **`shop`** (chờ bật khi mở rộng Beta).
+  - Chế độ sử dụng (`ui_profile` trong `uiLabels.js` / `useUiProfile.js`): **`family`** (mặc định đơn giản cho người lớn tuổi, `FamilyEventCard` + Lightbox rõ nét, toast `6.5s`, **3 nấc cỡ chữ `normal` / `large` / `xlarge`**), **`admin`** (đầy đủ 8 mục), và khung **`shop`** (chờ bật khi mở rộng Beta).
   - Shell desktop khóa `md:h-[100dvh] md:overflow-hidden` giữ nút `Đăng xuất` neo đáy viewport dù `<main>` cuộn dài; chống FOUC qua `theme-init.js` & đảm bảo `opacity: 1` dưới `prefers-reduced-motion`.
-- **Networking & UX:** `api/client.js` gắn `X-CSRF-Token`, tự mở `SudoModal` khi nhận `HTTP 428` và retry, hỗ trợ `AbortController` + debounce `250ms` ở Timeline Search, Optimistic UI + Undo Toast, `HoldSosButton` (`1.5s`) + nút **`Tắt SOS (Đã an toàn)`**, `AdminSystemView` 5 tab (gồm `Dọn dẹp & Dung lượng` & Audit phân trang `20/trang`), `NotificationDrawer` xóa lẻ & `Dọn gọn ▾`, Responsive Audit (`frontend/tests/ui-audit.mjs`) cho `1440x900`, `768x1024`, `390x844`.
+- **Networking & UX:** `api/client.js` gắn `X-CSRF-Token`, tự mở `SudoModal` khi nhận `HTTP 428` và retry, hỗ trợ `AbortController` + debounce `250ms` ở Timeline Search, đồng bộ số liệu qua `GET /api/events/summary`, SSE giữ ổn định qua `useRef` + debounce `250ms` (không ngắt khi đổi `Gia đình ↔ Quản trị`), `HoldSosButton` (`1.5s`) + **`Tắt SOS (Đã an toàn)`**, `AdminSystemView` 5 tab, `NotificationDrawer` xóa lẻ & `Dọn gọn ▾`.
 
 ---
 
 ## 9. Vấn đề tồn đọng, Hạn chế đã biết & Khuyến nghị tiếp theo
-- **Môi trường Docker Full Stack (Verified sau UI/UX v2):** Hệ thống chạy full Docker Compose tại `http://localhost:8000` (`homeguard-ai` + `homeguard-postgres`, `DATABASE_URL` & `MIGRATION_DATABASE_URL` trỏ `@postgres:5432`, cổng `5432/tcp` khóa kín trong `internal_net`). `detector.py` chạy trực tiếp `onnxruntime.InferenceSession` + OpenCV + NumPy với `backend/models/yolo11n.onnx` (không có PyTorch/Ultralytics trong container runtime). Đo `docker stats --no-stream`: **`121.1 MiB / 1.367 GiB`** (`homeguard-ai`) + **`49.17 MiB / 384 MiB`** (`homeguard-postgres`), image `1.48 GB`.
-- **Trạng thái Bảo mật & Kiểm thử:** `main.py` giữ logger `httpx` ở mức `WARNING` để không lộ URL chứa token; `security_check.py` trong container đạt **`PASS=9 | WARN=2 | FAIL=0`** (2 mục `WARN` dự kiến khi chạy HTTP local: `APP_ENV=development` và `REQUIRE_CAMERA_TOKEN=false`); `audit_logs` giữ **Append-Only** SHA-256 (chặn `UPDATE`/`DELETE`/`TRUNCATE` dưới role `homeguard_app`). Kiểm thử hồi quy `test_deep_regression.py` đạt **`5/5 groups PASSED`** (`Group 1..5`), `vite build` pass `0` lỗi (`1618` modules), các bộ smoke test ghi nhận `test_web_notifications.py` (`5/5`), `test_wave2_features.py` (`6/6`), `test_wave3_features.py` (`6/6`), `test_phase8_vision_cascade.py` (`10/10`), `test_phase8_ai.py` (`7/7`). Script `frontend/tests/ui-audit.mjs` đã sẵn sàng nhưng cần cài thêm Playwright/Chromium trên máy dev nếu muốn chụp ảnh tự động.
+- **Môi trường Docker Full Stack:** Hệ thống chạy full Docker Compose tại `http://localhost:8000` (`homeguard-ai` + `homeguard-postgres`, `DATABASE_URL` & `MIGRATION_DATABASE_URL` trỏ `@postgres:5432`, cổng `5432/tcp` khóa kín trong `internal_net`). `detector.py` chạy trực tiếp `onnxruntime.InferenceSession` + OpenCV + NumPy với `backend/models/yolo11n.onnx` (không có PyTorch/Ultralytics trong container runtime; training tách riêng trong `ml_training/`).
+- **Trạng thái Bảo mật & Kiểm thử (`2026-12-31`):** `main.py` giữ logger `httpx` ở mức `WARNING`; `security_check.py` trong container đạt **`PASS=9 | WARN=2 | FAIL=0`** (2 mục `WARN` khi chạy local dev: `APP_ENV=development` và `REQUIRE_CAMERA_TOKEN=false`); `audit_logs` giữ **Append-Only** SHA-256 (`homeguard_app` bị chặn `UPDATE`/`DELETE`/`TRUNCATE`). Các bộ kiểm thử tự động hiện tại đều xanh: **`eval_ai_pipeline.py` `15/15 PASS`** (ONNX CPU `p50=178.1ms`, `p95=288.9ms`, FrameQuality `p50=2.6ms`), **`test_deep_regression.py` `6/6 groups PASSED`**, **`test_data_sync_audit.py` `PASS`** (cả isolated & `--readonly-live`), **`export_training_dataset.py --dry-run` exit 0**, và **`vite build` `0` lỗi (`1623` modules)**. Script `frontend/tests/ui-audit.mjs` đã sẵn sàng (cần cài thêm Playwright/Chromium trên máy dev nếu muốn chụp ảnh tự động).
 - **Thành phần chưa tích hợp (`[CHƯA TRIỂN KHAI]`):** Hiện repo chưa có model `MiniFASNet-V2` (đang dùng Anti-Spoof Lite FFT/moiré), chưa có `plate_reader.py` / `requirements-alpr.txt` (chỉ có `plate_hint` qua Vision LLM), chưa có service `mediamtx` (đang dùng `simulator/rtsp_bridge.py` + profile `bridge`). Chi tiết kiểm kê giấy phép & lộ trình thay thế xem tại [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md); chi tiết 5 điểm bảo mật `MỘT PHẦN` (`P1`/`P2`) xem tại [SECURITY_AUDIT_2026.md](SECURITY_AUDIT_2026.md).
 - **Đối chiếu sạch cấu trúc (`2026-12-30`):** Route `POST /api/ingest/{camera_id}` thực tế nằm tại `backend/app/routers/ingest.py`; 2 file legacy `Header.jsx` và `HouseModeBar.jsx` đã được dọn khỏi `frontend/src/components/`.
 - **Kiến trúc Single-Household & Bản quyền AI:** Hệ thống thiết kế cho **1 hộ gia đình / 1 cửa hàng quen (`Single-Household Ready | Multi-Tenant SaaS: Chưa bật RLS`)** — chưa tách dữ liệu đa khách thuê ở tầng DB. Trọng số `yolo11n.onnx` / `yolo11s.onnx` thuộc giấy phép **`AGPL-3.0`** của Ultralytics ngay cả khi chạy thuần `onnxruntime`.
@@ -393,3 +411,4 @@ backend\.venv\Scripts\python.exe simulator\send_test.py --source webcam --index 
 | `2026-12-29` | Phase 8.5 (Mobile PWA Polish & Web Push Security Hardening) | Tối ưu mobile/iPhone PWA (`6284fde`: safe-area `pt-safe`/`pb-safe`, chống auto-zoom `16px`, `100dvh` Chat, Pointer Events ROI, responsive Audit 6 viewport); vá 2 chốt Web Push kiểu Frigate (`GHSA-6hh9-gv48-g8q6` & `GHSA-w3c4-957q-2jw4`): `validate_web_push_keys` kiểm tra base64url + `p256dh` EC P-256 `65B` (`0x04`) + `auth` `16B` tại `/push/subscribe` (HTTP `422`) & lúc gửi + `try/except` cô lập từng thiết bị; siết `validate_push_endpoint` đúng ranh giới nhãn domain (`push.apple.com`, `fcm.googleapis.com`, `notify.windows.com`, `*.push.services.mozilla.com`), kiểm tra DNS công khai (`is_global`, chặn `ipv4_mapped`), chặn HTTP redirect `max_redirects=0` + kiểm tra peer IP trong `_build_safe_push_session`; thêm `validate_vapid_subject` (từ chối `.local`) + `vapid_subject_valid` ở `/system-health`; mở rộng `test_web_notifications.py` (PASS `5/5` trên `.venv`) | `security_utils.py`, `routers/notifications.py`, `notification_service.py`, `main.py`, `routers/admin.py`, `scripts/test_web_notifications.py`, `docs/PROJECT_SNAPSHOT.md`, `README.md` | Không đổi DB schema; bổ sung `vapid_subject_valid` (boolean) trong `GET /api/admin/system-health` |
 | `2026-12-30` | Phase 8.5 (Camera Setup Wizard, Thumbnail Origin Fix & Security/License Audit) | Bổ sung Interactive 4-Step Camera Setup Wizard cho 10 hãng camera phổ biến VN (`CameraSetupWizard.jsx`, `cameraBrands.js`, `CameraBrandsGuideModal.jsx`, `CAMERA_SETUP_GUIDE.md`) sinh RTSP URL 100% client-side, chọn nhanh `IP LAN`/`localhost`/`Tailscale`, lệnh `curl.exe` PowerShell và sửa badge SSE theo timestamp thật; sửa fallback ảnh thumbnail vỡ trong `EventTimeline.jsx` (`d78a168`); kiểm toán bảo mật & bản quyền toàn repo tạo `docs/SECURITY_AUDIT_2026.md`, `docs/THIRD_PARTY_NOTICES.md` và đồng bộ `docs/PROJECT_SNAPSHOT.md`, `README.md` | `frontend/src/data/cameraBrands.js`, `CameraSetupWizard.jsx`, `CameraBrandsGuideModal.jsx`, `CameraManager.jsx`, `EventTimeline.jsx`, `docs/CAMERA_SETUP_GUIDE.md`, `docs/SECURITY_AUDIT_2026.md`, `docs/THIRD_PARTY_NOTICES.md`, `docs/PROJECT_SNAPSHOT.md`, `README.md` | Không thay đổi DB schema hoặc backend API |
 | `2026-12-30` | UI/UX v2 (`246f749` → `main` `919be29`: Electric Indigo, Family/Admin Profiles, Safe Cleanup & SPA Navigation Fix) | Hoàn tất Wave A + Wave B (`ui_profile` `family` cho người lớn tuổi / `admin` đầy đủ + preset `shop` disabled, `useUiProfile.js`, `uiLabels.js`, `ErrorBoundary`, `DropdownMenu`, `Input`, khóa shell `100dvh` giữ `Đăng xuất` đáy cột trái); tái cấu trúc `AdminSystemView.jsx` thành 5 tab (thêm tab `Dọn dẹp & Dung lượng`, Audit `20/trang`, nhúng `TestSimulator`); bổ sung API dọn dữ liệu an toàn (`GET /api/admin/storage-summary`, `POST /api/events/purge`, `POST /api/notifications/clear`, `DELETE /api/notifications/{id}`, `POST /api/assistant/clear`) giữ sao mặc định + Sudo `428` + Append-Only `audit_logs`; sửa lỗi sập unmount `EventTimeline` (màn hình đen chuyển trang), thêm `vite:preloadError` 15s guard, `sw.js` `homeguard-shell-v2` (network-first HTML + Web Push), FastAPI `404` cho `/assets/*` thiếu; bổ sung `Group 5` trong `test_deep_regression.py` (`5/5` PASS) và cập nhật toàn bộ `docs/*.md` + `README.md` | `backend/app/main.py`, `schemas.py`, `routers/admin.py`, `routers/events.py`, `routers/notifications.py`, `routers/assistant.py`, `services/event_service.py`, `services/cache_service.py`, `scripts/test_deep_regression.py`, `frontend/public/sw.js`, `frontend/src/main.jsx`, `index.css`, `App.jsx`, `client.js`, `useUiProfile.js`, `uiLabels.js`, `ErrorBoundary.jsx`, `DropdownMenu.jsx`, `Input.jsx`, `CommandCenter.jsx`, `EventTimeline.jsx`, `AssistantChat.jsx`, `AdminSystemView.jsx`, `NotificationDrawer.jsx`, `ui-audit.mjs`, `README.md`, `docs/*.md` | Không thay đổi DB schema (giữ PG migration `012_web_notifications_push` và `15` bảng ORM); giữ nguyên real-time **SSE** (không dùng WebSocket) |
+| `2026-12-31` | Data Sync, Branding v3, Full-Stack Audit & AI Intelligence / Active Presence Upgrade | Hoàn thiện đồng bộ dữ liệu `GET /api/events/summary` (ETag `304`, `test_data_sync_audit.py`), bộ logo & PWA v3 (`branding/`, `BrandLogo.jsx`, `favicon.ico`, `icon-512-maskable.png`, `sw.js` `homeguard-shell-v3`), 3 nấc cỡ chữ `normal`/`large`/`xlarge`, `FamilyEventCard.jsx` + Lightbox & Sổ tay kết nối 5 tab (`cameraConnectionDocs.js`); vá 11 lỗi Full-Stack (`IdleInTransactionSessionTimeout` trên SSE/AI routes, cách ly IP đăng nhập qua Docker Bridge/Tailscale right-to-left `XFF`, Privacy Mask trước Tamper/Frame-Diff, `ai_queue` `CancelledError`, EXIF dọc iPhone ở Face ID, hoàn quota Vision LLM khi lỗi HTTP, SSE `useRef` + debounce `250ms`, `test_deep_regression.py` `6/6` PASS); nâng cấp toàn diện AI gồm per-class YOLO + geometry filter, `compute_frame_quality`, **Active Presence Session & Smart Cooldown** (`presence_service.py`, chống spam xem TV/đi lại + Safety Bypass té ngã/người lạ mới/ROI/tamper/`force_ai`), **Smart Offline Inference Engine** (`offline_inference.py`), **Adaptive Feedback Memory** (`ai_feedback_service.py` chống Prompt Injection + Gemini Guardrails), Quản gia AI theo `ui_profile`, cùng Active Learning (`export_training_dataset.py`, `ml_training/train_detector.py`, `eval_ai_pipeline.py` `15/15 PASS`, `docs/AI_TRAINING_AND_TUNING.md`) | `.env.example`, `.gitignore`, `branding/*`, `ml_training/*`, `backend/app/config.py`, `database.py`, `schemas.py`, `ai_pipeline/{detector,face_recognizer,image_enhancer,interfaces,offline_inference,pipeline,vision_llm}.py`, `routers/{assistant,cameras,events,faces,ingest,notifications,stream,system}.py`, `services/{ai_feedback_service,ai_queue,assistant_service,auth_service,escalation_service,event_service,health_service,ingestion_service,notification_service,presence_service,retention_service}.py`, `scripts/{eval_ai_pipeline,export_training_dataset,test_data_sync_audit,test_deep_regression}.py`, `simulator/rtsp_bridge.py`, `frontend/{index.html,public/*,src/assets/*,src/App.jsx,src/api/client.js,src/data/*,src/components/*}`, `README.md`, `docs/*.md` | Không thay đổi DB schema (giữ 15 bảng ORM & PG migration `012`); bổ sung biến `YOLO_CONF_*`, `FACE_MIN_*`, `PRESENCE_*` và mở rộng `TRUSTED_PROXIES` |

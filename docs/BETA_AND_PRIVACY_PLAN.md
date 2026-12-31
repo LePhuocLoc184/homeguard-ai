@@ -9,7 +9,7 @@
 | Tiêu chí | Mô hình A: **1 Stack Docker / hộ** (Isolated Single-Tenant VPS) | Mô hình B: **SaaS chung PostgreSQL 17 RLS** (Shared Multi-Tenant) |
 |---|---|---|
 | **Cách ly dữ liệu** | Tuyệt đối ở mức OS/Volume/DB (`1 hộ = 1 container + 1 DB`) | Cách ly logic bằng PostgreSQL `FORCE ROW LEVEL SECURITY` + tách `HotCache`/SSE/Storage |
-| **Công sức chuẩn bị trước Beta** | **Thấp (1–2 ngày):** Dùng ngay code hiện tại (`main` tại `919be29`), tự động hóa script cấp phát `.env` + subdomain | **Cao (10–15 ngày công):** Phải hoàn thành toàn bộ refactor `MULTI_TENANT_RLS_DESIGN.md` và CI test RLS |
+| **Công sức chuẩn bị trước Beta** | **Thấp (1–2 ngày):** Dùng ngay code hiện tại trên `main` (đồng bộ `2026-12-31`), tự động hóa script cấp phát `.env` + subdomain | **Cao (10–15 ngày công):** Phải hoàn thành toàn bộ refactor `MULTI_TENANT_RLS_DESIGN.md` và CI test RLS |
 | **Chi phí hạ tầng (20 hộ)** | Cao hơn (~20 VPS nhỏ `1–2 GB RAM` hoặc 2–3 server to chạy nhiều Compose stack) | Rất tối ưu (~1–2 VPS `4 vCPU / 8 GB RAM` dùng chung 1 model `yolo11n.onnx` + `YuNet/SFace` trong RAM) |
 | **Rủi ro hiệu ứng Domino** | Không ảnh hưởng hộ khác khi 1 hộ spam camera hoặc lỗi cấu hình | Cần `ai_queue` fair-share, nâng `max_connections` / PgBouncer và giám sát OOM chung |
 | **Khuyến nghị thực tế** | **Nên dùng cho Giai đoạn 1 (5 hộ người thân / bạn bè đầu tiên)** để kiểm chứng sản phẩm ngay | **Chuyển sang cho Giai đoạn 2 (10–20+ hộ/shop & thu phí)** sau khi chạy xong bộ test RLS |
@@ -29,7 +29,7 @@
 ## 2. Kịch bản Khảo sát Thực tế (2 Nhóm Khởi đầu)
 
 ### 2.1. Hai nhóm khách hàng mục tiêu
-1. **Nhóm Gia đình (3–6 camera lẫn hãng):** Nhà phố/chung cư có người lớn tuổi (sử dụng sẵn chế độ UI **`Gia đình`** tối giản + **`Chữ lớn`** trong `uiLabels.js`, phát hiện té ngã `F10`, nhắc Night-Watch ban đêm) hoặc người giúp việc/người thân ra vào theo khung giờ.
+1. **Nhóm Gia đình (3–6 camera lẫn hãng):** Nhà phố/chung cư có người lớn tuổi (sử dụng sẵn chế độ UI **`Gia đình`** tối giản + **3 nấc cỡ chữ `normal`/`large`/`xlarge`** trong `useUiProfile.js` / `uiLabels.js`, chống spam sinh hoạt bằng Active Presence Session, phát hiện té ngã `F10` phá cooldown ngay, nhắc Night-Watch ban đêm) hoặc người giúp việc/người thân ra vào theo khung giờ.
 2. **Nhóm Shop nhỏ / Kho mini (3–8 camera cũ):** Cửa hàng tạp hóa, quán cà phê, kho hàng dùng lẫn Hikvision/Dahua/Imou/EZVIZ/Tapo cũ, cần đếm/cảnh báo khu vực thu ngân/kho sau giờ đóng cửa (`vacation`/`away`), chống báo nhầm do xe chạy ngoài đường (`ignore` zone). *(Hiện khung từ điển `shop` đã được chuẩn bị sẵn trong `frontend/src/data/uiLabels.js` ở trạng thái chờ bật khi bước vào Beta cho nhóm cửa hàng.)*
 
 ### 2.2. Chỉ số đo lường hằng tuần (Weekly Metrics)
@@ -65,7 +65,7 @@
 - Cho phép chủ hộ chọn **chế độ Offline-Only** (`VISION_LLM_GATE_MODE=off`) để 100% ảnh không bao giờ rời khỏi máy chủ lưu trữ.
 
 ### 3.3. Quyền Xóa Sạch Dữ liệu (Nhân viên / Người giúp việc / Tenant)
-- **Nút xóa sạch 1 thành viên (`FaceManager.jsx`) & dọn dữ liệu sự kiện/thông báo (`AdminSystemView.jsx` → `Dọn dẹp & Dung lượng`):** Khi nhân viên nghỉ việc hoặc người giúp việc ngừng làm, xóa vĩnh viễn bản ghi `known_faces`, toàn bộ vector `face_embeddings`, toàn bộ file ảnh mẫu trong `/storage/faces/{tenant_id}/{face_id}/`, và gỡ tên khỏi `matched_faces_json` nếu được yêu cầu — kèm ghi nhận `audit_logs` (không lưu ảnh mặt). Chủ hộ cũng có thể tự dọn sự kiện/thùng rác (`POST /api/events/purge` giữ nguyên sao mặc định, cần Sudo `428`) và thông báo (`POST /api/notifications/clear`), trong khi **`audit_logs` vẫn giữ nguyên Append-Only SHA-256** để đảm bảo bằng chứng truy vết bảo mật.
+- **Nút xóa sạch 1 thành viên (`FaceManager.jsx`), dọn dữ liệu sự kiện/thông báo (`AdminSystemView.jsx` → `Dọn dẹp & Dung lượng`) & Privacy Mask khi huấn luyện:** Khi nhân viên nghỉ việc hoặc người giúp việc ngừng làm, xóa vĩnh viễn bản ghi `known_faces`, toàn bộ vector `face_embeddings`, toàn bộ file ảnh mẫu trong `/storage/faces/{tenant_id}/{face_id}/`, và gỡ tên khỏi `matched_faces_json` nếu được yêu cầu — kèm ghi nhận `audit_logs` (không lưu ảnh mặt). Chủ hộ cũng có thể tự dọn sự kiện/thùng rác (`POST /api/events/purge` giữ nguyên sao mặc định, cần Sudo `428`) và thông báo (`POST /api/notifications/clear`), trong khi **`audit_logs` vẫn giữ nguyên Append-Only SHA-256** để đảm bảo bằng chứng truy vết bảo mật. Khi chạy Active Learning (`export_training_dataset.py`), mọi ảnh xuất ra đều bắt buộc chạy lại `apply_privacy_masks` để che đen vùng riêng tư.
 - **Nút "Xóa toàn bộ tài khoản & dữ liệu hộ/shop" (Offboarding Tenant):** Đặt trạng thái `deleted`, xóa cứng thư mục `/storage/snapshots/{tenant_id}/`, `/ftp_root/{tenant_id}/`, thu hồi toàn bộ `user_sessions` & `push_subscriptions`, và xóa dòng trong DB theo quy trình xóa an toàn trong `<= 72 giờ` (trừ dữ liệu tối thiểu buộc giữ theo quy định kế toán nếu có thu phí).
 
 ### 3.4. Quy trình Ứng phó Sự cố Dữ liệu (Mục tiêu `< 72 giờ`)

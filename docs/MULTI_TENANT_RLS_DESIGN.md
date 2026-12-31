@@ -1,6 +1,6 @@
 # HomeGuard AI — Thiết kế Kiến trúc Multi-Tenant & PostgreSQL 17 RLS
 
-> **Trạng thái hiện tại:** `Single-Household Ready` | **Multi-Tenant SaaS:** `Chưa bật RLS` (tài liệu thiết kế mở rộng từ `main` tại `919be29`, **không** sửa mã nguồn hay database đang chạy).
+> **Trạng thái hiện tại:** `Single-Household Ready` | **Multi-Tenant SaaS:** `Chưa bật RLS` (đồng bộ ngày `2026-12-31` trên nhánh `main`, **không** sửa mã nguồn hay database đang chạy).
 > **Ghi chú UI/UX v2:** Đã có lớp `ui_profile` (`family` / `admin` + cấu trúc `shop` ở trạng thái disabled trong `frontend/src/data/uiLabels.js`) sẵn sàng ánh xạ theo từng loại `tenant` (`home_4cam` vs `shop_8cam`) khi bật RLS.
 > **Mục tiêu:** Chuyển đổi an toàn từ mô hình 1 hộ gia đình (`15` bảng ORM trong `backend/app/models.py`) sang kiến trúc **Multi-Tenant cách ly cứng ở tầng PostgreSQL 17 (`Row-Level Security`)**, tương thích PgBouncer transaction pooling và không rò rỉ dữ liệu qua RAM/SSE/Storage/FTP.
 
@@ -114,6 +114,7 @@ Hiện tại `HotCache` dùng key phẳng hoặc singleton toàn cục — **n�
 | `_appearances` (Re-ID HSV 10 phút) | 1 `deque(maxlen=120)` dùng chung | `Dict[str, Deque[CachedPersonAppearance]]` theo `tenant_id` (người đi qua shop A tuyệt đối không khớp Re-ID sang nhà B!) |
 | `_assistant_sessions` | Key `session_key` | Key `f"{tenant_id}:{user_id}:{session_key}"` |
 | `_manual_analyze_last` | Key `event_id` | Key `(tenant_id, event_id)` |
+| `PresenceManager._sessions` (`presence_service.py`) & `_FEEDBACK_CACHE` (`ai_feedback_service.py`) | Key `camera_id` | Key `(tenant_id, camera_id)` để không lẫn phiên hiện diện hay bài học báo nhầm giữa các hộ |
 
 ### 3.3. Tách kênh `SSEHub` (`backend/app/services/sse_service.py:13-55`)
 - Hiện tại `SSEHub._subscribers` là 1 `Set[asyncio.Queue]` phát broadcast mọi `new_event`, `panic`, `new_notification` cho tất cả client đang mở.

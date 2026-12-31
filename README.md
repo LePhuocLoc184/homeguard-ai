@@ -1,7 +1,11 @@
 # HomeGuard AI (Phase 1–8.5 + UI/UX v2 — Web-First & iPhone PWA)
 
+<p align="center">
+  <img src="branding/homeguard-logo-banner.png" alt="HomeGuard AI Logo" width="380" />
+</p>
+
 > **Trạng thái kiến trúc:** `Single-Household Ready` | **Multi-Tenant SaaS:** `Chưa bật RLS` *(dành cho 1 hộ gia đình hoặc 1 cửa hàng quen dùng chung trên 1 server).*
-> **Ngày đồng bộ tài liệu:** `2026-12-30` (nhánh `main` đã merge `feat/ui-ux-v2`).
+> **Ngày đồng bộ tài liệu:** `2026-12-31` (nhánh `main`).
 
 Hệ thống giám sát an ninh gia đình thông minh chạy nhẹ 24/7 trên **Cloud VPS cấu hình thấp (1–2 vCPU, 1–2 GB RAM, không GPU)** theo kiến trúc **Event-Driven (Push)** qua **FTP/FTPS**, **HTTP Upload** hoặc **RTSP/Snapshot Bridge** tùy chọn, cập nhật real-time xuống giao diện qua **SSE (`GET /api/stream/events`, không dùng WebSocket)** và đẩy thông báo nền qua **W3C Web Push (VAPID)**. Tài liệu kiến trúc chi tiết nằm tại [docs/PROJECT_SNAPSHOT.md](docs/PROJECT_SNAPSHOT.md).
 
@@ -11,22 +15,27 @@ Hệ thống giám sát an ninh gia đình thông minh chạy nhẹ 24/7 trên *
 
 - **Đa nguồn nhận ảnh không khóa hãng camera:** Embedded FTP/FTPS (`pyftpdlib`, chroot từng camera, hỗ trợ thư mục con nhiều tầng, `.txt` FTP test, khóa brute-force theo `(IP, username)`), endpoint HTTP `POST /api/ingest/{camera_id}` (multipart nhiều tên field, raw binary, Bearer/`X-Camera-Token`, EXIF transpose, BMP→JPEG), kèm Bridge RTSP/HTTP Snapshot tùy chọn (`simulator/rtsp_bridge.py`).
 - **Tuyến 1 — Thị giác Offline thuần CPU (`onnxruntime`, không PyTorch):**
-  - Illumination Guard (bỏ qua đổi sáng đồng loạt do đèn IR/pha khi cạnh Sobel ổn định) + Static Frame-Diff Skip + Camera Tamper Detection (che ống kính, mờ, xê dịch góc).
-  - Adaptive Backlight + CLAHE/Gamma ban đêm; `yolo11n` / `yolo11s` ONNX + 2-Pass Zoom Re-check; Multi-Frame IoU Tracker (lọc bóng ma 1 frame).
-  - Zone Studio (`forbidden`, `warning`, `ignore`, `privacy`, vạch ảo `tripwire` đếm Vào/Ra, Heatmap 7 ngày `32x18`, Package Watch có trạng thái, tự gợi ý `ignore` từ cụm báo nhầm lặp 14 ngày).
-  - Face ID (OpenCV YuNet + SFace TTA, Quality-Weighted Voting, Anti-Spoof 2D FFT/Moiré heuristic, gắn nhãn sáng mẫu `dark`/`normal`/`bright`, Active Learning gợi ý 1 chạm giữ nguyên `RED`).
-  - Cross-Camera HSV Appearance Re-ID (`60-D`) nối chuỗi `incident_id`, Offline Fall Pose (`pose_estimator.py`, tùy chọn `yolo11n-pose.onnx`), và chấm điểm rủi ro offline (`0–100`).
-- **Tuyến 2 — Smart LLM Cascade & Quản gia AI:**
-  - Mặc định `VISION_LLM_GATE_MODE=ambiguous_only`: Tuyến 1 tự xử lý `0` token các ca rõ ràng, chỉ gọi Vision LLM (`gemini` / `openai_compatible` / `mock`) cho ca mập mờ/nguy cơ cao kèm ảnh crop + JSON ngữ cảnh 10 phút, khử trùng Burst & Re-ID, dự trữ lượt cuối ngày cho `RED`, và nút bấm tay **`Phân tích sâu bằng AI`**.
-  - **Quản gia AI Hub (`AssistantChat.jsx`):** Hybrid Tool-Calling chỉ-đọc (5 tools an toàn, không sinh SQL), nhớ hội thoại 6 lượt, thanh chip lệnh nhanh (`Trạng thái`, `Ở nhà`, `Ban đêm`, `Báo cáo hôm nay`...) và rich cards bấm trực tiếp trong chat.
+  - **Per-Class YOLO & Geometry Filter (`detector.py`):** phân ngưỡng riêng theo từng lớp (`person`, xe, thú cưng, kiện hàng), lọc hộp nhiễu siêu nhỏ (`YOLO_MIN_AREA_RATIO`) & mảnh rìa ảnh, kết hợp 2-Pass Zoom Re-check và Multi-Frame IoU Tracker (lọc bóng ma 1 frame).
+  - **Frame Quality Telemetry (`image_enhancer.py`, `p50 ≈ 2.6ms`):** đo độ nét Laplacian, độ sáng, ngược sáng để hạ rủi ro ảnh quá mờ/tối thay vì báo đỏ bừa; kết hợp Illumination Guard, Static Frame-Diff Skip và Camera Tamper Detection.
+  - **Privacy Mask ưu tiên tuyệt đối:** che đen vĩnh viễn vùng `privacy` ngay trước khi chạy Tamper/Frame-Diff/AI và trước khi xuất dataset huấn luyện.
+  - **Active Presence Session & Smart Cooldown (`presence_service.py`):** chống spam triệt để khi chủ nhà xem TV/đi lại liên tục trong khung hình (chế độ `home`/`guest` gộp 1 phiên `600s`/`240s`, chỉ reset sau `180s` vắng người; chế độ `away`/`night`/`vacation` gộp 1 sự kiện + tự nâng cờ `loitering` sau `60s` + nhắc định kỳ `105s`). **Safety Bypass phá cooldown ngay lập tức** khi phát hiện **té ngã**, **thêm người / người lạ mới**, **chạm vùng cấm ROI mới**, **tamper**, **đổi chế độ nhà**, hoặc bật cờ **Luôn chạy AI (`force_ai`)** khi test.
+  - **Face ID (`face_recognizer.py`):** OpenCV YuNet + SFace TTA, tự xoay ảnh EXIF khi đăng ký/so khớp ảnh dọc iPhone, bỏ qua khuôn mặt quá nhỏ/quá mờ (`<28px` / `Laplacian < 18`), Quality-Weighted Voting, Anti-Spoof 2D FFT/Moiré heuristic, gắn nhãn sáng mẫu và Active Learning gợi ý 1 chạm.
+  - **Zone Studio, Pose & Re-ID:** `forbidden`/`warning`/`ignore`/`privacy`, vạch ảo `tripwire`, Heatmap 7 ngày `32x18`, Package Watch, Cross-Camera HSV Re-ID (`60-D`) nối chuỗi `incident_id`, Offline Fall Pose (`pose_estimator.py`, tùy chọn `yolo11n-pose.onnx`).
+- **Tuyến 2 — Smart Offline Engine, Gemini Vision Thích nghi & Quản gia AI:**
+  - **Smart Offline Inference Engine (`offline_inference.py`):** chạy khi `VISION_LLM_PROVIDER=mock` và làm tuyến dự phòng tự động khi Gemini lỗi/hết quota (xuất đầy đủ `severity`, `risk_score`, `summary_vi`, `family_summary_vi` không thuật ngữ kỹ thuật).
+  - **Gemini Vision Cascade Thích nghi (`vision_llm.py`, `ai_feedback_service.py`):** mặc định `ambiguous_only` + Quota Reserve (`25` lượt cho `RED`) + hoàn quota khi lỗi mạng/`429`; tiêm ngữ cảnh phiên hiện diện + tối đa 6 bài học từ các lần người dùng bấm `Báo nhầm`/`An toàn` (đã lọc chống Prompt Injection trong thẻ `<CAMERA_CONTEXT_DATA>`), ép Structured JSON + Safety Guardrails (không cho phép hạ `té ngã`/xâm nhập vùng cấm xuống `GREEN`).
+  - **Quản gia AI Hub (`AssistantChat.jsx`):** Hybrid Tool-Calling chỉ-đọc (5 tools an toàn, không sinh SQL), tự điều chỉnh văn phong theo `ui_profile` (`Gia đình` vs `Quản trị`), nhớ hội thoại 6 lượt, chip lệnh nhanh và rich cards tương tác.
+- **Active Learning & Pipeline Training tách khỏi Docker Runtime:**
+  - `backend/scripts/export_training_dataset.py` xuất dataset chuẩn YOLO (`images`/`labels` + hard negatives rỗng cho `Báo nhầm`, tự che Privacy Mask, hỗ trợ `--dry-run`); `ml_training/train_detector.py` + `ml_training/requirements-train.txt` chạy riêng trên GPU/Google Colab; `backend/scripts/eval_ai_pipeline.py` benchmark ONNX CPU & kiểm chuẩn 15 kịch bản (`15/15 PASS`).
 - **Web-First Notification Center & Web Push (iPhone PWA):**
   - Mặc định tắt & ẩn Telegram (`TELEGRAM_ENABLED=false`, `TELEGRAM_UI_HIDDEN=true`, giữ nguyên `telegram_bot.py` & cột DB để bật lại bất kỳ lúc nào).
-  - Trung tâm Thông báo hợp nhất (`NotificationDrawer.jsx`) với nút xóa từng thông báo + menu **`Dọn gọn ▾`**, `sw.js` (`homeguard-shell-v2`, network-first HTML + không cache `/api/*`/`/assets/*`), W3C Web Push (VAPID), đồng bộ badge đỏ icon app (`setAppBadge`) và nút thao tác nhanh (`Đã xem`, `Tạm tắt 15p`, `Báo nhầm`, `Lưu sao`, `Bật Ban đêm`, `Tắt SOS`).
+  - Trung tâm Thông báo hợp nhất (`NotificationDrawer.jsx`) với nút xóa lẻ + `Dọn gọn ▾`, `sw.js` (`homeguard-shell-v3`, network-first HTML + không cache `/api/*`/`/assets/*`), bộ nhận diện thương hiệu mới (`BrandLogo`, `favicon.ico`, `icon-512-maskable.png`), W3C Web Push (VAPID), đồng bộ badge `setAppBadge` và nút thao tác nhanh.
 - **Giao diện UI/UX v2 (Electric Indigo, Dual-Theme & Chế độ `Gia đình` / `Quản trị`):**
-  - **2 chế độ sử dụng (`ui_profile`):** **`Gia đình`** (mặc định tối giản cho người lớn tuổi: 3 tab lớn `Trang chủ`/`Nhật ký`/`Hỏi đáp`, nút to, nhãn đời thường, toast giữ `6.5s`, hỗ trợ **`Chữ: Vừa/To`**) và **`Quản trị`** (đầy đủ 8 mục; giữ sẵn cấu trúc preset `shop` trong `uiLabels.js` ở trạng thái chờ bật).
-  - **`Quản trị & Cài đặt` 5 tab gọn gàng (`AdminSystemView.jsx`):** `Hệ thống`, `Người dùng & Bảo mật`, **`Dọn dẹp & Dung lượng`** (xem dung lượng đĩa, dọn sự kiện/thùng rác có xem trước `dry_run` + giữ sao mặc định + Sudo `428`, Orphan GC, dọn thông báo; giữ nguyên `audit_logs` Append-Only), `Nhật ký kiểm toán` (phân trang `20/trang`), `Công cụ & Giao diện` (gồm `TestSimulator`).
-  - **Cứng hóa điều hướng SPA:** `ErrorBoundary` bọc vùng nội dung chính, tự reload 1 lần khi lệch hash chunk (`vite:preloadError`), FastAPI trả `404` cho `/assets/*` thiếu thay vì trả `index.html`, và Shell desktop `100dvh` giữ nút `Đăng xuất` cố định đáy cột trái.
-- **Bảo mật & PostgreSQL 17 Dual-Role:** `homeguard_migrator` vs `homeguard_app` (**append-only `audit_logs`** nối chuỗi SHA-256), `scrypt`, HMAC HttpOnly Session Cookie, CSRF Double-Submit, TOTP 2FA + Recovery Codes, Sudo Re-Auth 5 phút, SSRF Guard (cho cả Webhook lẫn Web Push endpoint, kiểm tra khóa EC P-256 `p256dh`/`auth`, chặn redirect), Fernet Secrets, CSP/HSTS & Signed Media URLs.
+  - **2 chế độ sử dụng (`ui_profile`):** **`Gia đình`** (mặc định tối giản cho người lớn tuổi: 3 tab lớn `Trang chủ`/`Nhật ký`/`Hỏi đáp`, `FamilyEventCard` + Lightbox phóng to rõ nét, **3 nấc cỡ chữ `normal` / `large` / `xlarge`**, toast `6.5s`) và **`Quản trị`** (đầy đủ 8 mục; giữ sẵn khung preset `shop` trong `uiLabels.js` ở trạng thái chờ bật).
+  - **`Quản trị & Cài đặt` 5 tab gọn gàng (`AdminSystemView.jsx`):** `Hệ thống`, `Người dùng & Bảo mật`, **`Dọn dẹp & Dung lượng`** (xem dung lượng đĩa, dọn sự kiện/thùng rác có `dry_run` + giữ sao mặc định + Sudo `428`, Orphan GC, dọn thông báo; giữ nguyên `audit_logs` Append-Only), `Nhật ký kiểm toán` (`20/trang`), `Công cụ & Giao diện` (`TestSimulator`).
+  - **Camera Setup Wizard 4 bước (10 hãng) & Sổ tay kết nối 5 tab:** giải thích trực quan luồng dữ liệu 4 phương thức (`FTP/FTPS`, `RTSP Bridge`, `HTTP Push`, `Webcam PC`), cảnh báo `FTP_PUBLIC_HOST=localhost`, lệnh `curl.exe` PowerShell, badge SSE kiểm độ tươi thật.
+  - **Cứng hóa điều hướng SPA & Đồng bộ dữ liệu:** `ErrorBoundary`, `vite:preloadError`, FastAPI `404` cho `/assets/*` thiếu, Shell desktop `100dvh` neo `Đăng xuất` đáy cột trái, đồng bộ số liệu qua `GET /api/events/summary` (ETag `304`), SSE kết nối ổn định không pin DB transaction và không ngắt khi đổi `Gia đình ↔ Quản trị`.
+- **Bảo mật & PostgreSQL 17 Dual-Role:** `homeguard_migrator` vs `homeguard_app` (**append-only `audit_logs`** nối chuỗi SHA-256), `scrypt`, HMAC HttpOnly Cookie, CSRF Double-Submit, TOTP 2FA + Recovery Codes, Sudo `428`, cách ly IP đăng nhập theo Trusted Proxy (Docker Bridge `172.16/12` + Tailscale `100.64/10`, duyệt `X-Forwarded-For` từ phải sang trái chống khóa lây PC ↔ iPhone), SSRF Guard (Webhook + Web Push EC P-256 + `max_redirects=0`), Fernet Secrets, CSP/HSTS & Signed Media URLs.
 
 ---
 
@@ -38,16 +47,18 @@ Hệ thống giám sát an ninh gia đình thông minh chạy nhẹ 24/7 trên *
 ```text
 homeguard-ai/
 ├── backend/
-│   ├── app/              # FastAPI routers, services (AI queue, notifications, auth...), ai_pipeline (ONNX)
+│   ├── app/              # FastAPI routers, services (Presence, Feedback, AI queue, notifications, auth...), ai_pipeline (ONNX, Smart Offline)
 │   ├── models/           # yolo11n.onnx (+ tùy chọn yolo11s/yolo11n-pose), YuNet & SFace ONNX
-│   ├── scripts/          # download_*, generate_*, migrate_sqlite_to_pg.py, backup_pg.py, security_check.py, test_*.py
+│   ├── scripts/          # eval_ai_pipeline.py, export_training_dataset.py, download_*, generate_*, migrate_sqlite_to_pg.py, backup_pg.py, security_check.py, test_*.py
 │   ├── requirements.txt  # Runtime gọn (không PyTorch)
 │   └── requirements-export.txt # Chỉ dùng trên PC để export YOLO .pt -> .onnx
+├── branding/             # homeguard-logo-source.png & homeguard-logo-banner.png
 ├── frontend/
-│   ├── public/           # sw.js, manifest.webmanifest, theme-init.js, icons/*.png
-│   └── src/              # App.jsx, NotificationDrawer, AssistantChat, CommandCenter, EventTimeline, CameraManager...
+│   ├── public/           # sw.js (v3), manifest.webmanifest, theme-init.js, favicon.*, icons/*.png
+│   └── src/              # App.jsx, assets/logo-mark.png, components/ui/BrandLogo.jsx, NotificationDrawer, AssistantChat, CommandCenter, EventTimeline, CameraSetupWizard...
+├── ml_training/          # train_detector.py & requirements-train.txt (GPU/Colab, tách khỏi Docker runtime)
 ├── deploy/               # Caddyfile.example & postgres/init-roles.sh
-├── docs/                 # PROJECT_SNAPSHOT.md, CAMERA_SETUP_GUIDE.md, SECURITY_AUDIT_2026.md, TECH_DEBT_BACKLOG.md, THIRD_PARTY_NOTICES.md, MULTI_TENANT_RLS_DESIGN.md, BETA_AND_PRIVACY_PLAN.md
+├── docs/                 # PROJECT_SNAPSHOT.md, AI_TRAINING_AND_TUNING.md, CAMERA_SETUP_GUIDE.md, SECURITY_AUDIT_2026.md, TECH_DEBT_BACKLOG.md, THIRD_PARTY_NOTICES.md, MULTI_TENANT_RLS_DESIGN.md, BETA_AND_PRIVACY_PLAN.md
 ├── simulator/            # send_test.py (webcam/folder) & rtsp_bridge.py
 ├── Dockerfile
 └── docker-compose.yml
@@ -97,8 +108,11 @@ docker stats --no-stream homeguard-ai homeguard-postgres
 docker compose stop
 docker compose up -d
 
-# Chạy bộ kiểm thử & kiểm tra bảo mật bên trong container
+# Chạy bộ kiểm thử, đánh giá AI & kiểm tra bảo mật bên trong container
+docker compose exec -T homeguard python backend/scripts/eval_ai_pipeline.py
 docker compose exec -T homeguard python backend/scripts/test_deep_regression.py
+docker compose exec -T homeguard python backend/scripts/test_data_sync_audit.py --readonly-live
+docker compose exec -T homeguard python backend/scripts/export_training_dataset.py --dry-run
 docker compose exec -T homeguard python backend/scripts/test_web_notifications.py
 docker compose exec -T homeguard python backend/scripts/test_phase8_vision_cascade.py
 docker compose exec -T homeguard python backend/scripts/test_camera_compat.py
@@ -199,8 +213,9 @@ docker compose --profile bridge up -d rtsp-bridge
 
 ## Quy tắc `.gitignore` & Tài liệu liên quan
 
-- **Tuyệt đối không commit lên Git:** `.env`, `data/`, `storage/`, `ftp_root/`, `.venv/`, `frontend/node_modules/`, `frontend/dist/`, `*.db`, `*.pt`, `*.onnx`, `*.hgbackup`.
+- **Tuyệt đối không commit lên Git:** `.env`, `data/`, `storage/`, `ftp_root/`, `ml_training/dataset_export/`, `ml_training/runs/`, `.venv/`, `frontend/node_modules/`, `frontend/dist/`, `*.db`, `*.pt`, `*.onnx`, `*.hgbackup`.
 - **Tài liệu kỹ thuật chi tiết (Schema, API, ENV, Design System, Changelog):** [docs/PROJECT_SNAPSHOT.md](docs/PROJECT_SNAPSHOT.md)
+- **Hướng dẫn tinh chỉnh AI, Chống spam (`PRESENCE_*`) & Huấn luyện mô hình:** [docs/AI_TRAINING_AND_TUNING.md](docs/AI_TRAINING_AND_TUNING.md)
 - **Hướng dẫn kết nối đa camera (10 hãng VN, FTP/FTPS, RTSP Bridge):** [docs/CAMERA_SETUP_GUIDE.md](docs/CAMERA_SETUP_GUIDE.md)
 - **Kiểm toán bảo mật (Frigate 2025–2026 & OWASP):** [docs/SECURITY_AUDIT_2026.md](docs/SECURITY_AUDIT_2026.md)
 - **Danh mục nợ kỹ thuật & độ tin cậy:** [docs/TECH_DEBT_BACKLOG.md](docs/TECH_DEBT_BACKLOG.md)

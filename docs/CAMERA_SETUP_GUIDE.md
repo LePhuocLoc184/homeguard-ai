@@ -74,7 +74,7 @@ Tài liệu đồng bộ **100%** với dữ liệu trong **Wizard Kết nối 4
 1. **Đặt IP tĩnh (DHCP Reservation)** cho camera trên Router Wi-Fi để không bị nhảy IP sau khi mất điện.
 2. **Xác định số kênh (`ch`):** Camera đơn là `1`. Đầu ghi NVR nhiều kênh dùng `1, 2, 3...` (riêng **Hikvision NVR** UI hiện `D1, D2` nhưng RTSP dùng `101, 201`).
 3. **Chọn phương thức nhẹ nhất:** Có FTP thì dùng **FTP/FTPS**; không có FTP thì dùng **RTSP Bridge**.
-4. **Chỉnh Sub-stream sang codec H.264:** Giúp VLC, Safari iOS và `rtsp_bridge.py` giải mã ổn định nhất.
+4. **Chỉnh Sub-stream sang codec H.264 & Tắt `Smart Tracking` khi vẽ vùng cấm ROI:** Codec H.264 giúp VLC, Safari iOS và `rtsp_bridge.py` ổn định nhất; với camera quay quét PTZ (như **Imou Ranger 2 Pro**, **TP-Link Tapo Pan/Tilt**, **Ezviz C6N**), hãy **tắt `Smart Tracking` / Tự động xoay theo chuyển động** trong app hãng nếu bạn vẽ vùng cấm ROI hoặc đặt góc chuẩn Tamper để khung hình không bị xoay lệch.
 5. **Test trước khi lưu:** Kiểm tra bằng VLC / ONVIF Device Manager (hoặc nút *Test FTP*) rồi mới vào Zone Studio.
 
 > **Mẹo URL-Encoding:** Ký tự đặc biệt (`@ : # % / ? &`) trong mật khẩu phải mã hóa thành `%40`, `%23`, `%3A`... Wizard Bước 2 tự chuyển đổi trên trình duyệt và không lưu mật khẩu RTSP lên backend hay `localStorage`.
@@ -117,7 +117,7 @@ Tài liệu đồng bộ **100%** với dữ liệu trong **Wizard Kết nối 4
 ## 5. Bảo mật, Kiểm thử & Lệnh CLI thực tế (Khớp 100% mã nguồn)
 
 ### RTSP Bridge (`simulator/rtsp_bridge.py`)
-Cờ CLI hỗ trợ: `--config` (mặc định `simulator/rtsp_cameras.json`), `--server`, `--rtsp-url`, `--camera-id`, `--token-env`.
+Cờ CLI hỗ trợ: `--config` (mặc định `simulator/rtsp_cameras.json`), `--server`, `--rtsp-url`, `--camera-id`, `--token-env`. Mặc định dùng `OPENCV_FFMPEG_CAPTURE_OPTIONS="rtsp_transport;tcp|stimeout;10000000"` (`CAP_PROP_BUFFERSIZE=1`) và nhịp đẩy chuyển động liên tục `cooldown_seconds=4.0` (sàn tối thiểu `3.0s`) để kịp bắt té ngã / người lạ mới mà không làm nghẽn mạng LAN hay `ai_queue`.
 
 ```powershell
 # Chạy nhiều camera qua file cấu hình (dùng biến môi trường, không lưu pass vào file)
