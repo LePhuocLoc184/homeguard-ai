@@ -329,6 +329,46 @@ class YoloObjectDetector:
         best_conf = max(score for _, score, _ in preds)
         return best_conf if best_conf >= verify_floor else None
 
+    def _class_confidence_threshold(self, label: str, camera_conf: float) -> float:
+        """Per-class confidence threshold combining camera slider with class-specific floors."""
+        if label == "person":
+            return max(0.15, float(camera_conf))
+        if label in {"car", "motorcycle", "bicycle", "truck"}:
+            return max(0.20, min(0.85, max(float(self._settings.yolo_conf_vehicle), float(camera_conf) * 0.92)))
+        if label in {"cat", "dog"}:
+            return max(0.25, min(0.90, max(float(self._settings.yolo_conf_pet), float(camera_conf))))
+        if label in {"backpack", "handbag", "suitcase"}:
+            return max(0.20, min(0.85, max(float(self._settings.yolo_conf_package), float(camera_conf) * 0.88)))
+        return max(0.20, float(camera_conf))
+
+    def _is_valid_box_geometry(self, label: str, xyxy: List[float], img_w: int, img_h: int) -> bool:
+        """Filter out tiny noise speckles and distorted sliver artifacts along frame borders."""
+        if img_w <= 0 or img_h <= 0 or len(xyxy) < 4:
+            return False
+        x1, y1, x2, y2 = xyxy[:4]
+        bw = max(0.0, x2 - x1)
+        bh = max(0.0, y2 - y1)
+        if bw < 8.0 or bh < 8.0:
+            return False
+        frame_area = float(img_w * img_h)
+        area_ratio = (bw * bh) / max(frame_area, 1.0)
+        min_area = float(self._settings.yolo_min_area_ratio)
+        if label in {"backpack", "handbag", "suitcase", "cat", "dog"}:
+            min_area *= 0.65
+        if area_ratio < min_area:
+            return False
+
+        aspect = bh / max(bw, 1.0)
+        touches_edge = (
+            x1 <= img_w * 0.015
+            or x2 >= img_w * 0.985
+            or y1 <= img_h * 0.015
+            or y2 >= img_h * 0.985
+        )
+        if touches_edge and (aspect > 6.5 or aspect < 0.15):
+            return False
+        return True
+
     def detect_objects(
         self,
         image: np.ndarray,
@@ -336,7 +376,7 @@ class YoloObjectDetector:
         tracked_classes: Optional[List[str]] = None,
         variant: Optional[str] = None,
     ) -> List[DetectionBox]:
-        """Run multi-class ONNX detection + 2-Pass Zoom Re-check on borderline persons."""
+        """Run multi-class ONNX detection with per-class thresholds, geometry filters & 2-Pass Zoom."""
         model = self._load_model(variant=variant)
 
         wanted_names = tracked_classes or ["person"]
@@ -347,12 +387,17 @@ class YoloObjectDetector:
             class_ids.insert(0, self.PERSON_CLASS_ID)
 
         twopass_on = self._settings.yolo_twopass_enabled
+        min_class_thresh = min(
+            self._class_confidence_threshold(ID_TO_LABEL.get(cid, "person"), confidence_threshold)
+            for cid in class_ids
+        )
         low_conf = (
-            min(confidence_threshold, self._settings.yolo_twopass_low_conf)
+            min(min_class_thresh, self._settings.yolo_twopass_low_conf)
             if twopass_on
-            else confidence_threshold
+            else min_class_thresh
         )
 
+        img_h, img_w = image.shape[:2]
         with self._infer_lock:
             raw_preds = model.predict(
                 image,
@@ -367,15 +412,18 @@ class YoloObjectDetector:
             borderline_checked = 0
             for cls_id, conf, xyxy in raw_preds:
                 label = ID_TO_LABEL.get(cls_id, "object")
+                if not self._is_valid_box_geometry(label, xyxy, img_w, img_h):
+                    continue
+                cls_thresh = self._class_confidence_threshold(label, confidence_threshold)
                 if label == "person":
-                    if conf >= confidence_threshold:
+                    if conf >= cls_thresh:
                         detections.append(
                             DetectionBox(label="person", confidence=conf, bbox=xyxy)
                         )
                     elif twopass_on and borderline_checked < 3:
                         borderline_checked += 1
                         verified_conf = self._verify_borderline_person(
-                            model, image, xyxy, confidence_threshold
+                            model, image, xyxy, cls_thresh
                         )
                         if verified_conf is not None:
                             detections.append(
@@ -387,7 +435,7 @@ class YoloObjectDetector:
                                 )
                             )
                 else:
-                    if conf >= confidence_threshold:
+                    if conf >= cls_thresh:
                         detections.append(
                             DetectionBox(label=label, confidence=conf, bbox=xyxy)
                         )

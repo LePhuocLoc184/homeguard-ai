@@ -342,6 +342,22 @@ class FaceEngine:
 
             scored.sort(key=lambda x: x[0], reverse=True)
             _, best_face, best_q, best_warns = scored[0]
+            # Filter faces that are far too tiny or severely blurred to prevent false identity matches
+            fw, fh = float(best_face[2]), float(best_face[3])
+            min_face_px = max(16, int(self._settings.face_min_size_px))
+            fx1 = max(0, int(round(float(best_face[0]))))
+            fy1 = max(0, int(round(float(best_face[1]))))
+            fx2 = min(w, int(round(float(best_face[0]) + fw)))
+            fy2 = min(h, int(round(float(best_face[1]) + fh)))
+            f_crop = crop_bgr[fy1:fy2, fx1:fx2]
+            f_lap = (
+                float(cv2.Laplacian(cv2.cvtColor(f_crop, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var())
+                if (f_crop.size > 0 and f_crop.shape[0] >= 8 and f_crop.shape[1] >= 8)
+                else 0.0
+            )
+            if min(fw, fh) < min_face_px or f_lap < float(self._settings.face_min_laplacian_var):
+                return None, best_q, best_warns, False, 0.0
+
             is_spoof, spoof_risk, _ = compute_spoof_risk_heuristic(crop_bgr, best_face)
             tta_vec = self._extract_tta_embedding_unlocked(crop_bgr, best_face)
             return tta_vec, best_q, best_warns, is_spoof, spoof_risk
@@ -449,6 +465,12 @@ class FaceRecognizerStage(PipelineStage):
             det.metadata["spoof_risk_score"] = round(float(spoof_risk), 3)
             if q_warns:
                 det.metadata["face_warnings"] = q_warns
+
+            if feat is None:
+                det.metadata["trust_level"] = "RED" if context.house_mode != "home" else "GREEN"
+                det.metadata["face_reason"] = "face_too_blurry_or_small"
+                notes.append(f"Face too small/blurry (q={q_score:.0f}) -> skipped SFace match")
+                continue
 
             if context.anti_spoof_enabled and is_spoof:
                 det.metadata["trust_level"] = "RED" if context.house_mode == "away" else "YELLOW"

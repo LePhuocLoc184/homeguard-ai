@@ -11,6 +11,7 @@ from app.ai_pipeline.face_recognizer import FaceRecognizerStage
 from app.ai_pipeline.pose_estimator import get_pose_estimator
 from app.ai_pipeline.image_enhancer import (
     apply_privacy_masks,
+    compute_frame_quality,
     enhance_low_light_if_needed,
     generate_thumbnail,
 )
@@ -60,6 +61,9 @@ class AIPipeline:
         masked_img, mask_count = apply_privacy_masks(raw_img, context.roi_polygons)
         if mask_count > 0:
             cv2.imwrite(str(context.raw_image_path), masked_img)
+
+        # 1b. Fast Frame Quality Telemetry (<5ms: blur/Laplacian, luminance, backlight)
+        frame_quality = compute_frame_quality(masked_img)
 
         # 2. Adaptive Low-Light / Backlight / IR Enhancer (keeps raw file untouched on disk)
         working_img, was_enhanced, enhance_reason = enhance_low_light_if_needed(
@@ -135,6 +139,7 @@ class AIPipeline:
         best_suggested_sim = -1.0
         crossed_in = 0
         crossed_out = 0
+        roi_zones_hit: List[str] = []
         ih, iw = working_img.shape[:2]
         curr_centroids = [
             (
@@ -150,6 +155,9 @@ class AIPipeline:
                 crossed_in += 1
             elif tw_dir == "out":
                 crossed_out += 1
+            z_name = d.metadata.get("zone_name")
+            if z_name and str(z_name) not in roi_zones_hit:
+                roi_zones_hit.append(str(z_name))
 
         for det in person_dets:
             z_prio = det.metadata.get("zone_priority")
@@ -220,6 +228,8 @@ class AIPipeline:
             suggested_face_name=suggested_face_name,
             suggested_face_score=suggested_face_score,
             spoof_risk_score=max_spoof_risk,
+            frame_quality=frame_quality,
+            roi_zones_hit=roi_zones_hit,
         )
 
 

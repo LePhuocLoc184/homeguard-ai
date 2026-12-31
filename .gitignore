@@ -31,9 +31,14 @@ events/
 *.sqlite
 *.sqlite3
 
-# AI weights
+# AI weights & exported training datasets / runs
 *.pt
 *.onnx
+datasets/
+export_dataset/
+ml_training/dataset_export/
+ml_training/runs/
+runs/
 
 # Frontend & Playwright artifacts
 frontend/node_modules/

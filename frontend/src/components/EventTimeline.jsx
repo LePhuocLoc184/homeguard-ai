@@ -49,8 +49,10 @@ const LEVEL_TONE = { GREEN: 'green', YELLOW: 'yellow', RED: 'red' };
 const FILTER_STORAGE_KEY = 'hg_timeline_filters_v6';
 
 export default function EventTimeline({
-  cameras,
+  cameras = [],
   refreshToken,
+  timelineNav = null,
+  eventSummary = null,
   initialCameraId = '',
   initialHour = null,
   initialEventId = null,
@@ -73,12 +75,33 @@ export default function EventTimeline({
   const [nextCursor, setNextCursor] = useState(null);
   const [hasMore, setHasMore] = useState(false);
 
-  const [cameraId, setCameraId] = useState(initialCameraId || savedFilters.cameraId || '');
-  const [alertLevel, setAlertLevel] = useState(savedFilters.alertLevel || '');
-  const [startDate, setStartDate] = useState('');
-  const [endDate, setEndDate] = useState('');
-  const [hourFilter, setHourFilter] = useState(initialHour);
-  const [quickFilter, setQuickFilter] = useState(savedFilters.quickFilter || '');
+  const [cameraId, setCameraId] = useState(() => {
+    if (timelineNav?.resetFilters) return timelineNav.cameraId || '';
+    const cand = timelineNav?.cameraId || initialCameraId || savedFilters.cameraId || '';
+    if (cand && cameras.length > 0 && !cameras.some((c) => c.id === cand)) return '';
+    return cand;
+  });
+  const [alertLevel, setAlertLevel] = useState(() =>
+    timelineNav?.resetFilters ? timelineNav.alertLevel || '' : savedFilters.alertLevel || ''
+  );
+  const [startDate, setStartDate] = useState(() =>
+    timelineNav?.resetFilters ? timelineNav.date || '' : ''
+  );
+  const [endDate, setEndDate] = useState(() =>
+    timelineNav?.resetFilters ? timelineNav.date || '' : ''
+  );
+  const [hourFilter, setHourFilter] = useState(() =>
+    timelineNav?.resetFilters ? (timelineNav.hour ?? null) : (timelineNav?.hour ?? initialHour)
+  );
+  const [hourStartFilter, setHourStartFilter] = useState(() =>
+    timelineNav?.resetFilters ? (timelineNav.hourStart ?? null) : null
+  );
+  const [hourEndFilter, setHourEndFilter] = useState(() =>
+    timelineNav?.resetFilters ? (timelineNav.hourEnd ?? null) : null
+  );
+  const [quickFilter, setQuickFilter] = useState(() =>
+    timelineNav?.resetFilters ? timelineNav.quickFilter || '' : savedFilters.quickFilter || ''
+  );
   const [searchInput, setSearchInput] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
 
@@ -100,10 +123,14 @@ export default function EventTimeline({
   const [confirmPermanentBulk, setConfirmPermanentBulk] = useState(false);
   const [brokenImgIds, setBrokenImgIds] = useState({});
   const [familyTab, setFamilyTab] = useState('all');
-  const [familyCameraId, setFamilyCameraId] = useState(() =>
-    uiProfile === 'family' ? initialCameraId || '' : ''
-  );
+  const [familyCameraId, setFamilyCameraId] = useState(() => {
+    if (uiProfile !== 'family') return '';
+    const cand = timelineNav?.cameraId || initialCameraId || '';
+    if (cand && cameras.length > 0 && !cameras.some((c) => c.id === cand)) return '';
+    return cand;
+  });
   const [loadError, setLoadError] = useState('');
+  const [localSummary, setLocalSummary] = useState(eventSummary);
   const filterBtnRef = useRef(null);
   const exportBtnRef = useRef(null);
 
@@ -116,25 +143,59 @@ export default function EventTimeline({
   const [enrolling, setEnrolling] = useState(false);
 
   const abortRef = useRef(null);
+  const lastFetchedKeyRef = useRef('');
+  const lastNavNonceRef = useRef(timelineNav?.nonce ?? null);
 
   useEffect(() => {
-    if (initialCameraId !== undefined && initialCameraId !== '') {
-      setCameraId(initialCameraId);
-      setFamilyCameraId(initialCameraId);
+    if (eventSummary) setLocalSummary(eventSummary);
+  }, [eventSummary]);
+
+  // Prune any stale camera_id (e.g. deleted camera left in localStorage) immediately
+  useEffect(() => {
+    if (!cameras.length) return;
+    if (cameraId && !cameras.some((c) => c.id === cameraId)) {
+      setCameraId('');
     }
-  }, [initialCameraId]);
+    if (familyCameraId && !cameras.some((c) => c.id === familyCameraId)) {
+      setFamilyCameraId('');
+    }
+  }, [cameras, cameraId, familyCameraId]);
 
   useEffect(() => {
-    if (initialHour !== undefined && initialHour !== null) setHourFilter(initialHour);
-  }, [initialHour]);
+    if (!timelineNav?.nonce || timelineNav.nonce === lastNavNonceRef.current) return;
+    lastNavNonceRef.current = timelineNav.nonce;
+    if (timelineNav.resetFilters) {
+      setCameraId(timelineNav.cameraId || '');
+      setFamilyCameraId(timelineNav.cameraId || '');
+      setAlertLevel(timelineNav.alertLevel || '');
+      setStartDate(timelineNav.date || '');
+      setEndDate(timelineNav.date || '');
+      setHourFilter(timelineNav.hour ?? null);
+      setHourStartFilter(timelineNav.hourStart ?? null);
+      setHourEndFilter(timelineNav.hourEnd ?? null);
+      setQuickFilter(timelineNav.quickFilter || '');
+      setSearchInput('');
+      setDebouncedQuery('');
+      setFamilyTab(timelineNav.quickFilter === 'unack' ? 'need_review' : 'all');
+    } else {
+      if (timelineNav.cameraId) {
+        setCameraId(timelineNav.cameraId);
+        setFamilyCameraId(timelineNav.cameraId);
+      }
+      if (timelineNav.hour !== undefined && timelineNav.hour !== null) {
+        setHourFilter(timelineNav.hour);
+      }
+    }
+  }, [timelineNav]);
 
+  const targetEventId = timelineNav?.eventId ?? initialEventId;
   useEffect(() => {
-    if (!initialEventId || !events.length) return;
-    const matchIdx = events.findIndex((e) => Number(e.id) === Number(initialEventId));
+    if (!targetEventId || !events.length) return;
+    const matchIdx = events.findIndex((e) => Number(e.id) === Number(targetEventId));
     if (matchIdx >= 0) {
       setLightboxIdx(matchIdx);
     }
-  }, [initialEventId, events]);
+  }, [targetEventId, events]);
 
   // 250ms search debounce
   useEffect(() => {
@@ -169,6 +230,8 @@ export default function EventTimeline({
       endDate: endDate || undefined,
       q: debouncedQuery || undefined,
       hour: hourFilter !== null && hourFilter !== undefined ? hourFilter : undefined,
+      hourStart: hourStartFilter !== null && hourStartFilter !== undefined ? hourStartFilter : undefined,
+      hourEnd: hourEndFilter !== null && hourEndFilter !== undefined ? hourEndFilter : undefined,
       unacknowledgedOnly: quickFilter === 'unack',
       starredOnly: quickFilter === 'starred',
       falsePositiveOnly: quickFilter === 'fp',
@@ -185,32 +248,54 @@ export default function EventTimeline({
     endDate,
     debouncedQuery,
     hourFilter,
+    hourStartFilter,
+    hourEndFilter,
     quickFilter,
   ]);
 
-  const loadEvents = useCallback(async () => {
-    if (abortRef.current) abortRef.current.abort();
-    const ctrl = new AbortController();
-    abortRef.current = ctrl;
-
-    setLoading(true);
-    setLoadError('');
-    try {
-      const data = await api.listEvents({ ...buildFilterArgs(), signal: ctrl.signal });
-      setEvents(data.items || []);
-      setTotal(data.total || 0);
-      setNextCursor(data.next_cursor || null);
-      setHasMore(Boolean(data.has_more));
-      setSelectedIds([]);
-    } catch (err) {
-      if (err.name !== 'AbortError') {
-        setLoadError(err.message || 'Không tải được nhật ký sự kiện.');
-        if (onToast) onToast('error', err.message);
+  const loadEvents = useCallback(
+    async ({ force = false } = {}) => {
+      const args = buildFilterArgs();
+      // Skip doomed fetch if cameraId is stale and pruning effect is about to clear it
+      if (args.cameraId && cameras.length > 0 && !cameras.some((c) => c.id === args.cameraId)) {
+        return;
       }
-    } finally {
-      if (!ctrl.signal.aborted) setLoading(false);
-    }
-  }, [buildFilterArgs, onToast]);
+      const queryKey = JSON.stringify({ ...args, refreshToken });
+      if (!force && lastFetchedKeyRef.current === queryKey) {
+        return;
+      }
+      lastFetchedKeyRef.current = queryKey;
+
+      if (abortRef.current) abortRef.current.abort();
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+
+      setLoading(true);
+      setLoadError('');
+      try {
+        const [data, sum] = await Promise.all([
+          api.listEvents({ ...args, signal: ctrl.signal }),
+          api.getEventSummary().catch(() => null),
+        ]);
+        if (ctrl.signal.aborted) return;
+        setEvents(data.items || []);
+        setTotal(data.total || 0);
+        setNextCursor(data.next_cursor || null);
+        setHasMore(Boolean(data.has_more));
+        setSelectedIds([]);
+        if (sum) setLocalSummary(sum);
+      } catch (err) {
+        if (err.name !== 'AbortError') {
+          lastFetchedKeyRef.current = '';
+          setLoadError(err.message || 'Không tải được nhật ký sự kiện.');
+          if (onToast) onToast('error', err.message);
+        }
+      } finally {
+        if (!ctrl.signal.aborted) setLoading(false);
+      }
+    },
+    [buildFilterArgs, cameras, refreshToken, onToast]
+  );
 
   const loadMoreEvents = async () => {
     if (!nextCursor || loadingMore) return;
@@ -266,6 +351,7 @@ export default function EventTimeline({
 
       try {
         await api.bulkEvents(ids, action);
+        api.getEventSummary().then(setLocalSummary).catch(() => {});
         if (onDataMutated) onDataMutated();
 
         const undoActionMap = {
@@ -286,7 +372,7 @@ export default function EventTimeline({
                   durationMs: 5000,
                   onAction: async () => {
                     await api.bulkEvents(ids, undoAction);
-                    await loadEvents();
+                    await loadEvents({ force: true });
                     if (onDataMutated) onDataMutated();
                   },
                 }
@@ -307,7 +393,7 @@ export default function EventTimeline({
     try {
       await api.bulkEvents(ids, 'delete');
       if (onToast) onToast('success', `Đã xóa vĩnh viễn ${ids.length} sự kiện.`);
-      await loadEvents();
+      await loadEvents({ force: true });
       if (onDataMutated) onDataMutated();
     } catch (err) {
       if (onToast) onToast('error', err.message);
@@ -402,7 +488,7 @@ export default function EventTimeline({
         onToast('success', `Đã học khuôn mặt "${res.name}" (Chất lượng: ${res.quality_score}/100)`);
       }
       setEnrollEvent(null);
-      await loadEvents();
+      await loadEvents({ force: true });
     } catch (err) {
       if (onToast) onToast('error', err.message);
     } finally {
@@ -452,7 +538,7 @@ export default function EventTimeline({
           `Đã thêm mẫu khuôn mặt mới cho "${res.name || ev.suggested_face_name}" (CL: ${res.quality_score}/100).`
         );
       }
-      await loadEvents();
+      await loadEvents({ force: true });
       if (onDataMutated) onDataMutated();
     } catch (err) {
       if (onToast) onToast('error', err.message);
@@ -486,11 +572,31 @@ export default function EventTimeline({
     return { raw: ev.raw_image_url, ann: ev.annotated_image_url };
   };
 
+  const clearAllAdminFilters = useCallback(() => {
+    setCameraId('');
+    setAlertLevel('');
+    setStartDate('');
+    setEndDate('');
+    setHourFilter(null);
+    setHourStartFilter(null);
+    setHourEndFilter(null);
+    setQuickFilter('');
+    setSearchInput('');
+    setDebouncedQuery('');
+  }, []);
+
   const activeFilterCount =
     (cameraId ? 1 : 0) +
     (alertLevel ? 1 : 0) +
     (startDate ? 1 : 0) +
     (endDate ? 1 : 0);
+
+  const hasAnyActiveFilter =
+    activeFilterCount > 0 ||
+    Boolean(quickFilter) ||
+    Boolean(searchInput) ||
+    hourFilter !== null ||
+    hourStartFilter !== null;
 
   // Family Mode: isolated state (ignores admin localStorage filters), calm tabs + counts & unified FamilyEventCard
   if (uiProfile === 'family') {
@@ -566,7 +672,7 @@ export default function EventTimeline({
             size="md"
             variant="secondary"
             loading={loading}
-            onClick={loadEvents}
+            onClick={() => loadEvents({ force: true })}
             className="shrink-0 self-start sm:self-auto"
           >
             <RefreshCw className="h-4 w-4" />
@@ -632,7 +738,7 @@ export default function EventTimeline({
               </div>
             </div>
             <div className="flex flex-wrap gap-2">
-              <Button size="lg" variant="primary" onClick={loadEvents}>
+              <Button size="lg" variant="primary" onClick={() => loadEvents({ force: true })}>
                 <RefreshCw className="h-4 w-4" />
                 <span>Thử lại</span>
               </Button>
@@ -663,7 +769,7 @@ export default function EventTimeline({
                     <span>Xem tất cả sự việc</span>
                   </Button>
                 )}
-                <Button size="md" variant="primary" onClick={loadEvents}>
+                <Button size="md" variant="primary" onClick={() => loadEvents({ force: true })}>
                   <RefreshCw className="h-4 w-4" />
                   <span>Tải lại</span>
                 </Button>
@@ -953,9 +1059,16 @@ export default function EventTimeline({
               </DropdownMenu>
             </div>
 
-            <Button variant="secondary" size="sm" onClick={loadEvents} disabled={loading}>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => loadEvents({ force: true })}
+              disabled={loading}
+              title={`Đang hiển thị ${total} sự kiện khớp bộ lọc hiện tại — bấm để làm mới`}
+            >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span className="tabular-nums">({total})</span>
+              <span>Làm mới</span>
+              <span className="text-[11px] text-muted tabular-nums">({total})</span>
             </Button>
 
             {isAdmin && onOpenCleanup && (
@@ -967,16 +1080,16 @@ export default function EventTimeline({
           </div>
         </div>
 
-        {/* Single Concise Quick Filter Chip Row */}
+        {/* Single Concise Quick Filter Chip Row (Synced 1:1 with backend summary counts) */}
         <div className="touch-scroll-x flex items-center gap-1.5 overflow-x-auto border-t border-line pt-2.5 sm:flex-wrap">
           {[
-            ['', 'Tất cả'],
-            ['unack', 'Chưa xử lý'],
-            ['starred', 'Đã lưu sao'],
-            ['fp', 'Báo nhầm'],
-            ['fall', 'Té ngã'],
-            ['trash', 'Thùng rác'],
-          ].map(([val, label]) => (
+            ['', 'Tất cả', localSummary?.active_total],
+            ['unack', 'Chưa xử lý', localSummary?.unhandled_count],
+            ['starred', 'Đã lưu sao', localSummary?.starred_count],
+            ['fp', 'Báo nhầm', localSummary?.false_positive_count],
+            ['fall', 'Té ngã', localSummary?.fall_count],
+            ['trash', 'Thùng rác', localSummary?.trashed_count],
+          ].map(([val, label, cnt]) => (
             <button
               key={val}
               type="button"
@@ -989,17 +1102,74 @@ export default function EventTimeline({
                   : 'border-line bg-surface text-muted hover:border-strong hover:text-ink'
               }`}
             >
-              {label}
+              <span>{label}</span>
+              {cnt !== undefined && cnt !== null && (
+                <span className="ml-1 opacity-80 tabular-nums">({cnt})</span>
+              )}
             </button>
           ))}
+
+          {cameraId && (
+            <button
+              type="button"
+              onClick={() => setCameraId('')}
+              className="inline-flex min-h-[36px] sm:min-h-[30px] shrink-0 whitespace-nowrap items-center gap-1 rounded-full border border-accent-border bg-accent-soft px-3 py-1 text-xs font-medium text-accent-text"
+            >
+              <span>Camera: {cameras.find((c) => c.id === cameraId)?.name || cameraId}</span>
+              <X className="h-3 w-3" />
+            </button>
+          )}
+
+          {alertLevel && (
+            <button
+              type="button"
+              onClick={() => setAlertLevel('')}
+              className="inline-flex min-h-[36px] sm:min-h-[30px] shrink-0 whitespace-nowrap items-center gap-1 rounded-full border border-accent-border bg-accent-soft px-3 py-1 text-xs font-medium text-accent-text"
+            >
+              <span>Mức: {alertLevel}</span>
+              <X className="h-3 w-3" />
+            </button>
+          )}
+
+          {(startDate || endDate) && (
+            <button
+              type="button"
+              onClick={() => {
+                setStartDate('');
+                setEndDate('');
+              }}
+              className="inline-flex min-h-[36px] sm:min-h-[30px] shrink-0 whitespace-nowrap items-center gap-1 rounded-full border border-accent-border bg-accent-soft px-3 py-1 text-xs font-medium text-accent-text tabular-nums"
+            >
+              <span>
+                Ngày: {startDate === endDate ? startDate : `${startDate || '…'} → ${endDate || '…'}`}
+              </span>
+              <X className="h-3 w-3" />
+            </button>
+          )}
 
           {hourFilter !== null && hourFilter !== undefined && (
             <button
               type="button"
               onClick={() => setHourFilter(null)}
-              className="inline-flex min-h-[36px] sm:min-h-[30px] shrink-0 whitespace-nowrap items-center gap-1 rounded-full border border-accent-border bg-accent-soft px-3 py-1 text-xs font-medium text-accent-text"
+              className="inline-flex min-h-[36px] sm:min-h-[30px] shrink-0 whitespace-nowrap items-center gap-1 rounded-full border border-accent-border bg-accent-soft px-3 py-1 text-xs font-medium text-accent-text tabular-nums"
             >
-              <span>Khung {hourFilter}:00–{hourFilter}:59 hôm nay</span>
+              <span>Khung {String(hourFilter).padStart(2, '0')}:00–{String(hourFilter).padStart(2, '0')}:59</span>
+              <X className="h-3 w-3" />
+            </button>
+          )}
+
+          {hourStartFilter !== null && hourStartFilter !== undefined && (
+            <button
+              type="button"
+              onClick={() => {
+                setHourStartFilter(null);
+                setHourEndFilter(null);
+              }}
+              className="inline-flex min-h-[36px] sm:min-h-[30px] shrink-0 whitespace-nowrap items-center gap-1 rounded-full border border-accent-border bg-accent-soft px-3 py-1 text-xs font-medium text-accent-text tabular-nums"
+            >
+              <span>
+                Khung {String(hourStartFilter).padStart(2, '0')}:00–{String(hourEndFilter ?? hourStartFilter).padStart(2, '0')}:59
+              </span>
               <X className="h-3 w-3" />
             </button>
           )}
@@ -1142,6 +1312,22 @@ export default function EventTimeline({
           <EventCardSkeleton />
           <EventCardSkeleton />
         </div>
+      ) : loadError ? (
+        <Card className="border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] p-5 space-y-3">
+          <div className="flex items-start gap-3">
+            <AlertOctagon className="h-5 w-5 shrink-0 text-[var(--status-danger)]" />
+            <div>
+              <div className="text-sm font-bold text-[var(--status-danger)]">
+                Không tải được danh sách sự kiện
+              </div>
+              <p className="mt-1 text-xs text-secondary">{loadError}</p>
+            </div>
+          </div>
+          <Button size="sm" variant="primary" onClick={() => loadEvents({ force: true })}>
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span>Thử lại</span>
+          </Button>
+        </Card>
       ) : groupedEvents.length === 0 ? (
         <EmptyState
           icon={SlidersHorizontal}
@@ -1149,19 +1335,11 @@ export default function EventTimeline({
           description={
             quickFilter === 'trash'
               ? 'Sự kiện bị xóa sẽ nằm tại đây 7 ngày để bạn khôi phục nếu xóa nhầm.'
-              : 'Hãy thử đổi từ khóa tìm kiếm, bỏ bộ lọc ngày/giờ hoặc gửi ảnh từ Simulator.'
+              : 'Hãy thử bỏ bộ lọc hiện tại, đổi ngày tìm kiếm hoặc gửi ảnh từ Simulator.'
           }
           action={
-            (quickFilter || searchInput || hourFilter !== null) && (
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => {
-                  setQuickFilter('');
-                  setSearchInput('');
-                  setHourFilter(null);
-                }}
-              >
+            hasAnyActiveFilter && (
+              <Button size="sm" variant="secondary" onClick={clearAllAdminFilters}>
                 Xóa toàn bộ bộ lọc
               </Button>
             )

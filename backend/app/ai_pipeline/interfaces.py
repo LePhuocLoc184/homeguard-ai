@@ -79,6 +79,8 @@ class PipelineResult:
     suggested_face_name: Optional[str] = None
     suggested_face_score: Optional[float] = None
     spoof_risk_score: Optional[float] = None
+    frame_quality: Dict[str, Any] = field(default_factory=dict)
+    roi_zones_hit: List[str] = field(default_factory=list)
 
 
 class PipelineStage(ABC):

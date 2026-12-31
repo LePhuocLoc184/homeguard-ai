@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from app.config import get_settings
 from app.database import db_session
 from app.models import Camera, SystemState
+from app.services.cache_service import get_hot_cache
 from app.services.notification_service import create_notification
 from app.services.sse_service import get_sse_hub
 from app.services.telegram_bot import get_telegram_service
@@ -51,6 +52,7 @@ def check_camera_health_once() -> int:
                     deep_link="/?tab=overview",
                     actions=[],
                 )
+                get_hot_cache().invalidate("state")
                 get_sse_hub().publish_threadsafe("mode_changed", {"maintenance_until": None})
 
         cameras = db.query(Camera).all()
@@ -76,6 +78,7 @@ def check_camera_health_once() -> int:
                     deep_link="/?tab=cameras",
                     actions=[],
                 )
+                get_hot_cache().invalidate("cameras", "state")
                 get_sse_hub().publish_threadsafe("camera_updated", {"camera_id": cam.id})
 
             if not (cam.is_active and cam.heartbeat_enabled):
@@ -109,6 +112,7 @@ def check_camera_health_once() -> int:
                     deep_link="/?tab=cameras",
                     actions=[],
                 )
+                get_hot_cache().invalidate("cameras", "state")
                 get_sse_hub().publish_threadsafe(
                     "camera_updated", {"camera_id": cam.id, "is_offline": True}
                 )

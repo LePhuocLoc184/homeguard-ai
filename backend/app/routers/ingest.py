@@ -188,6 +188,9 @@ async def ingest_snapshot(
             ev_resp = event_service.to_event_response(ev) if ev else None
             return proc_status, message, ev_resp
 
+    # Release read-only DB transaction before awaiting slow CPU/LLM worker job
+    db.rollback()
+
     try:
         proc_status, message, ev_resp = await run_ai_task(_run_job)
     except AIQueueFullError as exc:

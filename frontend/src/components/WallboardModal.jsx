@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { Minimize2, Radio, Shield, Siren, VideoOff } from 'lucide-react';
+import { Minimize2, Radio, Siren, VideoOff } from 'lucide-react';
 import Badge from './ui/Badge';
 import HoldSosButton from './ui/HoldSosButton';
+import BrandLogo from './ui/BrandLogo';
 import { formatTimeVN, parseServerDate } from '../utils/datetime';
 
 const WALLBOARD_MODE_TONE = {
@@ -57,10 +58,13 @@ export default function WallboardModal({
     <div className="fixed inset-0 z-50 flex flex-col bg-[#0B0B0D] text-[#F4F4F6]">
       <header className="pt-safe flex min-h-[56px] flex-wrap items-center justify-between gap-2.5 border-b border-white/10 bg-[#121214] px-3.5 py-2 sm:px-6">
         <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-[8px] bg-accent text-accent-fg">
-            <Shield className="h-4 w-4" strokeWidth={1.8} />
-          </div>
-          <span className="text-sm font-bold tracking-wide">HOMEGUARD WALLBOARD</span>
+          <BrandLogo
+            size="sm"
+            variant="dark"
+            title="HOMEGUARD"
+            accentText="WALLBOARD"
+            titleClassName="text-sm font-bold tracking-wide"
+          />
           <Badge tone={WALLBOARD_MODE_TONE[status?.house_mode] || 'neutral'}>
             {status?.house_mode?.toUpperCase()}
           </Badge>

@@ -105,7 +105,10 @@ def get_db() -> Generator[Session, None, None]:
     try:
         yield db
     finally:
-        db.close()
+        try:
+            db.close()
+        except Exception as exc:
+            logger.debug("Ignored DB session close error (connection likely recycled): %s", exc)
 
 
 @contextmanager
@@ -115,10 +118,16 @@ def db_session() -> Generator[Session, None, None]:
         yield db
         db.commit()
     except Exception:
-        db.rollback()
+        try:
+            db.rollback()
+        except Exception:
+            pass
         raise
     finally:
-        db.close()
+        try:
+            db.close()
+        except Exception as exc:
+            logger.debug("Ignored db_session close error: %s", exc)
 
 
 def _migrate_sqlite_columns(mig_engine: Engine) -> None:

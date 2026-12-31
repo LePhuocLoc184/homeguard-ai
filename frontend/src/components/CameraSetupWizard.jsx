@@ -27,6 +27,7 @@ import {
 import Button from './ui/Button';
 import Badge from './ui/Badge';
 import Modal from './ui/Modal';
+import BrandLogo from './ui/BrandLogo';
 import CameraBrandsGuideModal from './CameraBrandsGuideModal';
 import {
   CAMERA_BRANDS,
@@ -1241,8 +1242,8 @@ export default function CameraSetupWizard({
 
           {/* Printable Sign Card */}
           <div className="print-card rounded-2xl border-2 border-[#111827] bg-white p-6 text-center text-[#111827] space-y-3">
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border-2 border-[#111827]">
-              <Video className="h-6 w-6" />
+            <div className="flex justify-center">
+              <BrandLogo size="lg" showText={false} />
             </div>
             <div className="text-xs font-bold uppercase tracking-[0.12em]">
               THÔNG BÁO AN NINH / SECURITY NOTICE

@@ -1,7 +1,7 @@
 /* HomeGuard AI Service Worker — W3C Web Push (VAPID) + iPhone PWA Deep-Linking */
 /* Security rule: NEVER cache /api/*, /storage/*, /api/media/*, or /api/stream/* */
 
-const CACHE_NAME = 'homeguard-shell-v2';
+const CACHE_NAME = 'homeguard-shell-v3';
 
 self.addEventListener('install', () => {
   self.skipWaiting();
@@ -99,8 +99,8 @@ self.addEventListener('push', (event) => {
     payload.title || 'HomeGuard AI',
     {
       body: payload.body || '',
-      icon: '/icons/icon-192.png',
-      badge: '/icons/icon-192.png',
+      icon: '/icons/icon-192.png?v=3',
+      badge: '/icons/icon-192.png?v=3',
       tag: payload.tag || 'homeguard-alert',
       renotify: Boolean(payload.renotify),
       silent: !payload.sound_enabled && !payload.renotify,

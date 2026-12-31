@@ -59,6 +59,22 @@ def ensure_utc_dt(dt: Optional[datetime]) -> Optional[datetime]:
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
 
 
+def get_vn_day_bounds(
+    date_str: Optional[str] = None,
+    tz_name: Optional[str] = None,
+) -> Tuple[str, datetime, datetime]:
+    """Return `(YYYY-MM-DD, start_utc, end_utc)` for a calendar day in `Asia/Ho_Chi_Minh`."""
+    settings = get_settings()
+    tz = ZoneInfo(tz_name or settings.timezone)
+    if date_str:
+        local_day = datetime.strptime(date_str, "%Y-%m-%d").date()
+    else:
+        local_day = datetime.now(timezone.utc).astimezone(tz).date()
+    start_utc = datetime.combine(local_day, time.min, tzinfo=tz).astimezone(timezone.utc)
+    end_utc = datetime.combine(local_day, time.max, tzinfo=tz).astimezone(timezone.utc)
+    return local_day.strftime("%Y-%m-%d"), start_utc, end_utc
+
+
 def encode_cursor(created_at: datetime, event_id: int) -> str:
     dt = created_at if created_at.tzinfo else created_at.replace(tzinfo=timezone.utc)
     raw = f"{dt.isoformat()}|{event_id}".encode("utf-8")
@@ -387,6 +403,8 @@ def list_events(
     end_date: Optional[str] = None,
     q: Optional[str] = None,
     hour: Optional[int] = None,
+    hour_start: Optional[int] = None,
+    hour_end: Optional[int] = None,
     unacknowledged_only: bool = False,
     starred_only: bool = False,
     false_positive_only: bool = False,
@@ -413,30 +431,41 @@ def list_events(
         query = query.filter(Event.alert_level == alert_level.upper())
 
     if date_str:
-        day = datetime.strptime(date_str, "%Y-%m-%d").date()
-        start_dt = datetime.combine(day, time.min, tzinfo=tz).astimezone(timezone.utc)
-        end_dt = datetime.combine(day, time.max, tzinfo=tz).astimezone(timezone.utc)
+        _d_lbl, start_dt, end_dt = get_vn_day_bounds(date_str, settings.timezone)
         query = query.filter(Event.created_at >= start_dt, Event.created_at <= end_dt)
     else:
         if start_date:
-            s_day = datetime.strptime(start_date, "%Y-%m-%d").date()
-            query = query.filter(
-                Event.created_at >= datetime.combine(s_day, time.min, tzinfo=tz).astimezone(timezone.utc)
-            )
+            _s_lbl, start_dt, _s_end = get_vn_day_bounds(start_date, settings.timezone)
+            query = query.filter(Event.created_at >= start_dt)
         if end_date:
-            e_day = datetime.strptime(end_date, "%Y-%m-%d").date()
-            query = query.filter(
-                Event.created_at <= datetime.combine(e_day, time.max, tzinfo=tz).astimezone(timezone.utc)
-            )
+            _e_lbl, _e_start, end_dt = get_vn_day_bounds(end_date, settings.timezone)
+            query = query.filter(Event.created_at <= end_dt)
 
     if hour is not None and 0 <= hour <= 23:
-        # Filter today's matching local hour (used when clicking Activity 24h mini-bar)
-        local_today = datetime.now(timezone.utc).astimezone(tz).date()
-        h_start = datetime.combine(local_today, time(hour=hour, minute=0, second=0), tzinfo=tz)
+        target_day = (
+            datetime.strptime(date_str, "%Y-%m-%d").date()
+            if date_str
+            else datetime.now(timezone.utc).astimezone(tz).date()
+        )
+        h_start = datetime.combine(target_day, time(hour=hour, minute=0, second=0), tzinfo=tz)
         h_end = h_start + timedelta(hours=1)
         query = query.filter(
             Event.created_at >= h_start.astimezone(timezone.utc),
             Event.created_at < h_end.astimezone(timezone.utc),
+        )
+    elif hour_start is not None or hour_end is not None:
+        h0 = max(0, min(23, int(hour_start if hour_start is not None else 0)))
+        h1 = max(h0, min(23, int(hour_end if hour_end is not None else h0)))
+        target_day = (
+            datetime.strptime(date_str, "%Y-%m-%d").date()
+            if date_str
+            else datetime.now(timezone.utc).astimezone(tz).date()
+        )
+        range_start = datetime.combine(target_day, time(hour=h0, minute=0, second=0), tzinfo=tz)
+        range_end = datetime.combine(target_day, time(hour=h1, minute=59, second=59, microsecond=999999), tzinfo=tz)
+        query = query.filter(
+            Event.created_at >= range_start.astimezone(timezone.utc),
+            Event.created_at <= range_end.astimezone(timezone.utc),
         )
 
     if q and q.strip():
@@ -492,6 +521,116 @@ def list_events(
     items = rows[:limit]
     next_cursor = encode_cursor(items[-1].created_at, items[-1].id) if (has_more and items) else None
     return total, items, next_cursor, has_more
+
+
+def get_events_summary(
+    db: Session,
+    camera_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Single-source-of-truth event counters & VN (+07:00) today breakdown matching `list_events`."""
+    settings = get_settings()
+    tz = ZoneInfo(settings.timezone)
+    today_str, start_utc, end_utc = get_vn_day_bounds(None, settings.timezone)
+
+    active_q = db.query(Event).filter(Event.deleted_at.is_(None))
+    trash_q = db.query(Event).filter(Event.deleted_at.is_not(None))
+    if camera_id:
+        active_q = active_q.filter(Event.camera_id == camera_id)
+        trash_q = trash_q.filter(Event.camera_id == camera_id)
+
+    active_total = int(active_q.count())
+    trashed_count = int(trash_q.count())
+    unhandled_count = int(active_q.filter(Event.acknowledged.is_(False)).count())
+    attention_count = int(
+        active_q.filter(
+            Event.acknowledged.is_(False),
+            Event.is_false_positive.is_(False),
+            or_(Event.alert_level.in_(["RED", "YELLOW"]), Event.fall_detected.is_(True)),
+        ).count()
+    )
+    family_need_review_count = int(
+        active_q.filter(
+            or_(
+                Event.alert_level.in_(["RED", "YELLOW"]),
+                Event.fall_detected.is_(True),
+                Event.acknowledged.is_(False),
+            )
+        ).count()
+    )
+    starred_count = int(active_q.filter(Event.is_starred.is_(True)).count())
+    false_positive_count = int(active_q.filter(Event.is_false_positive.is_(True)).count())
+    fall_count = int(active_q.filter(Event.fall_detected.is_(True)).count())
+
+    latest_row = active_q.order_by(Event.created_at.desc(), Event.id.desc()).first()
+    latest_created_at = ensure_utc_dt(latest_row.created_at) if latest_row else None
+
+    today_events = (
+        active_q.filter(Event.created_at >= start_utc, Event.created_at <= end_utc)
+        .order_by(Event.created_at.desc(), Event.id.desc())
+        .all()
+    )
+    today_hourly = [{"hour": h, "count": 0, "red": 0} for h in range(24)]
+    matrix_red = [0, 0, 0, 0]
+    matrix_yellow = [0, 0, 0, 0]
+    matrix_green = [0, 0, 0, 0]
+
+    today_red = 0
+    today_red_unhandled = 0
+    today_yellow = 0
+    today_green = 0
+    today_fall = 0
+
+    for ev in today_events:
+        dt = ensure_utc_dt(ev.created_at)
+        local_dt = dt.astimezone(tz)
+        hr = local_dt.hour
+        bucket = min(3, hr // 6)
+
+        today_hourly[hr]["count"] += 1
+        if ev.alert_level == "RED" or ev.fall_detected:
+            today_hourly[hr]["red"] += 1
+            matrix_red[bucket] += 1
+        elif ev.alert_level == "YELLOW":
+            matrix_yellow[bucket] += 1
+        else:
+            matrix_green[bucket] += 1
+
+        if ev.alert_level == "RED":
+            today_red += 1
+            if not ev.acknowledged:
+                today_red_unhandled += 1
+        elif ev.alert_level == "YELLOW":
+            today_yellow += 1
+        else:
+            today_green += 1
+
+        if ev.fall_detected:
+            today_fall += 1
+
+    return {
+        "today_date": today_str,
+        "active_total": active_total,
+        "trashed_count": trashed_count,
+        "unhandled_count": unhandled_count,
+        "attention_count": attention_count,
+        "family_need_review_count": family_need_review_count,
+        "starred_count": starred_count,
+        "false_positive_count": false_positive_count,
+        "fall_count": fall_count,
+        "today_total": len(today_events),
+        "today_red": today_red,
+        "today_red_unhandled": today_red_unhandled,
+        "today_yellow": today_yellow,
+        "today_green": today_green,
+        "today_fall": today_fall,
+        "today_hourly": today_hourly,
+        "risk_matrix": {
+            "red": matrix_red,
+            "yellow": matrix_yellow,
+            "green": matrix_green,
+        },
+        "latest_event_created_at": latest_created_at.isoformat() if latest_created_at else None,
+    }
 
 
 def list_incidents(db: Session, limit: int = 20) -> List[IncidentGroupResponse]:

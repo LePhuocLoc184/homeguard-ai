@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Search, ArrowRight, Shield, Camera } from 'lucide-react';
+import BrandLogo from './ui/BrandLogo';
 
 export default function CommandPalette({
   open,
@@ -103,6 +104,7 @@ export default function CommandPalette({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-2.5 border-b border-line px-4 py-3">
+          <BrandLogo size="sm" showText={false} />
           <Search className="h-4 w-4 shrink-0 text-accent-text" />
           <input
             type="text"

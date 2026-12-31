@@ -706,10 +706,12 @@ class AssistantService:
         question: str,
         explicit_camera_id: Optional[str] = None,
         session_key: str = "default",
+        ui_profile: str = "admin",
     ) -> AssistantReply:
         """Route Vietnamese question across Fast Rule Router, Hybrid Tool-Calling & Short-Term Memory."""
         clean_q = re.sub(r"\s+", " ", question.strip())
         norm_q = _normalize_vi(clean_q)
+        is_family = str(ui_profile or "admin").strip().lower() == "family"
         cache = get_hot_cache()
         history = cache.get_assistant_history(session_key)
 
@@ -745,12 +747,41 @@ class AssistantService:
                 )
             )
 
-        # 1b. Quick Status & Camera Inspection Cards (/status or 'trang thai')
+        # 1b. Quick Status & Camera Inspection Cards (/status or 'trang thai' or 'nha dang on khong')
         cameras = db.query(Camera).order_by(Camera.sort_order.asc(), Camera.created_at.asc()).all()
-        if norm_q.strip() in {"/status", "trang thai", "tinh trang", "trang thai nha"}:
+        if norm_q.strip() in {
+            "/status",
+            "trang thai",
+            "tinh trang",
+            "trang thai nha",
+            "nha dang on khong?",
+            "nha dang on khong",
+        }:
             now_utc = datetime.now(timezone.utc)
             cam_cards: List[Dict[str, Any]] = []
-            lines = [f"Chế độ nhà: {state.house_mode.upper()} | Camera hoạt động: {sum(1 for c in cameras if c.is_active and not c.is_offline)}/{len(cameras)}"]
+            mode_vi_short = {
+                "home": "Ở nhà",
+                "away": "Ra ngoài",
+                "night": "Ngủ đêm",
+                "guest": "Có khách",
+                "vacation": "Đi vắng dài",
+            }.get(state.house_mode, state.house_mode.upper())
+            online_cnt = sum(1 for c in cameras if c.is_active and not c.is_offline)
+            summary_today, _, _ = execute_readonly_tool(db, "get_analytics_summary", {"days": 1})
+            red_today = int(summary_today.get("red_count", 0))
+            fall_today = int(summary_today.get("fall_count", 0))
+            if is_family:
+                if fall_today > 0:
+                    headline = f"⚠️ Nhà đang có {fall_today} cảnh báo té ngã hôm nay — vui lòng kiểm tra ngay!"
+                elif red_today > 0:
+                    headline = f"Hôm nay có {red_today} việc cần kiểm tra (chế độ {mode_vi_short}, {online_cnt}/{len(cameras)} camera đang hoạt động)."
+                else:
+                    headline = f"Nhà cửa hiện đang yên ổn (chế độ {mode_vi_short}, {online_cnt}/{len(cameras)} camera hoạt động tốt)."
+                lines = [headline]
+            else:
+                lines = [
+                    f"Chế độ nhà: {state.house_mode.upper()} | Camera hoạt động: {online_cnt}/{len(cameras)} | Hôm nay: {summary_today.get('total_events', 0)} sự kiện ({red_today} RED)"
+                ]
             for cam in cameras:
                 sn_dt = cam.snoozed_until.replace(tzinfo=timezone.utc) if (cam.snoozed_until and cam.snoozed_until.tzinfo is None) else cam.snoozed_until
                 mt_dt = cam.maintenance_until.replace(tzinfo=timezone.utc) if (cam.maintenance_until and cam.maintenance_until.tzinfo is None) else cam.maintenance_until
@@ -761,7 +792,11 @@ class AssistantService:
                     if (cam.last_snapshot_path and Path(cam.last_snapshot_path).is_file())
                     else ""
                 )
-                status_lbl = "OFFLINE" if cam.is_offline else ("Tạm tắt" if is_snoozed else ("Bảo trì" if is_maint else ("Tắt" if not cam.is_active else "Online")))
+                status_lbl = (
+                    ("Mất kết nối" if is_family else "OFFLINE")
+                    if cam.is_offline
+                    else ("Tạm tắt" if is_snoozed else ("Bảo trì" if is_maint else ("Đang tắt" if not cam.is_active else ("Đang hoạt động" if is_family else "Online"))))
+                )
                 lines.append(f"• {cam.name}: {status_lbl}")
                 cam_cards.append(
                     {
@@ -780,7 +815,7 @@ class AssistantService:
                 AssistantReply(
                     answer_vi="\n".join(lines),
                     intent="system_status",
-                    tools_used=["get_camera_status"],
+                    tools_used=["get_camera_status", "get_analytics_summary"],
                     cards=cam_cards,
                 )
             )

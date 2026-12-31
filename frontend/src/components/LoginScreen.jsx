@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { Shield, Lock, UserPlus, LogIn, KeyRound, Sun, Moon } from 'lucide-react';
+import { Lock, UserPlus, LogIn, KeyRound, Sun, Moon } from 'lucide-react';
 import { api } from '../api/client';
 import { applyThemePreference, getStoredThemePreference, resolveTheme } from '../utils/theme';
 import Button from './ui/Button';
 import Card from './ui/Card';
 import { Input, FieldLabel } from './ui/Input';
+import BrandLogo from './ui/BrandLogo';
 
 export default function LoginScreen({ needsSetup, onSuccess }) {
   const [username, setUsername] = useState(needsSetup ? 'admin' : '');
@@ -85,21 +86,18 @@ export default function LoginScreen({ needsSetup, onSuccess }) {
       </button>
 
       <Card elevated padding="p-6 sm:p-7" className="anim-scale-in relative z-10 w-full max-w-md space-y-5">
-        <div className="flex items-center gap-3.5">
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-accent text-accent-fg shadow-[var(--shadow-sm)]">
-            <Shield className="h-5 w-5" strokeWidth={1.9} />
-          </div>
-          <div>
-            <h1 className="text-lg font-semibold tracking-tight text-ink">HomeGuard AI</h1>
-            <p className="text-xs text-muted">
-              {needsSetup
-                ? 'Khởi tạo tài khoản Quản trị (Admin) đầu tiên'
-                : step2fa
-                  ? 'Xác thực 2 lớp (TOTP 6 số hoặc Mã khôi phục)'
-                  : 'Đăng nhập Trung tâm giám sát an ninh'}
-            </p>
-          </div>
-        </div>
+        <BrandLogo
+          size="lg"
+          title="HomeGuard"
+          accentText="AI"
+          subtitle={
+            needsSetup
+              ? 'Khởi tạo tài khoản Quản trị (Admin) đầu tiên'
+              : step2fa
+                ? 'Xác thực 2 lớp (TOTP 6 số hoặc Mã khôi phục)'
+                : 'Đăng nhập Trung tâm giám sát an ninh'
+          }
+        />
 
         {needsSetup && (
           <div className="rounded-xl border border-[var(--status-warn-border)] bg-[var(--status-warn-soft)] px-3.5 py-2.5 text-xs text-[var(--status-warn)] leading-relaxed">

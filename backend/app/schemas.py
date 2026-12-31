@@ -311,8 +311,10 @@ class SystemStatusResponse(BaseModel):
     encryption_ready: bool = False
     require_camera_token: bool
     storage_used_mb: float = 0.0
+    disk_total_gb: float = 0.0
     disk_free_gb: float = 0.0
     disk_free_percent: float = 100.0
+    disk_used_percent: float = 0.0
     maintenance_until: Optional[datetime] = None
     maintenance_note: str = ""
     db_backend: str = "sqlite"
@@ -547,6 +549,27 @@ class EventListResponse(BaseModel):
     has_more: bool = False
 
 
+class EventSummaryResponse(BaseModel):
+    today_date: str
+    active_total: int = 0
+    trashed_count: int = 0
+    unhandled_count: int = 0
+    attention_count: int = 0
+    family_need_review_count: int = 0
+    starred_count: int = 0
+    false_positive_count: int = 0
+    fall_count: int = 0
+    today_total: int = 0
+    today_red: int = 0
+    today_red_unhandled: int = 0
+    today_yellow: int = 0
+    today_green: int = 0
+    today_fall: int = 0
+    today_hourly: List[Dict[str, int]] = Field(default_factory=list)
+    risk_matrix: Dict[str, List[int]] = Field(default_factory=dict)
+    latest_event_created_at: Optional[datetime] = None
+
+
 class IncidentStepResponse(BaseModel):
     event_id: int
     camera_id: str
@@ -680,6 +703,7 @@ class AssistantQueryRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=500)
     camera_id: Optional[str] = None
     session_id: Optional[str] = Field(default=None, max_length=64)
+    ui_profile: str = Field(default="admin", max_length=16)
 
 
 class AssistantQueryResponse(BaseModel):

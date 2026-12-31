@@ -2,22 +2,31 @@
 
 import asyncio
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 
-from app.models import User
-from app.services.auth_service import require_auth
+from app.database import db_session
+from app.services.auth_service import resolve_user_and_session
 from app.services.sse_service import get_sse_hub
 
 router = APIRouter(prefix="/api/stream", tags=["stream"])
 
 
 @router.get("/events")
-async def stream_events(
-    request: Request,
-    _user: User = Depends(require_auth),
-):
-    """Push real-time event, camera, and house-mode updates to the dashboard."""
+async def stream_events(request: Request):
+    """Push real-time event, camera, and house-mode updates to the dashboard.
+
+    Authenticates using a short-lived DB session so the long-lived SSE stream
+    never pins a PostgreSQL connection idle in transaction.
+    """
+    with db_session() as db:
+        user, _sess = resolve_user_and_session(request, db)
+        if user is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Vui lòng đăng nhập để tiếp tục.",
+            )
+
     hub = get_sse_hub()
     queue = hub.subscribe()
 

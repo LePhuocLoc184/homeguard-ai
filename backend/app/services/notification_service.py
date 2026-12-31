@@ -467,6 +467,7 @@ def create_notification(
     db.add(notif)
     db.commit()
     db.refresh(notif)
+    get_hot_cache().invalidate("state")
 
     unread = get_unread_count(db)
     resp_dict = notification_to_response(notif).model_dump(mode="json")
@@ -621,6 +622,7 @@ def execute_notification_action(
     db.add(notif)
     db.commit()
     db.refresh(notif)
+    cache.invalidate("state")
 
     unread = get_unread_count(db)
     get_sse_hub().publish_threadsafe("notification_badge", {"unread_count": unread})

@@ -16,17 +16,33 @@ const LEVEL_BADGE = {
   RED: 'border-[#E95D3A]/45 bg-[#FEF2F2] text-[#991B1B] dark:bg-[#E95D3A]/20 dark:text-[#FCA5A5]',
 };
 
-export default function TestSimulator({ cameras, onEventCreated, initialCameraId = '', telegramHidden = true }) {
+export default function TestSimulator({ cameras = [], onEventCreated, initialCameraId = '', telegramHidden = true }) {
+  const [fallbackCameras, setFallbackCameras] = useState([]);
+  const effectiveCameras = cameras.length > 0 ? cameras : fallbackCameras;
   const [modeTab, setModeTab] = useState('webcam'); // 'upload' | 'webcam'
   const [selectedCameraId, setSelectedCameraId] = useState(
-    initialCameraId || cameras[0]?.id || ''
+    initialCameraId || effectiveCameras[0]?.id || ''
   );
 
   useEffect(() => {
-    if (initialCameraId && cameras.some((c) => c.id === initialCameraId)) {
+    if (cameras.length > 0) return;
+    let active = true;
+    api
+      .listCameras()
+      .then((list) => {
+        if (active && Array.isArray(list)) setFallbackCameras(list);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [cameras.length]);
+
+  useEffect(() => {
+    if (initialCameraId && effectiveCameras.some((c) => c.id === initialCameraId)) {
       setSelectedCameraId(initialCameraId);
     }
-  }, [initialCameraId, cameras]);
+  }, [initialCameraId, effectiveCameras]);
 
   // Upload state
   const [file, setFile] = useState(null);
@@ -59,9 +75,9 @@ export default function TestSimulator({ cameras, onEventCreated, initialCameraId
     };
   }, []);
 
-  const effectiveCameraId = cameras.some((c) => c.id === selectedCameraId)
+  const effectiveCameraId = effectiveCameras.some((c) => c.id === selectedCameraId)
     ? selectedCameraId
-    : cameras[0]?.id || '';
+    : effectiveCameras[0]?.id || '';
 
   const stopWebcam = useCallback(() => {
     setAutoMonitor(false);
@@ -269,10 +285,10 @@ export default function TestSimulator({ cameras, onEventCreated, initialCameraId
             onChange={(e) => setSelectedCameraId(e.target.value)}
             className="w-full rounded-lg border border-line bg-elevated px-3 py-2 text-sm text-ink"
           >
-            {cameras.length === 0 ? (
-              <option value="">-- Hãy tạo ít nhất 1 camera ở tab Camera --</option>
+            {effectiveCameras.length === 0 ? (
+              <option value="">-- Chưa có camera nào (vui lòng tạo ở tab Camera) --</option>
             ) : (
-              cameras.map((cam) => (
+              effectiveCameras.map((cam) => (
                 <option key={cam.id} value={cam.id}>
                   {cam.name} ({cam.id}) {cam.is_active ? '' : '[Đã tắt]'}
                 </option>

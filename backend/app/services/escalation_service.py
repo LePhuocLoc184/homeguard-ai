@@ -15,7 +15,11 @@ from app.config import get_settings
 from app.database import db_session
 from app.models import Event, SystemState
 from app.services.crypto_service import decrypt_secret
-from app.services.notification_service import create_notification, dispatch_web_push_sync
+from app.services.notification_service import (
+    create_notification,
+    dispatch_web_push_sync,
+    get_unread_count,
+)
 from app.services.rule_engine import get_mode_profile
 from app.services.security_utils import validate_outbound_url
 from app.services.telegram_bot import get_telegram_service
@@ -105,7 +109,7 @@ def dispatch_multichannel_escalation(
                 category="sos",
                 severity="critical",
                 deep_link=notif.deep_link,
-                unread_count=1,
+                unread_count=get_unread_count(ndb),
                 event_id=event_id,
             )
     return {

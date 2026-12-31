@@ -94,7 +94,7 @@ export default function AssistantChat({
     setLoading(true);
 
     try {
-      const res = await api.askAssistant(q, cameraId || null, sessionId);
+      const res = await api.askAssistant(q, cameraId || null, sessionId, uiProfile);
       setMessages((prev) => [
         ...prev,
         {

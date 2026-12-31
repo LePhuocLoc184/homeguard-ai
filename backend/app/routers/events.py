@@ -12,8 +12,8 @@ from pathlib import Path
 from typing import List, Optional
 
 import cv2
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.orm import Session, joinedload
 
 from app.ai_pipeline.face_recognizer import get_face_engine
@@ -30,6 +30,7 @@ from app.schemas import (
     EventPurgeRequest,
     EventPurgeResponse,
     EventResponse,
+    EventSummaryResponse,
     IncidentGroupResponse,
 )
 from app.services import event_service
@@ -57,6 +58,8 @@ def list_events(
     end_date: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     q: Optional[str] = Query(default=None, max_length=120),
     hour: Optional[int] = Query(default=None, ge=0, le=23),
+    hour_start: Optional[int] = Query(default=None, ge=0, le=23),
+    hour_end: Optional[int] = Query(default=None, ge=0, le=23),
     unacknowledged_only: bool = Query(default=False),
     starred_only: bool = Query(default=False),
     false_positive_only: bool = Query(default=False),
@@ -79,6 +82,8 @@ def list_events(
             end_date=end_date,
             q=q,
             hour=hour,
+            hour_start=hour_start,
+            hour_end=hour_end,
             unacknowledged_only=unacknowledged_only,
             starred_only=starred_only,
             false_positive_only=false_positive_only,
@@ -100,6 +105,31 @@ def list_events(
         next_cursor=next_cursor,
         has_more=has_more,
     )
+
+
+@router.get("/summary", response_model=EventSummaryResponse)
+def get_events_summary_endpoint(
+    request: Request,
+    camera_id: Optional[str] = Query(default=None),
+    _user: User = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """Unified event counters & VN (+07:00) today distribution (ETag + micro-cache)."""
+    cache = get_hot_cache()
+    cache_key = f"events_summary:{camera_id or 'all'}"
+    cached = cache.get_micro_cache(cache_key, ttl_s=15.0)
+    if cached is not None:
+        etag, payload = cached
+    else:
+        payload = event_service.get_events_summary(db=db, camera_id=camera_id)
+        etag = cache.set_micro_cache(cache_key, payload)
+
+    if request.headers.get("if-none-match") == etag:
+        return Response(
+            status_code=status.HTTP_304_NOT_MODIFIED,
+            headers={"ETag": etag, "Cache-Control": "no-cache"},
+        )
+    return JSONResponse(content=payload, headers={"ETag": etag, "Cache-Control": "no-cache"})
 
 
 @router.get("/incidents", response_model=List[IncidentGroupResponse])
@@ -141,6 +171,9 @@ def acknowledge_event(
     db.commit()
     db.refresh(event)
     get_hot_cache().invalidate("events")
+    from app.services.ai_feedback_service import invalidate_feedback_cache
+
+    invalidate_feedback_cache(event.camera_id)
     return event_service.to_event_response(event)
 
 
@@ -269,6 +302,9 @@ async def manual_analyze_event_ai(
             wdb.refresh(w_ev)
             return event_service.to_event_response(w_ev)
 
+    # End read-only DB transaction before awaiting slow Vision LLM worker job
+    db.rollback()
+
     try:
         resp_obj = await run_ai_task(_run_manual)
     except AIQueueFullError as exc:
@@ -305,13 +341,18 @@ async def active_enroll_face_from_event(
     if ev is None or not ev.raw_image_path or not Path(ev.raw_image_path).is_file():
         raise HTTPException(status_code=404, detail="Không tìm thấy ảnh gốc của sự kiện.")
 
+    ev_raw_path = str(ev.raw_image_path)
+    ev_dets_json = str(ev.detections_json or "[]")
+    # Release DB transaction before CPU-heavy face extraction
+    db.rollback()
+
     def _extract_face_sync():
-        img = cv2.imread(ev.raw_image_path)
+        img = cv2.imread(ev_raw_path)
         if img is None or img.size == 0:
             raise ValueError("Không đọc được ảnh sự kiện.")
         crop_target = img
         try:
-            dets = json.loads(ev.detections_json or "[]")
+            dets = json.loads(ev_dets_json)
             person_dets = [d for d in dets if d.get("label") == "person" and len(d.get("bbox", [])) == 4]
             if person_dets:
                 h, w = img.shape[:2]
@@ -343,6 +384,10 @@ async def active_enroll_face_from_event(
             status_code=400,
             detail=f"Chất lượng khuôn mặt quá thấp ({q_score}/100: {', '.join(q_warns)}). Không nên thêm vào danh bạ.",
         )
+
+    ev = db.query(Event).filter(Event.id == event_id).first()
+    if ev is None:
+        raise HTTPException(status_code=404, detail="Sự kiện không còn tồn tại.")
 
     if payload.face_id:
         kf = db.query(KnownFace).filter(KnownFace.id == payload.face_id).first()
@@ -413,6 +458,7 @@ def restore_trashed_event(
     db.add(ev)
     db.commit()
     db.refresh(ev)
+    get_hot_cache().invalidate("events")
     return event_service.to_event_response(ev)
 
 
@@ -444,6 +490,7 @@ def permanent_delete_event(
         ip_address=get_client_ip(request),
     )
     db.commit()
+    get_hot_cache().invalidate("events")
 
 
 @router.post("/bulk")

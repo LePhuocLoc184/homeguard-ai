@@ -25,6 +25,7 @@ def ask_assistant(
         question=payload.question,
         explicit_camera_id=payload.camera_id,
         session_key=sess_key,
+        ui_profile=(payload.ui_profile or "admin").strip().lower(),
     )
     return AssistantQueryResponse(
         answer_vi=reply.answer_vi,

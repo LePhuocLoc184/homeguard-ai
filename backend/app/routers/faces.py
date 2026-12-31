@@ -1,6 +1,7 @@
 """F08/F09/F22 + Phase 6: Known faces CRUD, non-blocking OpenCV extraction, hot-cache invalidation."""
 
 import asyncio
+import io
 import json
 import uuid
 from pathlib import Path
@@ -9,6 +10,7 @@ from typing import List
 import cv2
 import numpy as np
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
+from PIL import Image, ImageOps
 from sqlalchemy.orm import Session
 
 from app.ai_pipeline.face_recognizer import get_face_engine
@@ -86,6 +88,34 @@ def list_faces(
     return [_to_face_response(kf) for kf in faces]
 
 
+def _decode_bgr_with_exif(raw_bytes: bytes, max_pixels: int) -> np.ndarray:
+    """Safely decode an uploaded face photo with decompression-bomb guard & EXIF upright transpose."""
+    if not raw_bytes:
+        raise ValueError("File ảnh trống.")
+    Image.MAX_IMAGE_PIXELS = max(1_000_000, int(max_pixels))
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as img:
+            w, h = img.size
+            if (w * h) > max_pixels:
+                raise ValueError("Độ phân giải ảnh vượt quá giới hạn an toàn.")
+            img.load()
+            normalized = ImageOps.exif_transpose(img)
+            if normalized.mode != "RGB":
+                normalized = normalized.convert("RGB")
+            rgb = np.asarray(normalized)
+            return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    except ValueError:
+        raise
+    except Exception:
+        arr = np.frombuffer(raw_bytes, dtype=np.uint8)
+        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if img is None or img.size == 0:
+            raise ValueError("File không phải ảnh hợp lệ.")
+        if (img.shape[0] * img.shape[1]) > max_pixels:
+            raise ValueError("Độ phân giải ảnh vượt quá giới hạn an toàn.")
+        return img
+
+
 @router.post("/compare")
 async def compare_two_face_photos(
     file_a: UploadFile = File(...),
@@ -95,17 +125,20 @@ async def compare_two_face_photos(
     db: Session = Depends(get_db),
 ) -> dict:
     """Visual Threshold Lab: compare 2 photos directly and return similarity, quality & verdict."""
+    settings = get_settings()
     bytes_a = await file_a.read()
     bytes_b = await file_b.read()
     state = db.query(SystemState).filter(SystemState.id == 1).first()
     eff_thresh = threshold if threshold > 0 else (state.face_match_threshold if state else 0.363)
+    db.rollback()
     engine = get_face_engine()
 
     def _run_compare():
-        img_a = cv2.imdecode(np.frombuffer(bytes_a, dtype=np.uint8), cv2.IMREAD_COLOR)
-        img_b = cv2.imdecode(np.frombuffer(bytes_b, dtype=np.uint8), cv2.IMREAD_COLOR)
-        if img_a is None or img_b is None:
-            raise ValueError("Vui lòng chọn 2 file ảnh hợp lệ.")
+        try:
+            img_a = _decode_bgr_with_exif(bytes_a, settings.max_image_pixels)
+            img_b = _decode_bgr_with_exif(bytes_b, settings.max_image_pixels)
+        except ValueError as exc:
+            raise ValueError(f"Vui lòng chọn 2 file ảnh hợp lệ ({exc}).") from exc
         return engine.compare_two_images(img_a, img_b, threshold=eff_thresh)
 
     try:
@@ -223,34 +256,49 @@ async def upload_face_samples(
     kf = db.query(KnownFace).filter(KnownFace.id == face_id).first()
     if kf is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy hồ sơ khuôn mặt")
+    kf_name = kf.name
+    # Release DB transaction before running CPU-heavy face extraction loop
+    db.rollback()
 
     engine = get_face_engine()
     settings = get_settings()
     face_dir = settings.faces_dir / str(face_id)
     face_dir.mkdir(parents=True, exist_ok=True)
 
+    extracted_samples = []
     for upload in files:
         raw_bytes = await upload.read()
 
         def _extract_one(data: bytes, fname: str):
-            arr = np.frombuffer(data, dtype=np.uint8)
-            img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-            if img is None:
-                raise ValueError(f"File '{fname}' không phải ảnh hợp lệ.")
+            try:
+                img = _decode_bgr_with_exif(data, settings.max_image_pixels)
+            except ValueError as exc:
+                raise ValueError(f"File '{fname}': {exc}") from exc
             emb, qs, qw, light_cond = engine.extract_single_face_with_quality_and_lighting(img)
             out_path = face_dir / f"{uuid.uuid4().hex[:10]}.jpg"
             cv2.imwrite(str(out_path), img)
             return emb, qs, qw, light_cond, out_path
 
         try:
-            embedding, q_score, q_warns, light_cond, sample_path = await asyncio.to_thread(
-                _extract_one, raw_bytes, upload.filename or "sample.jpg"
+            extracted_samples.append(
+                await asyncio.to_thread(_extract_one, raw_bytes, upload.filename or "sample.jpg")
             )
         except ValueError as exc:
+            for _, _, _, _, prev_path in extracted_samples:
+                prev_path.unlink(missing_ok=True)
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except RuntimeError as exc:
+            for _, _, _, _, prev_path in extracted_samples:
+                prev_path.unlink(missing_ok=True)
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
+    kf = db.query(KnownFace).filter(KnownFace.id == face_id).first()
+    if kf is None:
+        for _, _, _, _, prev_path in extracted_samples:
+            prev_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=404, detail="Không tìm thấy hồ sơ khuôn mặt")
+
+    for embedding, q_score, q_warns, light_cond, sample_path in extracted_samples:
         db.add(
             FaceEmbedding(
                 face_id=kf.id,
@@ -267,9 +315,9 @@ async def upload_face_samples(
         action="upload_face_samples",
         username=admin.username,
         role=admin.role,
-        target=kf.name,
+        target=kf_name,
         ip_address=get_client_ip(request),
-        detail=f"samples={len(files)}",
+        detail=f"samples={len(extracted_samples)}",
     )
     db.commit()
     db.refresh(kf)

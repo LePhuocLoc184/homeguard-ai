@@ -124,6 +124,7 @@ export default function CommandCenter({
   status,
   cameras,
   recentEvents,
+  eventSummary = null,
   todayHourly = [],
   sseConnected = false,
   isAdmin,
@@ -150,14 +151,25 @@ export default function CommandCenter({
   const [familyLightboxTarget, setFamilyLightboxTarget] = useState(null);
 
   const nowMs = Date.now();
-  const todayStr = getVNDateKey(new Date());
+  const todayStr = eventSummary?.today_date || getVNDateKey(new Date());
   const todayEvents = useMemo(
     () => recentEvents.filter((e) => getVNDateKey(e.created_at) === todayStr),
     [recentEvents, todayStr]
   );
 
-  const redToday = todayEvents.filter((e) => e.alert_level === 'RED').length;
-  const fallToday = todayEvents.filter((e) => e.fall_detected).length;
+  const todayCount = eventSummary ? eventSummary.today_total : todayEvents.length;
+  const redToday = eventSummary
+    ? eventSummary.today_red
+    : todayEvents.filter((e) => e.alert_level === 'RED').length;
+  const redTodayUnhandled = eventSummary
+    ? eventSummary.today_red_unhandled
+    : todayEvents.filter((e) => e.alert_level === 'RED' && !e.acknowledged).length;
+  const fallToday = eventSummary
+    ? eventSummary.today_fall
+    : todayEvents.filter((e) => e.fall_detected).length;
+  const unhandledCount = eventSummary
+    ? eventSummary.unhandled_count
+    : recentEvents.filter((e) => !e.acknowledged).length;
   const onlineCams = Math.max(
     0,
     (status?.active_cameras || 0) - (status?.offline_cameras || 0)
@@ -174,13 +186,15 @@ export default function CommandCenter({
       ),
     [recentEvents]
   );
+  const attentionCount = eventSummary ? eventSummary.attention_count : attentionEvents.length;
 
   function evHasYellowOrFall(e) {
     return e.alert_level === 'YELLOW' || Boolean(e.fall_detected);
   }
 
-  const latestAiTime = recentEvents[0]?.created_at
-    ? formatRelativeAge(recentEvents[0].created_at, nowMs).label
+  const latestEventIso = eventSummary?.latest_event_created_at || recentEvents[0]?.created_at;
+  const latestAiTime = latestEventIso
+    ? formatRelativeAge(latestEventIso, nowMs).label
     : 'Chưa có';
 
   const sysMaintMins = remainingMinutesFromUtc(status?.maintenance_until, nowMs);
@@ -201,10 +215,14 @@ export default function CommandCenter({
     }
   };
 
-  // Build 24h normalized series from real todayHourly API data
+  const effectiveHourly = todayHourly?.length
+    ? todayHourly
+    : eventSummary?.today_hourly || [];
+
+  // Build 24h normalized series from backend VN (+07:00) hourly data
   const chartSeries = useMemo(() => {
     const map = new Map();
-    todayHourly.forEach((h) => map.set(h.hour, h));
+    effectiveHourly.forEach((h) => map.set(h.hour, h));
     const hours = [];
     for (let h = 0; h < 24; h += 1) {
       const row = map.get(h) || { hour: h, count: 0, red: 0 };
@@ -238,7 +256,7 @@ export default function CommandCenter({
       ...item,
       label: `${String(item.hour).padStart(2, '0')}h`,
     }));
-  }, [todayHourly, chartTab]);
+  }, [effectiveHourly, chartTab]);
 
   // SVG chart coordinates (viewBox 560 x 190)
   const svgW = 560;
@@ -266,8 +284,15 @@ export default function CommandCenter({
       ? svgPoints[hoveredIdx]
       : null;
 
-  // Build 3x4 Risk Distribution Matrix from real todayEvents (VN +07:00)
+  // Build 3x4 Risk Distribution Matrix from backend VN (+07:00) summary (fallback to recentEvents)
   const matrixRows = useMemo(() => {
+    if (eventSummary?.risk_matrix?.red) {
+      return [
+        { key: 'red', label: 'Khẩn cấp', cells: eventSummary.risk_matrix.red },
+        { key: 'yellow', label: 'Chú ý', cells: eventSummary.risk_matrix.yellow || [0, 0, 0, 0] },
+        { key: 'green', label: 'An toàn', cells: eventSummary.risk_matrix.green || [0, 0, 0, 0] },
+      ];
+    }
     const counts = {
       red: [0, 0, 0, 0],
       yellow: [0, 0, 0, 0],
@@ -286,7 +311,7 @@ export default function CommandCenter({
       { key: 'yellow', label: 'Chú ý', cells: counts.yellow },
       { key: 'green', label: 'An toàn', cells: counts.green },
     ];
-  }, [todayEvents]);
+  }, [eventSummary, todayEvents]);
 
   const getMatrixCellStyle = (rowKey, count) => {
     if (count === 0 || rowKey === 'green') {
@@ -316,7 +341,7 @@ export default function CommandCenter({
         };
   };
 
-  const hasAlerts = attentionEvents.length > 0;
+  const hasAlerts = attentionCount > 0;
 
   // ================== FAMILY MODE (Elderly-friendly 3-second clarity) ==================
   if (uiProfile === 'family') {
@@ -365,7 +390,7 @@ export default function CommandCenter({
               <div className="min-w-0">
                 <h1 className="text-lg sm:text-xl font-bold text-ink leading-snug">
                   {hasAlerts
-                    ? `Có ${attentionEvents.length} việc cần xem ngay`
+                    ? `Có ${attentionCount} việc cần xem ngay`
                     : `Nhà đang an toàn · ${onlineCams}/${activeCams} camera đều ổn`}
                 </h1>
                 <p className="mt-1 text-sm text-secondary capitalize">
@@ -373,6 +398,7 @@ export default function CommandCenter({
                 </p>
                 <p className="mt-1 text-xs font-medium text-secondary">
                   Chế độ hiện tại: <strong className="text-ink">{getModeLabel(currentMode, 'family')}</strong>
+                  {!hasAlerts && redToday > 0 ? ` • Hôm nay có ${redToday} việc quan trọng (đã xem)` : ''}
                 </p>
               </div>
             </div>
@@ -644,8 +670,8 @@ export default function CommandCenter({
               <span className="tabular-nums text-[11px] sm:text-xs">
                 {(status?.db_backend || 'sqlite').toUpperCase()} ({status?.avg_query_ms ?? 0}ms) • Queue{' '}
                 {status?.ai_queue_active ?? 0}/{status?.ai_queue_max ?? 30} • RAM{' '}
-                {status?.ram_used_mb ?? 0}/{status?.ram_total_mb ?? 0} MB • Đĩa{' '}
-                {status?.disk_free_percent ?? 100}%
+                {status?.ram_used_mb ?? 0}/{status?.ram_total_mb ?? 0} MB • Đĩa trống{' '}
+                {status?.disk_free_percent ?? 100}% ({status?.disk_free_gb ?? 0} GB)
               </span>
             </div>
           </div>
@@ -714,12 +740,17 @@ export default function CommandCenter({
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-sm sm:text-base font-semibold text-ink">
                   {hasAlerts
-                    ? `Có ${attentionEvents.length} cảnh báo cần xem`
+                    ? `Có ${attentionCount} cảnh báo cần xem`
                     : 'Hệ thống bình thường'}
                 </span>
                 <Badge tone="brand" dot>
                   {getModeLabel(status?.house_mode || 'home', uiProfile)}
                 </Badge>
+                {!hasAlerts && redToday > 0 && (
+                  <span className="text-xs font-medium text-secondary">
+                    ({redToday} cảnh báo đỏ hôm nay đã xử lý)
+                  </span>
+                )}
               </div>
               <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-muted tabular-nums">
                 <span>
@@ -757,7 +788,7 @@ export default function CommandCenter({
                 </Button>
               </>
             )}
-            <Button size="sm" variant="primary" onClick={() => onNavigate('timeline')}>
+            <Button size="sm" variant="primary" onClick={() => onNavigate('timeline', { resetFilters: true, quickFilter: hasAlerts ? 'unack' : '' })}>
               <span>{hasAlerts ? 'Xem cảnh báo' : 'Xem sự kiện'}</span>
               <ArrowRight className="h-3.5 w-3.5" />
             </Button>
@@ -826,7 +857,8 @@ export default function CommandCenter({
           <div className="mt-4 sm:mt-6">
             <div className="text-xs font-medium text-secondary">Camera hoạt động</div>
             <div className="mt-0.5 truncate text-[11px] text-caption tabular-nums">
-              {cameras.length} thiết bị • Đĩa {status?.disk_free_gb ?? 0} GB
+              {cameras.length} thiết bị • Trống {status?.disk_free_gb ?? 0}
+              {status?.disk_total_gb ? `/${status.disk_total_gb}` : ''} GB
             </div>
           </div>
         </Card>
@@ -834,7 +866,7 @@ export default function CommandCenter({
         <Card
           interactive
           style={{ '--stagger-delay': '40ms' }}
-          onClick={() => onNavigate('timeline')}
+          onClick={() => onNavigate('timeline', { resetFilters: true, alertLevel: 'RED', date: todayStr })}
           className="animate-stagger-item flex flex-col justify-between"
         >
           <div className="flex items-start justify-between gap-2">
@@ -854,7 +886,9 @@ export default function CommandCenter({
           <div className="mt-4 sm:mt-6">
             <div className="text-xs font-medium text-secondary">Cảnh báo đỏ hôm nay</div>
             <div className="mt-0.5 truncate text-[11px] text-caption tabular-nums">
-              {fallToday} nghi vấn té ngã (F10)
+              {redToday > 0
+                ? `${Math.max(0, redToday - redTodayUnhandled)} đã xử lý • ${redTodayUnhandled} chưa xử lý${fallToday > 0 ? ` • ${fallToday} té ngã` : ''}`
+                : `${fallToday} nghi vấn té ngã (F10)`}
             </div>
           </div>
         </Card>
@@ -862,16 +896,23 @@ export default function CommandCenter({
         <Card
           interactive
           style={{ '--stagger-delay': '80ms' }}
-          onClick={() => onNavigate('timeline')}
+          onClick={() =>
+            onNavigate(
+              'timeline',
+              unhandledCount > 0
+                ? { resetFilters: true, quickFilter: 'unack' }
+                : { resetFilters: true, date: todayStr }
+            )
+          }
           className="animate-stagger-item flex flex-col justify-between"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="text-[26px] sm:text-[34px] font-semibold leading-none tracking-[-0.02em] text-ink tabular-nums">
-              <AnimatedNumber value={attentionEvents.length} />
+              <AnimatedNumber value={unhandledCount} />
             </div>
             <span
               className={`flex h-8 w-8 items-center justify-center rounded-lg ${
-                attentionEvents.length > 0
+                unhandledCount > 0
                   ? 'bg-[var(--status-warn-soft)] text-[var(--status-warn)]'
                   : 'bg-subtle text-muted'
               }`}
@@ -881,9 +922,16 @@ export default function CommandCenter({
           </div>
           <div className="mt-4 sm:mt-6">
             <div className="text-xs font-medium text-secondary">Cần xử lý ngay</div>
-            <div className="mt-0.5 truncate text-[11px] text-caption tabular-nums">
-              {todayEvents.length} sự kiện hôm nay
-            </div>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onNavigate('timeline', { resetFilters: true, date: todayStr });
+              }}
+              className="mt-0.5 inline-flex items-center gap-1 truncate text-[11px] font-medium text-accent-text hover:underline tabular-nums"
+            >
+              <span>{todayCount} sự kiện hôm nay →</span>
+            </button>
           </div>
         </Card>
 
@@ -904,7 +952,7 @@ export default function CommandCenter({
           <div className="mt-4 sm:mt-6">
             <div className="text-xs font-medium text-secondary">Lượt Quản gia AI</div>
             <div className="mt-0.5 truncate text-[11px] text-caption tabular-nums">
-              Hạn mức /{status?.vision_max_daily_calls ?? 200} • {status?.vision_provider || 'mock'}
+              Hạn mức {status?.vision_daily_calls ?? 0}/{status?.vision_max_daily_calls ?? 200} • {status?.vision_provider || 'mock'}
             </div>
           </div>
         </Card>
@@ -1098,7 +1146,24 @@ export default function CommandCenter({
                     className="cursor-pointer"
                     onMouseEnter={() => setHoveredIdx(pt.idx)}
                     onMouseLeave={() => setHoveredIdx(null)}
-                    onClick={() => onNavigate('timeline', { hour: pt.hour })}
+                    onClick={() =>
+                      onNavigate(
+                        'timeline',
+                        chartTab === 'peaks'
+                          ? {
+                              resetFilters: true,
+                              date: todayStr,
+                              hourStart: pt.hour,
+                              hourEnd: pt.hour + 1,
+                            }
+                          : {
+                              resetFilters: true,
+                              date: todayStr,
+                              hour: pt.hour,
+                              alertLevel: chartTab === 'red' ? 'RED' : '',
+                            }
+                      )
+                    }
                   />
                 );
               })}
@@ -1138,7 +1203,7 @@ export default function CommandCenter({
             <Button
               size="icon"
               variant="secondary"
-              onClick={() => onNavigate('timeline')}
+              onClick={() => onNavigate('timeline', { resetFilters: true })}
               title="Mở Nhật ký sự kiện"
               aria-label="Mở Nhật ký sự kiện"
               className="!h-8 !w-8"
@@ -1159,7 +1224,16 @@ export default function CommandCenter({
                       key={colIdx}
                       type="button"
                       disabled={count === 0}
-                      onClick={() => count > 0 && onNavigate('timeline')}
+                      onClick={() =>
+                        count > 0 &&
+                        onNavigate('timeline', {
+                          resetFilters: true,
+                          alertLevel: row.key === 'red' ? 'RED' : row.key === 'yellow' ? 'YELLOW' : 'GREEN',
+                          date: todayStr,
+                          hourStart: BUCKETS[colIdx].start,
+                          hourEnd: BUCKETS[colIdx].end,
+                        })
+                      }
                       style={getMatrixCellStyle(row.key, count)}
                       title={`${row.label} (${BUCKETS[colIdx].label}): ${count} sự kiện`}
                       className={`pressable flex h-11 sm:h-12 items-center justify-center rounded-xl border text-sm font-semibold tabular-nums transition-transform duration-150 ${
@@ -1273,7 +1347,7 @@ export default function CommandCenter({
                   }`}
                 >
                   <div
-                    onClick={() => onNavigate('timeline', { cameraId: cam.id })}
+                    onClick={() => onNavigate('timeline', { resetFilters: true, cameraId: cam.id })}
                     className="relative aspect-video cursor-pointer overflow-hidden rounded-t-xl bg-subtle"
                   >
                     {cam.last_snapshot_url && brokenImgUrls[cam.id] !== cam.last_snapshot_url ? (
@@ -1433,7 +1507,7 @@ export default function CommandCenter({
               Các cảnh báo RED / YELLOW / Té ngã chưa được xác nhận xử lý
             </p>
           </div>
-          <Button variant="secondary" size="sm" onClick={() => onNavigate('timeline')}>
+          <Button variant="secondary" size="sm" onClick={() => onNavigate('timeline', { resetFilters: true })}>
             <span>Xem sự kiện</span>
             <ArrowRight className="h-3.5 w-3.5" />
           </Button>

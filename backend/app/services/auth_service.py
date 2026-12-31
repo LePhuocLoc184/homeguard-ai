@@ -152,13 +152,46 @@ def _ip_in_cidrs(ip_str: str, cidrs: List[str]) -> bool:
     return False
 
 
+def _is_valid_ip(value: str) -> bool:
+    try:
+        ipaddress.ip_address(value)
+        return True
+    except ValueError:
+        return False
+
+
 def get_client_ip(request: Request) -> str:
-    """Honor X-Forwarded-For ONLY when peer socket IP belongs to TRUSTED_PROXIES."""
+    """Resolve real client IP safely behind Tailscale Serve / Docker Bridge / Nginx proxies.
+
+    - Only trusts X-Forwarded-For / X-Real-IP when peer socket IP is in TRUSTED_PROXIES.
+    - Walks X-Forwarded-For right-to-left (anti-spoofing) to pick the nearest untrusted hop.
+    - When all forwarded hops belong to trusted private/CGNAT meshes (e.g. iPhone Tailscale
+      100.x.y.z -> Docker bridge 172.19.0.1), picks the leftmost valid non-loopback client IP
+      so different Tailscale/LAN devices never share one login rate-limit bucket.
+    """
     peer_ip = request.client.host if request.client else "unknown"
     settings = get_settings()
+    trusted = settings.trusted_proxy_list
+    if not _ip_in_cidrs(peer_ip, trusted):
+        return peer_ip
+
     forwarded = request.headers.get("x-forwarded-for")
-    if forwarded and _ip_in_cidrs(peer_ip, settings.trusted_proxy_list):
-        return forwarded.split(",")[0].strip()
+    if forwarded:
+        hops = [h.strip() for h in forwarded.split(",") if h.strip() and _is_valid_ip(h.strip())]
+        if hops:
+            for hop in reversed(hops):
+                if not _ip_in_cidrs(hop, trusted):
+                    return hop
+            # All hops are within trusted CIDRs (e.g., Tailscale 100.64.0.0/10 -> Docker 172.16/12)
+            for hop in hops:
+                if not ipaddress.ip_address(hop).is_loopback:
+                    return hop
+            return hops[0]
+
+    real_ip = (request.headers.get("x-real-ip") or "").strip()
+    if real_ip and _is_valid_ip(real_ip):
+        return real_ip
+
     return peer_ip
 
 
@@ -392,8 +425,11 @@ def sign_media_url(storage_url: Optional[str], ttl_seconds: Optional[int] = None
         return storage_url
 
     settings = get_settings()
-    ttl = ttl_seconds if ttl_seconds is not None else settings.signed_media_ttl_seconds
-    exp = int(time.time()) + max(60, ttl)
+    ttl = max(60, ttl_seconds if ttl_seconds is not None else settings.signed_media_ttl_seconds)
+    # Quantize expiration to half-TTL buckets so identical paths keep identical URLs
+    # across rapid dashboard refreshes and hit browser HTTP image cache cleanly.
+    bucket = max(60, ttl // 2)
+    exp = ((int(time.time()) // bucket) + 2) * bucket
     subpath = clean_path[len("/storage/") :]
     msg = f"{subpath}:{exp}".encode("utf-8")
     sig = hmac.new(

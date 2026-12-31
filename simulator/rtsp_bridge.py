@@ -24,7 +24,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
+os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp|stimeout;10000000")
 
 import cv2
 import numpy as np
@@ -114,9 +114,11 @@ def run_rtsp_worker(server_url: str, cam_cfg: Dict[str, Any]) -> None:
     snap_url = _resolve_secret(cam_cfg, "snapshot_url_env", "snapshot_url")
     token = _resolve_secret(cam_cfg, "token_env", "ingest_token")
     diff_thresh = float(cam_cfg.get("diff_threshold_pct", 1.2))
-    cooldown_s = float(cam_cfg.get("cooldown_seconds", 6.0))
+    # Clamp continuous motion push cadence to >= 3.0s (default 4.0s) so falls/intruders are caught
+    # promptly without flooding LAN bandwidth or backend ai_queue during continuous movement.
+    cooldown_s = max(3.0, float(cam_cfg.get("cooldown_seconds", 4.0)))
     heartbeat_s = float(cam_cfg.get("heartbeat_seconds", 120.0))
-    sample_ms = max(200, int(cam_cfg.get("sample_interval_ms", 600)))
+    sample_ms = max(250, int(cam_cfg.get("sample_interval_ms", 600)))
     poll_s = max(1.0, float(cam_cfg.get("poll_seconds", 3.0)))
 
     if mode == "rtsp" and not rtsp_url:
@@ -165,6 +167,7 @@ def run_rtsp_worker(server_url: str, cam_cfg: Dict[str, Any]) -> None:
         # RTSP mode
         logger.info("[%s] Connecting RTSP stream: %s", cam_id, mask_url(rtsp_url))
         cap = cv2.VideoCapture(rtsp_url, cv2.CAP_FFMPEG)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         if not cap.isOpened():
             delay = backoffs[min(err_idx, len(backoffs) - 1)]
             err_idx += 1

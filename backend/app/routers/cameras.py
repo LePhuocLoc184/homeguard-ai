@@ -19,6 +19,7 @@ from app.schemas import (
     ROIPolygon,
 )
 from app.services import camera_service
+from app.services.cache_service import get_hot_cache
 from app.services.auth_service import (
     get_client_ip,
     is_sudo_active,
@@ -79,6 +80,7 @@ def create_camera(
         detail=f"name={camera.name}",
     )
     db.commit()
+    get_hot_cache().invalidate("cameras")
     get_sse_hub().publish_threadsafe("camera_updated", {"camera_id": camera.id})
     return camera_service.to_camera_response(
         camera, include_secrets=True, secrets_unlocked=sudo_on
@@ -112,6 +114,7 @@ def update_camera(
         detail=", ".join(payload.model_dump(exclude_unset=True).keys()),
     )
     db.commit()
+    get_hot_cache().invalidate("cameras")
     get_sse_hub().publish_threadsafe("camera_updated", {"camera_id": camera_id})
     return camera_service.to_camera_response(
         updated, include_secrets=True, secrets_unlocked=sudo_on
@@ -248,6 +251,7 @@ def snooze_camera(
     )
     db.commit()
     db.refresh(camera)
+    get_hot_cache().invalidate("cameras")
     get_sse_hub().publish_threadsafe("camera_updated", {"camera_id": camera_id})
     return camera_service.to_camera_response(camera, include_secrets=(user.role == "admin"))
 
@@ -290,6 +294,7 @@ def set_camera_maintenance(
     )
     db.commit()
     db.refresh(camera)
+    get_hot_cache().invalidate("cameras")
     get_telegram_service().send_text_sync(tg_msg)
     get_sse_hub().publish_threadsafe("camera_updated", {"camera_id": camera_id})
     _u, sess = resolve_user_and_session(request, db)
@@ -323,6 +328,7 @@ def delete_camera(
         detail=f"name={camera.name}",
     )
     camera_service.delete_camera(db, camera)
+    get_hot_cache().invalidate("cameras")
     get_sse_hub().publish_threadsafe("camera_updated", {"camera_id": camera_id, "deleted": True})
 
 

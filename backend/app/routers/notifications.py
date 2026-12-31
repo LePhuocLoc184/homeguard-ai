@@ -134,6 +134,7 @@ def mark_notification_read(
         notif.read_at = datetime.now(timezone.utc)
         db.add(notif)
         db.commit()
+    get_hot_cache().invalidate("state")
     unread = get_unread_count(db)
     get_sse_hub().publish_threadsafe("notification_badge", {"unread_count": unread})
     return {"status": "ok", "unread_count": unread}
@@ -151,6 +152,7 @@ def mark_all_notifications_read(
         .update({"is_read": True, "read_at": now}, synchronize_session=False)
     )
     db.commit()
+    get_hot_cache().invalidate("state")
     get_sse_hub().publish_threadsafe("notification_badge", {"unread_count": 0})
     return {"status": "ok", "marked_count": int(updated), "unread_count": 0}
 
@@ -196,6 +198,7 @@ def clear_notifications_bulk(
 
     unread = get_unread_count(db)
     if not payload.dry_run:
+        get_hot_cache().invalidate("state")
         get_sse_hub().publish_threadsafe("notification_badge", {"unread_count": unread})
 
     return NotificationClearResponse(
@@ -218,6 +221,7 @@ def delete_single_notification(
         raise HTTPException(status_code=404, detail="Không tìm thấy thông báo.")
     db.delete(notif)
     db.commit()
+    get_hot_cache().invalidate("state")
     unread = get_unread_count(db)
     get_sse_hub().publish_threadsafe("notification_badge", {"unread_count": unread})
     return {"status": "ok", "unread_count": unread}

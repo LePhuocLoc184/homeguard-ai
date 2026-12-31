@@ -266,6 +266,8 @@ export const api = {
     endDate,
     q,
     hour,
+    hourStart,
+    hourEnd,
     unacknowledgedOnly,
     starredOnly,
     falsePositiveOnly,
@@ -285,6 +287,8 @@ export const api = {
     if (endDate) params.set('end_date', endDate);
     if (q && q.trim()) params.set('q', q.trim());
     if (hour !== undefined && hour !== null && hour !== '') params.set('hour', String(hour));
+    if (hourStart !== undefined && hourStart !== null && hourStart !== '') params.set('hour_start', String(hourStart));
+    if (hourEnd !== undefined && hourEnd !== null && hourEnd !== '') params.set('hour_end', String(hourEnd));
     if (unacknowledgedOnly) params.set('unacknowledged_only', 'true');
     if (starredOnly) params.set('starred_only', 'true');
     if (falsePositiveOnly) params.set('false_positive_only', 'true');
@@ -296,6 +300,8 @@ export const api = {
     params.set('offset', String(offset));
     return request(`/api/events?${params.toString()}`, signal ? { signal } : {});
   },
+  getEventSummary: (cameraId = '') =>
+    request(`/api/events/summary${cameraId ? `?camera_id=${encodeURIComponent(cameraId)}` : ''}`),
   ackEvent: (eventId) => request(`/api/events/${eventId}/ack`, { method: 'POST' }),
   analyzeEventAi: (eventId) => request(`/api/events/${eventId}/analyze-ai`, { method: 'POST' }),
   restoreEvent: (eventId) => request(`/api/events/${eventId}/restore`, { method: 'POST' }),
@@ -386,7 +392,7 @@ export const api = {
     request(`/api/schedules/${scheduleId}`, { method: 'DELETE' }),
 
   // Assistant
-  askAssistant: (question, cameraId = null, sessionId = null) =>
+  askAssistant: (question, cameraId = null, sessionId = null, uiProfile = 'admin') =>
     request('/api/assistant/ask', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -394,6 +400,7 @@ export const api = {
         question,
         camera_id: cameraId || null,
         session_id: sessionId || null,
+        ui_profile: uiProfile || 'admin',
       }),
     }),
   clearAssistantHistory: (sessionId = null) => {

@@ -47,7 +47,7 @@ class Settings(BaseSettings):
     sudo_ttl_minutes: int = 5
     signed_media_ttl_seconds: int = 600
     allowed_origins: str = "http://localhost:5173,http://localhost:8000"
-    trusted_proxies: str = "127.0.0.1,::1"
+    trusted_proxies: str = "127.0.0.1,::1,172.16.0.0/12,100.64.0.0/10"
     admin_ip_allowlist: str = ""
     require_camera_token: bool = False
     allow_local_llm_http: bool = False
@@ -82,6 +82,11 @@ class Settings(BaseSettings):
     yolo_use_onnx: bool = True
     yolo_imgsz: int = 640
     default_confidence: float = 0.45
+    yolo_conf_person: float = 0.45
+    yolo_conf_vehicle: float = 0.42
+    yolo_conf_pet: float = 0.48
+    yolo_conf_package: float = 0.40
+    yolo_min_area_ratio: float = 0.0025
     yolo_twopass_enabled: bool = True
     yolo_twopass_low_conf: float = 0.28
     auto_enhance_low_light: bool = True
@@ -96,6 +101,8 @@ class Settings(BaseSettings):
     face_match_threshold: float = 0.363
     face_detection_threshold: float = 0.60
     face_ambiguity_margin: float = 0.05
+    face_min_size_px: int = 28
+    face_min_laplacian_var: float = 18.0
     anti_spoof_enabled: bool = True
 
     # Vision LLM ("Quan gia AI" & Phase 8 Smart LLM Cascade)
@@ -122,8 +129,14 @@ class Settings(BaseSettings):
     fall_cooldown_seconds: int = 120
     snapshot_stale_minutes: int = 10
 
-    # Operations: Burst, Digest, Escalation, Loitering, Trash, Diagnostics
+    # Operations: Burst, Presence Anti-Spam, Digest, Escalation, Loitering, Trash, Diagnostics
     burst_window_seconds: int = 8
+    presence_enabled: bool = True
+    presence_absence_reset_sec: int = 180
+    presence_home_cooldown_sec: int = 600
+    presence_steady_cooldown_sec: int = 240
+    presence_intruder_realert_sec: int = 105
+    presence_loitering_sec: int = 60
     daily_digest_enabled: bool = True
     daily_digest_time: str = "21:00"
     escalation_delay_minutes: int = 3
@@ -228,7 +241,14 @@ class Settings(BaseSettings):
 
     @property
     def trusted_proxy_list(self) -> List[str]:
-        return [p.strip() for p in self.trusted_proxies.split(",") if p.strip()]
+        items = [p.strip() for p in self.trusted_proxies.split(",") if p.strip()]
+        # Existing .env files often keep legacy localhost-only TRUSTED_PROXIES=127.0.0.1,::1;
+        # auto-include Docker bridge & Tailscale CGNAT so reverse proxies don't collapse all devices into 172.x.
+        if set(items).issubset({"127.0.0.1", "::1"}):
+            for cidr in ("172.16.0.0/12", "100.64.0.0/10"):
+                if cidr not in items:
+                    items.append(cidr)
+        return items
 
     @property
     def admin_ip_allowlist_items(self) -> List[str]:

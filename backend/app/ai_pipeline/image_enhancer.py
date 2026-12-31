@@ -38,6 +38,83 @@ def apply_privacy_masks(
     return masked, applied
 
 
+def compute_frame_quality(image_bgr: np.ndarray) -> Dict[str, Any]:
+    """Fast CPU (<5ms) frame quality telemetry: sharpness (Laplacian), luminance, backlight & blur."""
+    if image_bgr is None or image_bgr.size == 0:
+        return {
+            "laplacian_var": 0.0,
+            "mean_luminance": 0.0,
+            "std_luminance": 0.0,
+            "dark_ratio": 1.0,
+            "bright_ratio": 0.0,
+            "is_blurry": True,
+            "is_dark": True,
+            "is_backlit": False,
+            "lighting_label": "night_dark",
+            "quality_score": 0.0,
+        }
+
+    h, w = image_bgr.shape[:2]
+    max_side = max(h, w, 1)
+    if max_side > 320:
+        scale = 320.0 / float(max_side)
+        small = cv2.resize(
+            image_bgr,
+            (max(16, int(round(w * scale))), max(16, int(round(h * scale)))),
+            interpolation=cv2.INTER_AREA,
+        )
+    else:
+        small = image_bgr
+
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+    lap_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+    mean_lum = float(np.mean(gray))
+    std_lum = float(np.std(gray))
+    total_px = float(gray.size)
+    dark_ratio = float(np.count_nonzero(gray < 48)) / total_px
+    bright_ratio = float(np.count_nonzero(gray > 220)) / total_px
+
+    sh, sw = gray.shape[:2]
+    center = gray[int(sh * 0.2) : max(int(sh * 0.2) + 1, int(sh * 0.85)), int(sw * 0.2) : max(int(sw * 0.2) + 1, int(sw * 0.8))]
+    center_mean = float(np.mean(center)) if center.size > 0 else mean_lum
+
+    is_blurry = lap_var < 32.0
+    is_dark = mean_lum < 62.0
+    is_backlit = (bright_ratio >= 0.14 and center_mean < 75.0) or (dark_ratio > 0.38 and bright_ratio > 0.10)
+    is_overexposed = mean_lum > 228.0 and bright_ratio > 0.45
+
+    if is_dark:
+        lighting_label = "night_dark"
+    elif is_backlit:
+        lighting_label = "backlit"
+    elif is_overexposed:
+        lighting_label = "overexposed"
+    else:
+        lighting_label = "day_clear"
+
+    # Weighted 0..100 quality score
+    sharp_pts = min(50.0, (lap_var / 140.0) * 50.0) if lap_var < 140.0 else 50.0
+    lum_dist = abs(mean_lum - 128.0)
+    lum_pts = max(5.0, 35.0 - (lum_dist / 128.0) * 30.0)
+    contrast_pts = min(15.0, (std_lum / 48.0) * 15.0)
+    if is_backlit:
+        lum_pts *= 0.72
+    quality_score = round(max(0.0, min(100.0, sharp_pts + lum_pts + contrast_pts)), 1)
+
+    return {
+        "laplacian_var": round(lap_var, 1),
+        "mean_luminance": round(mean_lum, 1),
+        "std_luminance": round(std_lum, 1),
+        "dark_ratio": round(dark_ratio, 3),
+        "bright_ratio": round(bright_ratio, 3),
+        "is_blurry": is_blurry,
+        "is_dark": is_dark,
+        "is_backlit": is_backlit,
+        "lighting_label": lighting_label,
+        "quality_score": quality_score,
+    }
+
+
 def enhance_low_light_if_needed(
     image_bgr: np.ndarray, enabled: bool = True
 ) -> Tuple[np.ndarray, bool, str]:

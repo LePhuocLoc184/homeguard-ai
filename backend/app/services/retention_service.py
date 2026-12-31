@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.database import db_session
 from app.models import Camera, Event, FaceEmbedding
+from app.services.cache_service import get_hot_cache
 from app.services.camera_service import storage_url_to_path
 from app.services.event_service import unlink_event_files
 from app.services.notification_service import cleanup_old_notifications
@@ -54,6 +55,7 @@ def cleanup_old_events(retention_days: int) -> int:
             deleted_count += 1
 
     if deleted_count > 0:
+        get_hot_cache().invalidate("events", "state")
         logger.info(
             "Auto-retention cleaned %d events (retention=%dd, trash=%dd).",
             deleted_count,

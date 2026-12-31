@@ -53,6 +53,7 @@ import Modal from './components/ui/Modal';
 import ToastContainer from './components/ui/Toast';
 import Skeleton from './components/ui/Skeleton';
 import ErrorBoundary from './components/ui/ErrorBoundary';
+import BrandLogo from './components/ui/BrandLogo';
 
 // Route-level Code Splitting for secondary & heavy views
 const AnalyticsView = lazy(() => import('./components/AnalyticsView'));
@@ -121,9 +122,8 @@ export default function App() {
   });
 
   const [activeTab, setActiveTab] = useState('overview');
-  const [timelineCameraFilter, setTimelineCameraFilter] = useState('');
-  const [timelineHourFilter, setTimelineHourFilter] = useState(null);
-  const [timelineEventIdFilter, setTimelineEventIdFilter] = useState(null);
+  const [timelineNav, setTimelineNav] = useState(null);
+  const [eventSummary, setEventSummary] = useState(null);
   const [notifDrawerOpen, setNotifDrawerOpen] = useState(false);
   const [unreadNotifs, setUnreadNotifs] = useState(0);
   const [notifRefreshToken, setNotifRefreshToken] = useState(0);
@@ -301,17 +301,20 @@ export default function App() {
   const loadAll = useCallback(async () => {
     if (!authState.authenticated) return;
     try {
-      const [sys, cams, evs, ana] = await Promise.all([
+      const [sys, cams, evs, sum, ana] = await Promise.all([
         api.getStatus(),
         api.listCameras(),
         api.listEvents({ limit: 40 }),
+        api.getEventSummary().catch(() => null),
         api.getAnalytics(1).catch(() => null),
       ]);
       setStatus(sys);
       setUnreadNotifs(sys?.unread_notifications || 0);
       setCameras(cams);
       setRecentEvents(evs.items || []);
-      if (ana?.today_hourly) setTodayHourly(ana.today_hourly);
+      if (sum) setEventSummary(sum);
+      const hourly = ana?.today_hourly?.length ? ana.today_hourly : sum?.today_hourly;
+      if (hourly) setTodayHourly(hourly);
     } catch (err) {
       addToast('error', err.message);
     }
@@ -337,13 +340,21 @@ export default function App() {
         if (NAV_ITEMS.some((n) => n.id === mappedTab)) {
           setActiveTab(mappedTab);
           if (mappedTab === 'timeline' && evParam) {
-            setTimelineEventIdFilter(Number(evParam));
+            setTimelineNav({
+              nonce: Date.now() + Math.random(),
+              resetFilters: true,
+              eventId: Number(evParam),
+            });
           }
           setNotifDrawerOpen(false);
         }
       } else if (evParam) {
         setActiveTab('timeline');
-        setTimelineEventIdFilter(Number(evParam));
+        setTimelineNav({
+          nonce: Date.now() + Math.random(),
+          resetFilters: true,
+          eventId: Number(evParam),
+        });
         setNotifDrawerOpen(false);
       }
     } catch {
@@ -383,12 +394,36 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [authState.authenticated, sseConnected]);
 
+  // Keep latest callbacks in refs so SSE EventSource never reconnects on ui_profile/toast changes
+  const addToastRef = useRef(addToast);
+  const loadAllRef = useRef(loadAll);
+  const applyDeepLinkRef = useRef(applyDeepLink);
+  useEffect(() => {
+    addToastRef.current = addToast;
+  }, [addToast]);
+  useEffect(() => {
+    loadAllRef.current = loadAll;
+  }, [loadAll]);
+  useEffect(() => {
+    applyDeepLinkRef.current = applyDeepLink;
+  }, [applyDeepLink]);
+
   // Real-time SSE subscription
   useEffect(() => {
     if (!authState.authenticated) return undefined;
     let es = null;
     let closed = false;
     let retryTimer = null;
+    let refreshTimer = null;
+
+    const scheduleLoadAll = () => {
+      if (closed) return;
+      if (refreshTimer) clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(() => {
+        refreshTimer = null;
+        loadAllRef.current?.();
+      }, 250);
+    };
 
     const connect = () => {
       if (closed) return;
@@ -404,14 +439,14 @@ export default function App() {
           const n = payload.notification;
           if (n) {
             playGentleAlertBeep(n.severity);
-            addToast(
+            addToastRef.current?.(
               n.severity === 'red' || n.severity === 'critical' ? 'error' : 'info',
               `${n.title}${n.body ? ` — ${n.body.slice(0, 72)}` : ''}`,
               {
                 durationMs: 5500,
                 actionLabel: 'Xem',
                 onAction: () => {
-                  if (n.event_id) applyDeepLink(n.deep_link, n.event_id);
+                  if (n.event_id) applyDeepLinkRef.current?.(n.deep_link, n.event_id);
                   else setNotifDrawerOpen(true);
                 },
               }
@@ -435,56 +470,56 @@ export default function App() {
       });
       es.addEventListener('new_event', () => {
         setEventRefreshToken((n) => n + 1);
-        loadAll();
+        scheduleLoadAll();
       });
-      es.addEventListener('mode_changed', () => loadAll());
-      es.addEventListener('mode_pending', () => loadAll());
-      es.addEventListener('presence_updated', () => loadAll());
+      es.addEventListener('mode_changed', () => scheduleLoadAll());
+      es.addEventListener('mode_pending', () => scheduleLoadAll());
+      es.addEventListener('presence_updated', () => scheduleLoadAll());
       es.addEventListener('panic', (e) => {
         try {
           const payload = JSON.parse(e.data);
           setPanicBanner(payload);
-          addToast(
+          addToastRef.current?.(
             'error',
             `[SOS KHẨN CẤP] Kích hoạt bởi ${payload.triggered_by || 'người dùng'}!`
           );
         } catch {
           // ignore
         }
-        loadAll();
+        scheduleLoadAll();
       });
       es.addEventListener('panic_cleared', () => {
         setPanicBanner(null);
         setStatus((s) => (s ? { ...s, panic_active_until: null } : s));
-        addToast('info', 'Đã tắt trạng thái khẩn cấp SOS.');
-        loadAll();
+        addToastRef.current?.('info', 'Đã tắt trạng thái khẩn cấp SOS.');
+        scheduleLoadAll();
       });
-      es.addEventListener('camera_updated', () => loadAll());
+      es.addEventListener('camera_updated', () => scheduleLoadAll());
       es.addEventListener('camera_connection_event', (e) => {
         try {
           const payload = JSON.parse(e.data);
           setLastConnectionEvent(payload);
           if (payload.status === 'ftp_test_ok') {
-            addToast('success', `${payload.camera_name}: ${payload.detail}`);
+            addToastRef.current?.('success', `${payload.camera_name}: ${payload.detail}`);
           } else if (payload.status === 'auth_failed' || payload.status === 'corrupt_image') {
-            addToast('error', `${payload.camera_name}: ${payload.detail}`);
+            addToastRef.current?.('error', `${payload.camera_name}: ${payload.detail}`);
           }
         } catch {
           // ignore
         }
-        loadAll();
+        scheduleLoadAll();
       });
       es.addEventListener('tamper_alert', (e) => {
         try {
           const payload = JSON.parse(e.data);
-          addToast(
+          addToastRef.current?.(
             'error',
             `[PHÁ HOẠI] ${payload.camera_name}: ${payload.reason_vi || 'Kiểm tra camera!'}`
           );
         } catch {
           // ignore
         }
-        loadAll();
+        scheduleLoadAll();
       });
       es.onerror = () => {
         setSseConnected(false);
@@ -499,10 +534,11 @@ export default function App() {
     return () => {
       closed = true;
       if (retryTimer) clearTimeout(retryTimer);
+      if (refreshTimer) clearTimeout(refreshTimer);
       es?.close();
       setSseConnected(false);
     };
-  }, [authState.authenticated, addToast, loadAll]);
+  }, [authState.authenticated]);
 
   const handleModeChange = async (mode, opts = {}) => {
     const prevStatus = status;
@@ -579,12 +615,21 @@ export default function App() {
     } else if (tabId === 'system') {
       setAdminSubTab('system');
     }
-    if (opts.cameraId !== undefined) setTimelineCameraFilter(opts.cameraId);
-    else if (tabId !== 'timeline') setTimelineCameraFilter('');
-    if (opts.hour !== undefined) setTimelineHourFilter(opts.hour);
-    else if (tabId !== 'timeline') setTimelineHourFilter(null);
-    if (opts.eventId !== undefined) setTimelineEventIdFilter(opts.eventId);
-    else if (tabId !== 'timeline') setTimelineEventIdFilter(null);
+    if (tabId === 'timeline') {
+      const hasAnyOpt = Object.keys(opts || {}).length > 0;
+      setTimelineNav({
+        nonce: Date.now() + Math.random(),
+        resetFilters: opts.resetFilters !== undefined ? Boolean(opts.resetFilters) : hasAnyOpt,
+        cameraId: opts.cameraId ?? '',
+        alertLevel: opts.alertLevel ?? '',
+        date: opts.date ?? '',
+        hour: opts.hour ?? null,
+        hourStart: opts.hourStart ?? null,
+        hourEnd: opts.hourEnd ?? null,
+        quickFilter: opts.quickFilter ?? '',
+        eventId: opts.eventId ?? null,
+      });
+    }
     setActiveTab(tabId);
     setMobileMenuOpen(false);
   };
@@ -598,9 +643,7 @@ export default function App() {
   if (authState.loading) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-canvas text-sm text-muted">
-        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--logo-bg)] text-[var(--logo-fg)]">
-          <Shield className="h-5 w-5" strokeWidth={1.75} />
-        </div>
+        <BrandLogo size="xl" showText={false} />
         <span>Đang khởi tạo HomeGuard AI...</span>
       </div>
     );
@@ -720,14 +763,12 @@ export default function App() {
           }`}
         >
           <div className="flex items-center gap-2.5 overflow-hidden">
-            <div className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[8px] bg-accent text-accent-fg shadow-[var(--shadow-sm)]">
-              <Shield className="h-4 w-4" strokeWidth={1.9} />
-            </div>
-            {!sidebarCollapsed && (
-              <span className="truncate text-[15px] font-bold tracking-tight text-ink">
-                HomeGuard
-              </span>
-            )}
+            <BrandLogo
+              size="sm"
+              title="HomeGuard"
+              accentText="AI"
+              collapsed={sidebarCollapsed}
+            />
           </div>
           <button
             type="button"
@@ -787,8 +828,8 @@ export default function App() {
         <header className="glass-chrome pt-safe sticky top-0 md:static shrink-0 z-30 flex min-h-[58px] items-center justify-between gap-2 border-b border-line px-3 sm:px-5 lg:px-7">
           {/* Left: Mobile Brand / Family Label or Desktop Command Search */}
           <div className="flex min-w-0 flex-1 items-center gap-2">
-            <div className="relative flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[9px] bg-accent text-accent-fg shadow-[var(--shadow-sm)] md:hidden">
-              <Shield className="h-4 w-4" strokeWidth={1.9} />
+            <div className="relative flex h-[34px] w-[34px] shrink-0 items-center justify-center md:hidden">
+              <BrandLogo size="sm" showText={false} />
               <span
                 aria-hidden="true"
                 title={sseConnected ? 'Real-time SSE đang kết nối' : 'Đang kết nối lại SSE...'}
@@ -817,20 +858,25 @@ export default function App() {
                 </span>
               </div>
             ) : (
-              <button
-                type="button"
-                onClick={() => setPaletteOpen(true)}
-                aria-label="Tìm kiếm nhanh (Ctrl+K)"
-                className="pressable hidden sm:flex min-h-[36px] min-w-0 flex-1 max-w-[260px] lg:max-w-[300px] items-center justify-between gap-2 rounded-[10px] border border-line bg-subtle px-3 text-xs text-muted transition-colors hover:border-accent-border hover:text-ink"
-              >
-                <span className="flex min-w-0 items-center gap-2 truncate">
-                  <Search className="h-3.5 w-3.5 shrink-0 text-accent-text" />
-                  <span className="truncate">Tìm kiếm…</span>
+              <>
+                <span className="truncate text-sm font-semibold text-ink sm:hidden">
+                  HomeGuard
                 </span>
-                <kbd className="hidden md:inline shrink-0 rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] font-medium text-caption">
-                  Ctrl+K
-                </kbd>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setPaletteOpen(true)}
+                  aria-label="Tìm kiếm nhanh (Ctrl+K)"
+                  className="pressable hidden sm:flex min-h-[36px] min-w-0 flex-1 max-w-[260px] lg:max-w-[300px] items-center justify-between gap-2 rounded-[10px] border border-line bg-subtle px-3 text-xs text-muted transition-colors hover:border-accent-border hover:text-ink"
+                >
+                  <span className="flex min-w-0 items-center gap-2 truncate">
+                    <Search className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                    <span className="truncate">Tìm kiếm…</span>
+                  </span>
+                  <kbd className="hidden md:inline shrink-0 rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] font-medium text-caption">
+                    Ctrl+K
+                  </kbd>
+                </button>
+              </>
             )}
           </div>
 
@@ -1025,10 +1071,7 @@ export default function App() {
             >
               <Bell className="h-4 w-4" strokeWidth={1.75} />
               {unreadNotifs > 0 && (
-                <span
-                  key={unreadNotifs}
-                  className="anim-badge-pop absolute -right-1 -top-1 flex min-w-[18px] items-center justify-center rounded-full bg-[var(--status-danger)] px-1 py-[1px] text-[10px] font-bold leading-tight text-white tabular-nums"
-                >
+                <span className="pointer-events-none absolute -right-1 -top-1 z-20 flex min-w-[18px] items-center justify-center rounded-full bg-[var(--status-danger)] px-1 py-[1px] text-[10px] font-bold leading-tight text-white shadow-sm tabular-nums">
                   {unreadNotifs > 99 ? '99+' : unreadNotifs}
                 </span>
               )}
@@ -1318,6 +1361,7 @@ export default function App() {
                 status={status}
                 cameras={cameras}
                 recentEvents={recentEvents}
+                eventSummary={eventSummary}
                 todayHourly={todayHourly}
                 sseConnected={sseConnected}
                 isAdmin={isAdmin}
@@ -1410,9 +1454,8 @@ export default function App() {
                 <EventTimeline
                   cameras={cameras}
                   refreshToken={eventRefreshToken}
-                  initialCameraId={timelineCameraFilter}
-                  initialHour={timelineHourFilter}
-                  initialEventId={timelineEventIdFilter}
+                  timelineNav={timelineNav}
+                  eventSummary={eventSummary}
                   isAdmin={isAdmin}
                   uiProfile={uiProfile}
                   onOpenCleanup={

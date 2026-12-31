@@ -5,6 +5,7 @@ import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
@@ -117,11 +118,18 @@ def _build_status(db: Session) -> SystemStatusResponse:
     )
     disk = shutil.disk_usage(str(settings.storage_dir))
     free_pct = round((disk.free / disk.total) * 100.0, 1) if disk.total else 100.0
+    used_pct = round(100.0 - free_pct, 1) if disk.total else 0.0
 
     from app.routers.admin import _get_memory_stats
 
     mem = _get_memory_stats()
     q_stats = get_ai_worker_pool().stats()
+    today_vn = datetime.now(timezone.utc).astimezone(ZoneInfo(settings.timezone)).strftime("%Y-%m-%d")
+    vision_calls_today = (
+        int(state.vision_daily_calls or 0)
+        if getattr(state, "vision_daily_date", "") == today_vn
+        else 0
+    )
 
     db_vision_key = decrypt_secret(state.vision_api_key_enc) if state.vision_api_key_enc else ""
     eff_vision_key = db_vision_key or settings.vision_llm_api_key.strip()
@@ -165,7 +173,7 @@ def _build_status(db: Session) -> SystemStatusResponse:
         vision_api_key_configured=bool(eff_vision_key),
         vision_api_key_masked=_mask_key(eff_vision_key),
         vision_enable_on_yellow=bool(state.vision_enable_on_yellow),
-        vision_daily_calls=state.vision_daily_calls,
+        vision_daily_calls=vision_calls_today,
         vision_max_daily_calls=settings.vision_llm_max_daily_calls,
         daily_digest_enabled=bool(state.daily_digest_enabled),
         daily_digest_time=state.daily_digest_time or settings.daily_digest_time,
@@ -177,8 +185,10 @@ def _build_status(db: Session) -> SystemStatusResponse:
         encryption_ready=is_encryption_ready(),
         require_camera_token=settings.require_camera_token,
         storage_used_mb=_storage_size_mb(settings.storage_dir),
+        disk_total_gb=round(disk.total / (1024**3), 2),
         disk_free_gb=round(disk.free / (1024**3), 2),
         disk_free_percent=free_pct,
+        disk_used_percent=used_pct,
         maintenance_until=state.maintenance_until,
         maintenance_note=state.maintenance_note or "",
         db_backend="postgresql" if settings.is_postgres else "sqlite",

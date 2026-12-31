@@ -50,8 +50,12 @@ class BoundedAIWorkerPool:
                 )
             self._pending += 1
 
+        started = False
+
         def _wrapped() -> T:
+            nonlocal started
             with self._lock:
+                started = True
                 self._active += 1
             try:
                 return fn(*args, **kwargs)
@@ -63,8 +67,11 @@ class BoundedAIWorkerPool:
         loop = asyncio.get_running_loop()
         try:
             return await loop.run_in_executor(self._executor, partial(_wrapped))
-        except Exception:
-            # _pending is decremented in _wrapped if execution started; ensure safety if executor failed pre-start
+        except BaseException:
+            # Release reserved queue slot if task was cancelled or rejected before _wrapped started
+            with self._lock:
+                if not started:
+                    self._pending = max(0, self._pending - 1)
             raise
 
     def shutdown(self) -> None:

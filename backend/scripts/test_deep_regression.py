@@ -656,6 +656,162 @@ def test_group_5_cleanup_and_purge_security() -> None:
         _cleanup_isolated_env(tmp, _eng, settings, orig_tuple)
 
 
+def test_group_6_proxy_ip_ai_queue_exif_privacy_and_llm_refund() -> None:
+    """Verify P0/P1 fixes: proxy IP isolation, ai_queue cancellation, EXIF/privacy mask, LLM quota refund."""
+    import asyncio
+    import io
+    from unittest.mock import patch
+
+    import cv2
+    import numpy as np
+    from PIL import Image
+    from starlette.requests import Request
+
+    from app.ai_pipeline.image_enhancer import apply_privacy_masks
+    from app.ai_pipeline.vision_llm import VisionLLMService
+    from app.routers.faces import _decode_bgr_with_exif
+    from app.services.ai_queue import BoundedAIWorkerPool
+    from app.services.auth_service import get_client_ip
+    from app.services.ingestion_service import (
+        _validate_extension,
+        _validate_image_bytes_and_exif,
+    )
+
+    tmp, _eng, SessionLocal, settings, orig_tuple, _storage_dir = _make_isolated_env()
+    try:
+        # 1. Proxy IP isolation (Docker bridge 172.19.0.1 + Tailscale 100.x + anti-spoofing)
+        def _fake_req(peer: str, headers_dict: dict) -> Request:
+            scope = {
+                "type": "http",
+                "method": "POST",
+                "path": "/api/auth/login",
+                "headers": [(k.lower().encode(), v.encode()) for k, v in headers_dict.items()],
+                "client": (peer, 12345),
+            }
+            return Request(scope)
+
+        # Trusted Docker bridge -> Tailscale iPhone vs LAN PC must stay distinct
+        ip_iphone = get_client_ip(_fake_req("172.19.0.1", {"X-Forwarded-For": "100.88.12.34"}))
+        ip_pc = get_client_ip(_fake_req("172.19.0.1", {"X-Forwarded-For": "192.168.1.50"}))
+        assert ip_iphone == "100.88.12.34", f"Expected iPhone Tailscale IP, got {ip_iphone}"
+        assert ip_pc == "192.168.1.50", f"Expected PC LAN IP, got {ip_pc}"
+
+        # Multi-hop XFF right-to-left anti-spoofing: attacker prepends 1.2.3.4, real edge is 198.51.100.7
+        ip_rtl = get_client_ip(
+            _fake_req("172.19.0.1", {"X-Forwarded-For": "1.2.3.4, 198.51.100.7, 172.19.0.1"})
+        )
+        assert ip_rtl == "198.51.100.7", f"Expected right-to-left hop 198.51.100.7, got {ip_rtl}"
+
+        # Untrusted public peer spoofing X-Forwarded-For MUST be ignored
+        ip_spoof = get_client_ip(_fake_req("203.0.113.9", {"X-Forwarded-For": "100.88.12.34"}))
+        assert ip_spoof == "203.0.113.9", f"Spoofed XFF must be ignored, got {ip_spoof}"
+
+        # Fallback X-Real-IP when peer is trusted proxy
+        ip_real = get_client_ip(_fake_req("172.19.0.1", {"X-Real-IP": "100.77.55.11"}))
+        assert ip_real == "100.77.55.11", f"Expected X-Real-IP, got {ip_real}"
+
+        # Locking PC IP (5 failed attempts) must NOT cross-lock iPhone Tailscale IP
+        from app.services.auth_service import check_persistent_lockout, record_persistent_failure
+
+        with SessionLocal() as db:
+            for _ in range(5):
+                record_persistent_failure(db, ip_pc, scope="web", username="admin")
+            assert check_persistent_lockout(db, ip_pc, scope="web", username="admin") > 0
+            assert check_persistent_lockout(db, ip_iphone, scope="web", username="admin") == 0
+
+        # 2. BoundedAIWorkerPool slot release on CancelledError before worker starts
+        pool = BoundedAIWorkerPool()
+
+        async def _check_cancel_slot():
+            loop = asyncio.get_running_loop()
+            with patch.object(loop, "run_in_executor", side_effect=asyncio.CancelledError()):
+                try:
+                    await pool.run(lambda: 42)
+                except asyncio.CancelledError:
+                    pass
+            return pool.stats()
+
+        stats = asyncio.run(_check_cancel_slot())
+        pool.shutdown()
+        assert stats["pending"] == 0 and stats["active"] == 0, f"Slot leaked: {stats}"
+
+        # 3. Extensionless upload allowed, EXIF orientation 6 transposed upright in ingest & faces
+        assert _validate_extension("snapshot") == ""
+        pil_img = Image.new("RGB", (120, 80), color=(40, 120, 200))
+        exif = pil_img.getexif()
+        exif[274] = 6  # Rotate 90 CW -> upright should become 80x120 (W=80, H=120)
+        buf = io.BytesIO()
+        pil_img.save(buf, format="JPEG", exif=exif.tobytes())
+        rot_bytes = buf.getvalue()
+
+        clean_bytes, ext, _drift = _validate_image_bytes_and_exif(rot_bytes, datetime.now(timezone.utc))
+        assert ext == ".jpg"
+        with Image.open(io.BytesIO(clean_bytes)) as upright:
+            assert upright.size == (80, 120), f"Ingest EXIF transpose failed: {upright.size}"
+
+        face_bgr = _decode_bgr_with_exif(rot_bytes, max_pixels=25_000_000)
+        assert face_bgr.shape[:2] == (120, 80), f"Face EXIF transpose failed: {face_bgr.shape}"
+
+        # Privacy mask blacks out target zone pixels
+        white_img = np.full((100, 100, 3), 255, dtype=np.uint8)
+        masked_img, mask_cnt = apply_privacy_masks(
+            white_img,
+            [{"name": "neighbor", "zone_type": "privacy", "points": [[0.0, 0.0], [0.5, 0.0], [0.5, 0.5], [0.0, 0.5]]}],
+        )
+        assert (
+            mask_cnt == 1
+            and tuple(masked_img[10, 10].tolist()) == (12, 15, 23)
+            and int(masked_img[90, 90].sum()) == 765
+        )
+
+        # 4. Vision LLM refunds daily quota on upstream HTTP/network error
+        sample_path = _storage_dir / "sample_llm.jpg"
+        cv2.imwrite(str(sample_path), white_img)
+        with SessionLocal() as db:
+            st = db.query(SystemState).filter(SystemState.id == 1).first()
+            if st is None:
+                st = SystemState(id=1, house_mode="away", updated_by="test")
+                db.add(st)
+                db.flush()
+            st.vision_provider = "gemini"
+            st.vision_model = "gemini-2.5-flash"
+            st.vision_daily_calls = 0
+            cam = db.query(Camera).first()
+            if cam is None:
+                cam = Camera(
+                    id="cam_llm_test",
+                    name="Test Cam",
+                    ftp_username="u_llm",
+                    ftp_password="p_llm",
+                    ingest_token="tok",
+                )
+                db.add(cam)
+                db.flush()
+
+            svc = VisionLLMService()
+            with patch.object(svc, "_resolve_api_key", return_value="fake-test-key"), patch.object(
+                svc, "_call_provider", side_effect=RuntimeError("Gemini HTTP 429")
+            ):
+                res = svc.analyze_event_snapshot(
+                    db=db,
+                    state=st,
+                    camera=cam,
+                    image_path=sample_path,
+                    person_count=1,
+                    house_mode="away",
+                    now=datetime.now(timezone.utc),
+                    bypass_cooldown=True,
+                )
+                assert res is None
+                assert st.vision_daily_calls == 0, f"Quota not refunded on vision error: {st.vision_daily_calls}"
+
+                txt = svc.call_text_llm(db=db, state=st, prompt="hello")
+                assert txt is None
+                assert st.vision_daily_calls == 0, f"Quota not refunded on text LLM error: {st.vision_daily_calls}"
+    finally:
+        _cleanup_isolated_env(tmp, _eng, settings, orig_tuple)
+
+
 def main() -> int:
     groups = [
         ("Group 1: RBAC, CSRF, Sudo 428 & Session Revocation", test_group_1_rbac_csrf_sudo_session),
@@ -663,6 +819,7 @@ def main() -> int:
         ("Group 3: Modes, Incident 5m, Tamper, Storm Limit & VN TZ", test_group_3_business_logic_modes_incidents_tamper_storm_tz),
         ("Group 4: Audit Hash Chain Concurrency & Tamper Detection", test_group_4_audit_hash_chain_concurrency_and_tamper),
         ("Group 5: Safe Cleanup, Purge Sudo/Starred Guard & Notifications Clear", test_group_5_cleanup_and_purge_security),
+        ("Group 6: Proxy IP Isolation, AI Queue, EXIF/Privacy & LLM Quota Refund", test_group_6_proxy_ip_ai_queue_exif_privacy_and_llm_refund),
     ]
     failed = 0
     for label, fn in groups:
